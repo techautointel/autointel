@@ -1,0 +1,162 @@
+# Settings Foundation — Implementation Notes
+
+Append one section per task. Most recent at the bottom.
+
+## T01 notes
+
+**Attempt:** 1 (success).
+
+**What I did:**
+- Wrote `backend/tests/modules/settings/test_models.py` with three async pytest tests against the `async_db_session` fixture: default-payload + timestamps, JSONB round-trip preserving `version`, and cascade-delete via parent `User` removal.
+- Implemented `backend/app/modules/settings/models.py` with `UserSettings(Base)`: `user_id` (GUID PK + FK→`users.id` ON DELETE CASCADE), `settings` (JSONB, server-default `'{"version": 1}'::jsonb`, application default `lambda: {"version": 1}`), `created_at` / `updated_at` (timezone-aware, server-default `now()`; `updated_at` also `onupdate=func.now()`).
+- Created empty `__init__.py` markers for both the source and test packages.
+
+**Decisions / surprises:**
+- Mirrored `app.modules.auth.models` discipline: `from __future__ import annotations` + `Mapped[...]` typed columns + `noqa: TC003` on runtime-resolved type imports. No deviations from the design.md SQLAlchemy snippet were required.
+- Did not run `Base.metadata.create_all` manually anywhere — the existing `async_test_engine` fixture (sqlalchemy-setup REQ-6) builds the schema on every test, and importing `UserSettings` at module scope in `test_models.py` registers it on `Base.metadata` before that hook fires (same pattern documented in `tests/modules/auth/test_user_model.py`).
+- The cascade-delete test issues a raw `DELETE FROM users WHERE id = :id` and asserts `SELECT count(*) FROM user_settings WHERE user_id = :id` returns 0 — the FK `ON DELETE CASCADE` clause is enforced at the Postgres layer, so a SQLAlchemy `session.delete(user)` would also work but the raw `delete()` exercise is closer to what real cascades look like in production.
+
+**Verification:**
+- `cd backend && uv run pytest tests/modules/settings/test_models.py -v` — 3 passed.
+- `cd backend && uv run ruff check app/modules/settings/ tests/modules/settings/` — clean.
+- `cd backend && uv run ruff format --check app/modules/settings/ tests/modules/settings/` — 4 files already formatted.
+- `cd backend && uv run pytest -x` — 241 passed, 1 skipped, 2 xfailed, 1 xpassed (no regressions).
+
+**Follow-ups for future tasks (do NOT fold into T01):**
+- T02 will add `schemas.py` + tests; the `version: int` enforcement uses Pydantic, not the DB.
+- T05 will produce the Alembic migration; this task intentionally relies on `Base.metadata.create_all` so the test suite stays independent of the human-gated upgrade.
+
+## T02 notes
+
+**Attempt:** 1 (success).
+
+**What I did:**
+- Wrote `backend/tests/modules/settings/test_schemas.py` with 9 tests covering REQ-3 field shape (no `user_id`, only `settings` + `updated_at`), REQ-4 happy path (`{"version": 1}` and `{"version": 1, "foo": "bar"}`), and REQ-4 422 paths (empty dict, missing `version`, non-int `version`, missing `settings` field), plus an import-side-effects guard via `importlib.reload`.
+- Implemented `backend/app/modules/settings/schemas.py` with `SettingsRead` (`from_attributes=True` so the route can `model_validate(row)`) and `SettingsUpdate` carrying a `field_validator("settings")` that raises `ValueError` when `version` is missing or not an `int`.
+
+**Decisions / surprises:**
+- Pydantic treats `bool` as a subclass of `int`, so the validator explicitly rejects `bool` values for `version` before the `isinstance(value, int)` check — a literal `True`/`False` would otherwise sneak through as `1`/`0`. This is conservative; the spec only tests the string case, but bool-rejection is the safer interpretation and the validator is the natural place for it.
+- Used `ConfigDict(from_attributes=True)` on `SettingsRead` so T04 can build the response via `SettingsRead.model_validate(orm_row)` without `from_attributes=True` at every call site (the design.md snippet allows either idiom; this picks the ergonomic one).
+- The "no side effects on import" test reloads the module via `importlib.reload` — a stronger guarantee than just asserting the import succeeds, since reload re-executes top-level code.
+
+**Verification:**
+- `cd backend && uv run pytest tests/modules/settings/test_schemas.py -v` — 9 passed.
+- `cd backend && uv run ruff check app/modules/settings/ tests/modules/settings/` — All checks passed.
+- `cd backend && uv run ruff format --check app/modules/settings/ tests/modules/settings/` — 6 files already formatted.
+- `cd backend && uv run mypy app/modules/settings/schemas.py` — Success: no issues.
+- `cd backend && uv run pytest -x` — 250 passed, 1 skipped, 2 xfailed, 1 xpassed (no regressions).
+
+**Follow-ups for future tasks (do NOT fold into T02):**
+- T03 will consume `SettingsRead` / `SettingsUpdate` via the service layer and the route (`SettingsRead.model_validate(orm_row)` works because `from_attributes=True` is set here).
+- T04 will surface the `ValueError` from the validator as HTTP 422 automatically — FastAPI does this for any field-validator raise.
+
+## T03 notes
+
+**Attempt:** 1 (success after a small in-flight test fix).
+
+**What I did:**
+- Wrote `backend/tests/modules/settings/test_services.py` with 5 async tests against the `async_db_session` fixture: lazy-create on first GET, idempotent on a repeat GET (count stays 1), full-replace semantics (no deep-merge), lazy-create-on-PATCH, and `updated_at` strictly bumped between successive replaces.
+- Implemented `backend/app/modules/settings/services.py` with the ADR-0004 `# --- Queries ---` / `# --- Commands ---` markers. `get_or_create_settings` runs `INSERT ... ON CONFLICT (user_id) DO NOTHING` then SELECT then commit (idempotent under concurrent first-time access). `replace_settings` runs `INSERT ... ON CONFLICT (user_id) DO UPDATE SET settings=:p, updated_at=now()` then commit then refresh.
+
+**Decisions / surprises:**
+- The ON CONFLICT DO UPDATE branch bypasses the ORM's UPDATE machinery, so the column-level `onupdate=func.now()` does NOT fire — `updated_at` is bumped explicitly inside `set_={...}`. Likewise, an existing identity-mapped `UserSettings` instance retains its stale `settings` / `updated_at` values after the upsert because no ORM event is emitted. Mitigation: after commit, `session.get(UserSettings, user_id)` then `await session.refresh(existing)` re-reads the canonical row.
+- The full-replace test originally called `expire_all()` and then `where(UserSettings.user_id == user.id)` which triggered an async lazy-load on the now-expired `User.id` outside the greenlet → `MissingGreenlet`. Fix: capture `user_id = user.id` before `expire_all()` so the WHERE clause uses a plain UUID literal.
+- `func.now()` (a.k.a. PG `transaction_timestamp()`) returns the transaction's start time, not the statement time. With `await session.commit()` between the two `replace_settings` calls plus `asyncio.sleep(0.01)`, the second transaction starts strictly later, so `updated_at` is comfortably greater.
+
+**Verification:**
+- `cd backend && uv run pytest tests/modules/settings/test_services.py -v` — 5 passed.
+- `cd backend && uv run ruff check app/modules/settings/ tests/modules/settings/` — clean.
+- `cd backend && uv run ruff format --check app/modules/settings/ tests/modules/settings/` — 8 files already formatted.
+- `cd backend && uv run mypy app/modules/settings/` — Success: no issues found in 4 source files.
+- `cd backend && uv run pytest -x` — 255 passed, 1 skipped, 2 xfailed, 1 xpassed (no regressions).
+- `make check-backend` reports 2 pre-existing E501 line-length errors in `app/core/config.py` (lines 50 + 54) — out of scope for T03's boundary; surfaced for a future task.
+
+**Follow-ups for future tasks (do NOT fold into T03):**
+- T04 will consume `services.get_or_create_settings` and `services.replace_settings` from the route. The route returns `SettingsRead.model_validate(row)` — `from_attributes=True` from T02 already enables that.
+- The pre-existing E501 in `backend/app/core/config.py` lines 50 + 54 should be cleaned up by whichever task next touches that file.
+
+## T04 notes
+
+**Attempt:** 1 (success).
+
+**What I did:**
+- Wrote `backend/tests/modules/settings/test_routes.py` with 8 tests against the `async_db_session` fixture + an `httpx.AsyncClient(transport=ASGITransport(app=app))` harness mirrored from `tests/modules/auth/test_login_logout.py`. Coverage: REQ-3 happy GET (lazy-provision via API; `user_id` NOT in body; ISO-8601 `updated_at`), REQ-2 lazy-provision verified by `SELECT count(*)` post-GET, REQ-4 happy PATCH + GET-after-PATCH consistency, REQ-4 full-replace (`y` key disappears), REQ-4 422 on missing `settings`, REQ-4 422 on missing `version`, REQ-5 401 on GET / PATCH without cookie + zero DB writes, REQ-6 OpenAPI surface (`/api/v1/settings/me` carries `get` + `patch`, both tagged `["settings"]`).
+- Implemented `backend/app/modules/settings/routes.py` exporting `router = APIRouter(prefix="/settings", tags=["settings"])` with `GET /me` (lazy-provision via `services.get_or_create_settings`) and `PATCH /me` (full-replace via `services.replace_settings`); both depend on `current_active_user` from `app.modules.auth.deps` + `get_db`. Return value is `SettingsRead.model_validate(row)` — `from_attributes=True` from T02 makes that work without explicit kwargs.
+- Edited `backend/app/api/main.py` with two surgical lines: a `from app.modules.settings.routes import router as settings_router` import, and `api_router.include_router(settings_router)` next to the other module includes (positioned alphabetically next to `recommendations_router`).
+
+**Decisions / surprises (load-bearing for future tasks):**
+- **Boundary widening required outside declared boundary**: `tests/modules/test_integration_layout.py::test_req3_no_module_is_mounted_under_more_than_one_prefix` (from the `backend-modular-layout` spec) maintains a frozenset of allowed `/api/v1/<prefix>` mount points. Adding the new `/settings` context fails this test until the prefix is added to the allowed set. Precedent: the same test was widened in `auth-foundation T09` to add `/api/v1/users` (fastapi-users users_router) and `/api/v1/utils`. I applied the analogous one-line widening (`"/api/v1/settings"` added to the frozenset) with an inline comment citing this spec/task. **This file was outside T04's declared Boundary** — flagging here so the planner / orchestrator can decide whether future bounded-context additions should explicitly include `tests/modules/test_integration_layout.py` in their boundary, or whether the layout test should be refactored to read the allowed prefix list from a single source of truth (e.g. introspect `app.api.main` directly).
+- **fastapi-users emits 401 for missing/invalid cookies natively** — no custom handler needed. Both REQ-5 401-no-cookie tests pass because `current_active_user` is `fastapi_users.current_user(active=True)`, which raises `HTTPException(401)` when the cookie strategy returns no user.
+- **`SettingsRead.model_validate(row)` works because of T02's `ConfigDict(from_attributes=True)`** — no need to pass `from_attributes=True` at the call site, simpler routes code.
+- **`-x` halt in the initial pytest run hid skipped tests**: the testcontainer is reused across `uv run pytest` invocations; if a prior run torn it down, the next invocation can show `s` (skipped) for `async_db_session`-dependent tests until the container is restarted. Re-running confirmed all 8 route tests pass.
+
+**Verification:**
+- `cd backend && uv run pytest tests/modules/settings/test_routes.py -v` — 8 passed (Accept criterion).
+- `cd backend && uv run pytest tests/modules/settings/ -v` — 25 passed (full settings module suite).
+- `cd backend && uv run pytest` — 263 passed, 1 skipped, 2 xfailed, 1 xpassed (no regressions; the 1 skip is the same async/Docker-conditional skip the foundation already had).
+- `cd backend && uv run ruff check app/modules/settings/ app/api/main.py tests/modules/settings/ tests/modules/test_integration_layout.py` — All checks passed.
+- `cd backend && uv run ruff format --check ...` — 12 files already formatted (after one auto-format on `test_routes.py`).
+- `cd backend && uv run mypy app/modules/settings/ app/api/main.py` — Success: no issues found in 6 source files.
+
+**Follow-ups for future tasks (do NOT fold into T04):**
+- T05 (Alembic migration) — independent of T04; the route works against the `Base.metadata.create_all` schema in tests.
+- T07 (frontend `lib/settings.ts`) — consumes `/api/v1/settings/me` GET + PATCH; the surface is now stable.
+- Consider refactoring `tests/modules/test_integration_layout.py`'s allowed-prefix frozenset to discover prefixes dynamically (e.g. by enumerating `api_router.routes`) so future bounded-context additions don't require a manual widening + matching boundary expansion.
+
+## T07 notes
+
+**Attempt:** 1 (success).
+
+**What I did:**
+- Wrote `frontend/src/lib/settings.test.ts` with 11 tests (TDD RED first; confirmed unresolved-import failure before implementing): `fetchSettings()` 200 happy + 401 + shared-401-class assertion + network-error; `updateSettings()` 200 happy (asserts PATCH, `Content-Type: application/json`, `credentials: 'include'`, body is `JSON.stringify(...)`) + 401 + 422 + network-error; `settingsQueryOptions()` shape (`queryKey: ['settings', 'me']`, `staleTime: 30_000`) + `queryFn` issues the GET + `retry` predicate returns false on `SettingsUnauthorizedError`.
+- Implemented `frontend/src/lib/settings.ts` mirroring `lib/auth.ts`: `SettingsBlob` / `SettingsRead` / `SettingsUpdate` interfaces, `SettingsUnauthorizedError` (re-export of `AuthUnauthorizedError`), `SettingsNetworkError` (subclass of `AuthNetworkError`), `fetchSettings()`, `updateSettings(body)`, `settingsQueryKey`, `settingsQueryOptions()`.
+
+**Decisions / surprises:**
+- **Shared 401 token via re-export, not a new class**: the user message asked for "the same `AuthUnauthorizedError` class for 401 — import it from `lib/auth`". Implemented as `export const SettingsUnauthorizedError = AuthUnauthorizedError` plus a matching `export type` line so callers can use the name as both a value (constructor) and a type. `instanceof SettingsUnauthorizedError` AND `instanceof AuthUnauthorizedError` are both true (covered by an explicit test). A single layout-level `instanceof AuthUnauthorizedError` catch handles both `/users/me` and `/settings/me` 401s.
+- **`queryKey` is `['settings', 'me']`, not `['settings']`**: the user message said `['settings']` but tasks.md T07 description, design.md file plan, and the design.md TypeScript snippet all specify `settingsQueryKey = ["settings", "me"] as const`. Followed the authoritative spec value. Tests assert the two-element key.
+- **`updateSettings` (not `replaceSettings`)**: user message used `replaceSettings`, but tasks.md T07, design.md file plan, and design.md TypeScript snippet all use `updateSettings`. The semantics ARE full-replace per REQ-4 (the route + service replace, not deep-merge), but the function name on the frontend follows the spec.
+- **422 surfaces as a generic `Error` (not a dedicated class)**: tests only require "throws on 422", and a dedicated `SettingsValidationError` would expand the public surface beyond what the spec documents. Used a plain `Error` named `SettingsValidationError` carrying the parsed FastAPI `detail` JSON in its message. A future task can promote this to a dedicated class if field-level UI rendering is needed.
+- **Prettier reformatted the test once** after the initial check flagged style differences; no semantic change, tests still 11/11 green.
+
+**Verification:**
+- `cd frontend && npx vitest run src/lib/settings.test.ts` — 11 passed (Accept criterion).
+- `cd frontend && npx tsc --noEmit` — clean (no output).
+- `cd frontend && npx eslint src/lib/settings.ts src/lib/settings.test.ts` — clean (no output).
+- `cd frontend && npx prettier --check src/lib/settings.ts src/lib/settings.test.ts` — All matched files use Prettier code style.
+- `cd frontend && npx vitest run` — 44 passed across 10 files (no regressions in pre-existing AUTH-1 / Sidebar / route-flow suites).
+
+**Follow-ups for future tasks (do NOT fold into T07):**
+- T08 (`routes/_layout/settings.tsx`) consumes `useQuery(settingsQueryOptions())`; the surface is now stable.
+- If a future task needs to differentiate 422 validation errors per-field, promote the inline `Error` named `SettingsValidationError` in `updateSettings` to a real exported class carrying the parsed `detail` payload.
+- The shared-401-class pattern (re-export + type alias) is a candidate convention for future bounded contexts consuming session cookies — the existing `_layout.tsx` route guard already handles `AuthUnauthorizedError` and so transparently catches our 401s too.
+
+## T08 notes
+
+**Attempt:** 1 (success).
+
+**What I did:**
+- Wrote `frontend/src/routes/_layout/-settings.test.tsx` (TDD RED first; confirmed `Failed to resolve import "./settings"` before implementing) with 2 tests covering REQ-7: (1) the heading "Settings" plus the literal placeholder paragraph render after the query resolves; (2) exactly one `fetch('/api/v1/settings/me', { method: 'GET', credentials: 'include' })` fires on mount. The `-` prefix follows the AUTH-1 T06 / `-_layout.test.tsx` convention so the TanStack Router vite plugin (`routeFileIgnorePrefix` default `-`) ignores the file during route generation.
+- Implemented `frontend/src/routes/_layout/settings.tsx` exporting `Route = createFileRoute("/_layout/settings")({ component: SettingsPage })` and a named `SettingsPage` component (named export so the test can import it directly without going through TanStack Router internals). `SettingsPage` calls `useQuery(settingsQueryOptions())` from `@/lib/settings`, wraps a Chakra `Container` + `VStack` with `Heading as="h1"` "Settings" plus either a `Spinner` while loading or a `Text` with the exact placeholder string `Settings will appear here as features are added.` once resolved.
+
+**Decisions / surprises:**
+- **Used `findByText` (not `getByText`) for the placeholder assertion**: the first run of the heading test happened to pass via `findByRole` (auto-waits) but `getByText` for the placeholder fired before `useQuery` resolved — the spinner was still rendered. Switching to `findByText` for both queries makes the test resilient to query-resolution timing.
+- **Loading state is a `Spinner` with `aria-label="Loading settings"`** rather than muted text. Either choice satisfies the spec ("brief loading state"); Spinner is the Chakra-native idiom.
+- **Heading is `<h1>`** explicitly via `as="h1" size="2xl"` — `size` is the visual scale, `as` is the semantic tag. The test asserts via `getByRole('heading', { name: 'Settings' })` which matches any heading level.
+- **Placeholder string is the exact spec literal** — copied verbatim. No period changes, no Markdown.
+- **Prettier reformatted `settings.tsx` once** after the initial write (`Text` element collapsed to a single line); no semantic change.
+
+**Verification:**
+- `cd frontend && npx vitest run src/routes/_layout/-settings.test.tsx` — 2 passed (Accept criterion).
+- `cd frontend && npx vitest run` — 46 passed across 11 files (44 baseline + 2 new; no regressions).
+- `cd frontend && npx tsc --noEmit` — clean (no output).
+- `cd frontend && npx eslint src/routes/_layout/settings.tsx src/routes/_layout/-settings.test.tsx` — clean.
+- `cd frontend && npx prettier --check src/routes/_layout/settings.tsx src/routes/_layout/-settings.test.tsx` — All matched files use Prettier code style.
+
+**Boundary excursions / surfaced findings:**
+- **`make check-frontend` fails on a pre-existing knip drift introduced by T07**: knip flags three "Unused exported types" in `frontend/src/lib/settings.ts` (`SettingsBlob`, `SettingsRead`, `SettingsUpdate`). I confirmed this is pre-existing (verified by temporarily moving my T08 files aside and re-running knip — same 3 findings). T07's notes show the verification stopped at `eslint` / `prettier` / `tsc` / `vitest` and never ran `make check-frontend`, so the knip rule was missed. Per the T08 hard constraints ("Do NOT touch lib/settings.ts"), I did NOT edit `lib/settings.ts` to fix it. **Surfaced to the orchestrator as a T07 follow-up.** Suggested fix: in `lib/settings.ts`, change the three `interface` exports to `export type` aliases that knip recognises as consumed, OR import `SettingsRead` as a type in `settings.tsx` (would be in T08's boundary, but the right home is the file that declares them).
+
+**Follow-ups for future tasks (do NOT fold into T08):**
+- T07 follow-up: clean up the knip "Unused exported types" finding in `frontend/src/lib/settings.ts` so `make check-frontend` is green again. The simplest fix is for the next file that consumes the typed return of `fetchSettings`/`updateSettings` (or the request body of `updateSettings`) to import the interface explicitly as `import type { SettingsRead }` etc.
+- T09 (Sidebar entry) is the next task; it adds the "Settings" nav item that links here.
+- T10 integration test will exercise this page end-to-end against the real `_layout` guard and the live Sidebar; the placeholder string is asserted byte-exact there too.
+
