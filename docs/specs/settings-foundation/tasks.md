@@ -194,7 +194,7 @@ All accept commands run from the repo root unless noted. Backend test runner: `c
 
 ## T10 — End-to-end integration test covering REQ-1 through REQ-9 + browser-probe (REQ-10 file-presence)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done (2026-04-25 — qa-engineer browser-probe PASS on all three Accept clauses; findings recorded in `notes.md` under `## T10 browser-probe`; screenshot at `.playwright-mcp/settings-foundation-t10-settings-page.png`)
 - **Boundary**:
   - `backend/tests/modules/settings/test_integration.py`
   - `frontend/src/routes/_layout/-settings-flow.test.tsx`
