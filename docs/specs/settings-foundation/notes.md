@@ -160,3 +160,32 @@ Append one section per task. Most recent at the bottom.
 - T09 (Sidebar entry) is the next task; it adds the "Settings" nav item that links here.
 - T10 integration test will exercise this page end-to-end against the real `_layout` guard and the live Sidebar; the placeholder string is asserted byte-exact there too.
 
+## T09 notes
+
+**Attempt:** 1 (success after one in-flight test fix).
+
+**What I did:**
+- Wrote `frontend/src/components/Common/Sidebar.test.tsx` with 3 tests (TDD RED first; confirmed `Unable to find role="link" and name "Settings"` before implementing). The harness mirrors `routes/-_layout.test.tsx`: `createRootRouteWithContext<{ queryClient }>` carrying a synthetic root that mounts `<Sidebar /> + <Outlet />`, plus stub `createRoute` children for every path in `navItems` (`/`, `/brands`, `/regions`, `/fuel`, `/age`, `/origins`, `/analytics`, `/settings`) so `<Link to=... />` resolves to a valid `href`. Memory history's `initialEntries` is the per-test variable that drives `useRouterState().location.pathname` and therefore the `isActive` branch.
+- Tests cover: (1) REQ-9 entry present — link exists with `href="/settings"`; (2) REQ-9 active state at `/settings` — inner Flex carries `font-weight: var(--chakra-font-weights-semibold)`; (3) REQ-9 inactive state at `/` — inner Flex does NOT carry the semibold weight.
+- Modified `frontend/src/components/Common/Sidebar.tsx` with two minimal changes: added `FiSettings` to the existing `react-icons/fi` import (the previous single-line import expanded to the multi-line form prettier prefers for >5 specifiers — pure formatting, no semantic change), and appended `{ label: "Settings", icon: FiSettings, to: "/settings" }` as the last entry in the `navItems` array. The existing active-state rendering logic (`isActive = currentPath === item.to`) handled the new entry out of the box — no rendering changes were needed.
+
+**Decisions / surprises:**
+- **`{ hidden: true }` is required for `getByRole`** — the Sidebar root uses `display={{ base: 'none', md: 'flex' }}` and jsdom's default viewport paints `display: none` (no `matchMedia` width context), which removes descendants from the accessibility tree. First test run failed with `Unable to find role="link"` even though the link was clearly in the DOM dump. Fix mirrors the `Navbar.test.tsx` REQ-5 convention: an inline `ROLE_OPTS = { hidden: true }` constant spread into every `getByRole` / `findByRole` call. Production behaviour at the `md+` breakpoint is unaffected — the matcher only changes whether jsdom-hidden elements participate in the role query.
+- **Active-state assertion via Chakra CSS variable** — Chakra v3 emits `fontWeight="semibold"` as `font-weight: var(--chakra-font-weights-semibold)` (an inline style on the rendered Flex `<div>`). `toHaveStyle({ fontWeight: "var(--chakra-font-weights-semibold)" })` is the most stable assertion that works without relying on jsdom's CSS resolution (the `Could not parse CSS stylesheet` errors in stdout are emotion-injected `:where(...)` rules — harmless, jsdom can't parse `:where` but the inline style is still readable).
+- **Inactive assertion is the negation of the active one** — used `not.toHaveStyle({ fontWeight: "var(--chakra-font-weights-semibold)" })` rather than asserting a positive `normal` value, because Chakra may emit either `var(--chakra-font-weights-normal)` or omit the rule entirely depending on theme defaults.
+- **Did NOT touch `_layout.tsx`, `routes/_layout/settings.tsx`, `lib/settings.ts`, or `routeTree.gen.ts`** — boundary respected.
+
+**Verification:**
+- `cd frontend && npx vitest run src/components/Common/Sidebar.test.tsx` — 3 passed (Accept criterion).
+- `cd frontend && npx vitest run` — 49 passed across 12 files (46 baseline from T08 + 3 new; no regressions).
+- `cd frontend && npx tsc --noEmit` — clean (Accept criterion).
+- `cd frontend && npx eslint src/components/Common/Sidebar.tsx src/components/Common/Sidebar.test.tsx` — clean.
+- `cd frontend && npx prettier --check src/components/Common/Sidebar.tsx src/components/Common/Sidebar.test.tsx` — All matched files use Prettier code style.
+
+**Boundary excursions / surfaced findings:**
+- None. The pre-existing knip "Unused exported types" finding in `lib/settings.ts` (surfaced by T08) is still open; not in T09's boundary.
+
+**Follow-ups for future tasks (do NOT fold into T09):**
+- T10 (integration) will exercise the Settings link end-to-end via the `qa-engineer` browser-probe and will additionally re-assert active state inside the live `_layout` route tree.
+- The pre-existing T07 follow-up (knip drift in `lib/settings.ts`) remains open.
+

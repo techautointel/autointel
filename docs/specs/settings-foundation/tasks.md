@@ -176,7 +176,7 @@ All accept commands run from the repo root unless noted. Backend test runner: `c
 
 ## T09 — Sidebar entry + active-state styling (REQ-9)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/components/Common/Sidebar.tsx`
   - `frontend/src/components/Common/Sidebar.test.tsx`

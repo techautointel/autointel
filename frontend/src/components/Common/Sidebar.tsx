@@ -1,0 +1,93 @@
+import { Box, Flex, Text, VStack } from "@chakra-ui/react"
+import { Link, useRouterState } from "@tanstack/react-router"
+import {
+  FiBarChart2,
+  FiGlobe,
+  FiHome,
+  FiMap,
+  FiSettings,
+  FiTruck,
+  FiZap,
+  FiClock,
+} from "react-icons/fi"
+
+interface NavItem {
+  label: string
+  icon: React.ElementType
+  to: string
+}
+
+const navItems: NavItem[] = [
+  { label: "Overview", icon: FiHome, to: "/" },
+  { label: "Brands & Models", icon: FiTruck, to: "/brands" },
+  { label: "Regions", icon: FiMap, to: "/regions" },
+  { label: "Fuel & Emissions", icon: FiZap, to: "/fuel" },
+  { label: "Age & Mileage", icon: FiClock, to: "/age" },
+  { label: "Import Origins", icon: FiGlobe, to: "/origins" },
+  { label: "Analytics", icon: FiBarChart2, to: "/analytics" },
+  { label: "Settings", icon: FiSettings, to: "/settings" },
+]
+
+const Sidebar = () => {
+  const routerState = useRouterState()
+  const currentPath = routerState.location.pathname
+
+  return (
+    <Box
+      display={{ base: "none", md: "flex" }}
+      flexDirection="column"
+      position="sticky"
+      top={0}
+      w="260px"
+      h="100vh"
+      bg="ui.surface"
+      borderRightWidth="1px"
+      borderRightColor="ui.border"
+      overflow="hidden"
+    >
+      <Flex flexDir="column" w="100%" p={6}>
+        {/* Logo */}
+        <Box py={4} borderBottom="1px solid" borderColor="ui.border" mb={6}>
+          <img
+            src="/logo.png"
+            alt="AutoIntel.lt"
+            style={{
+              width: "100%",
+              maxWidth: "360px",
+              display: "block",
+              margin: "0 auto",
+            }}
+          />
+        </Box>
+
+        {/* Navigation */}
+        <VStack align="stretch" gap={1}>
+          {navItems.map((item) => {
+            const isActive = currentPath === item.to
+            return (
+              <Link key={item.to} to={item.to} style={{ textDecoration: "none" }}>
+                <Flex
+                  align="center"
+                  gap={3}
+                  px={4}
+                  py={3}
+                  borderRadius="lg"
+                  bg={isActive ? "blue.50" : "transparent"}
+                  color={isActive ? "ui.primary" : "ui.text.secondary"}
+                  fontWeight={isActive ? "semibold" : "normal"}
+                  _hover={{ bg: isActive ? "blue.50" : "gray.50" }}
+                  transition="all 0.2s"
+                >
+                  <item.icon size={18} />
+                  <Text fontSize="sm">{item.label}</Text>
+                </Flex>
+              </Link>
+            )
+          })}
+        </VStack>
+      </Flex>
+    </Box>
+  )
+}
+
+export default Sidebar
