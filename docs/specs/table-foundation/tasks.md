@@ -133,7 +133,7 @@ The three placeholder strings — `"Loading table data"`, `"Failed to load data.
 
 ## T05 — Frontend `<DataTable>` primitive (REQ-5, REQ-6, REQ-7, REQ-8, REQ-9, REQ-10)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done (2026-04-25 — 13 tests green; full vitest suite 87 passing; `make check-frontend` green from repo root; three frozen literals byte-exact)
 - **Boundary**:
   - `frontend/src/components/DataTable/DataTable.tsx`
   - `frontend/src/components/DataTable/index.ts`
