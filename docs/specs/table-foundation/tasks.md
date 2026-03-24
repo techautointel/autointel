@@ -69,7 +69,7 @@ The three placeholder strings — `"Loading table data"`, `"Failed to load data.
 
 ## T03 — Frontend `lib/table.ts`: types + URL codec + queryOptions factory (REQ-11 wiring + REQ-5 transport)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done (2026-04-25 — 18 tests green; `make check-frontend` green from repo root; full suite 74 passed (baseline 56 → 56 + 18 new), zero regressions)
 - **Boundary**:
   - `frontend/src/lib/table.ts`
   - `frontend/src/lib/table.test.ts`
