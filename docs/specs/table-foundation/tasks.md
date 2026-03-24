@@ -171,7 +171,7 @@ The three placeholder strings — `"Loading table data"`, `"Failed to load data.
 
 ## T06 — Frontend integration test: end-to-end DataTable flow (REQ-11, REQ-12, REQ-13)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done (2026-04-25 — 2 tests green; full vitest suite 89 passing (baseline 87 + 2 new); `make check-frontend` green from repo root; flow-test wall-time ~1.7s)
 - **Boundary**:
   - `frontend/src/components/DataTable/DataTable.flow.test.tsx`
 - **Depends**: T05
