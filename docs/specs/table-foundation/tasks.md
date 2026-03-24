@@ -104,7 +104,7 @@ The three placeholder strings — `"Loading table data"`, `"Failed to load data.
 
 ## T04 — Frontend `useDebouncedValue` hook (REQ-8 + REQ-9 substrate)
 
-- **Status**: ❌ blocked (2026-04-25 — code complete & per-task vitest green; `make check-frontend` aggregated gate red on pre-existing baseline `tsc` errors in `src/lib/auth.test.ts`, `src/lib/settings.test.ts`, `src/routes/__root.tsx` — out of T04 Boundary; needs orchestrator-level fix or planner refinement before flipping to ✅)
+- **Status**: ✅ done (2026-04-25 — code complete & all 4 tests green; baseline-tsc blocker resolved by orchestrator: `global` → `globalThis` in lib/auth.test.ts + lib/settings.test.ts, `process.env.NODE_ENV === "production"` → `import.meta.env.PROD` in routes/__root.tsx, added src/vite-env.d.ts for Vite client types, added `@tanstack/react-table` to knip ignoreDependencies window until T05 imports it; full `make check-frontend` now green with 56 passing tests)
 - **Boundary**:
   - `frontend/src/hooks/useDebouncedValue.ts`
   - `frontend/src/hooks/useDebouncedValue.test.ts`

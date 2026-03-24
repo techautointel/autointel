@@ -27,3 +27,16 @@ One section per task. Implementer / debugger appends here.
 - Full frontend vitest suite: **14 files, 56 tests** (baseline 52 + 4 new). Zero regressions.
 - `npx tsc --noEmit` introduces zero new errors from T04 files; pre-existing baseline errors persist in `src/lib/auth.test.ts`, `src/lib/settings.test.ts`, `src/routes/__root.tsx` (missing `@types/node` — `global` and `process` undefined). These are out of T04's Boundary.
 - Surface to orchestrator: `make check-frontend` fails on those pre-existing baseline errors (NOT introduced by T04). Either (a) a follow-up task adds `@types/node` and a `node` types entry to `tsconfig.json` (HUMAN-GATED dep + tsconfig change), or (b) the team accepts that the baseline gate is currently red and tracks T04 against the per-task Accept (vitest green + tsc-clean-for-T04-files) rather than the aggregated `make check-frontend`. Flagging this so the orchestrator can decide; the implementer cannot patch the gate within T04's Boundary.
+
+#### Orchestrator baseline-fix (2026-04-25)
+
+Orchestrator chose option (c) — Vite-native replacements that need no new dep:
+
+- `src/lib/auth.test.ts` + `src/lib/settings.test.ts`: `vi.spyOn(global, "fetch")` → `vi.spyOn(globalThis, "fetch")` (20 occurrences across two files).
+- `src/routes/__root.tsx`: `process.env.NODE_ENV === "production"` → `import.meta.env.PROD`.
+- `src/vite-env.d.ts` (new): single-line `/// <reference types="vite/client" />` to bring the `ImportMeta.env` types into scope.
+- `frontend/knip.config.ts`: added `@tanstack/react-table` to `ignoreDependencies` to cover the window between T02 (dep added) and T05 (first import). Will revisit when T05 lands.
+
+After the baseline fix, `make check-frontend` is fully green: lint clean, prettier clean, tsc clean, knip clean, vitest 56/56 with 93.81% statement coverage.
+
+The reviewer in settings-foundation T10 reported `make check-frontend` green on 2026-04-25T17:05Z; the regression appeared between then and now. Most likely cause: the prior reviewer ran `npx vitest run` rather than the full `make check-frontend` (vitest carries its own tsc-via-esbuild without the strict `noUnusedLocals` / Node-types check the standalone `tsc --noEmit` runs). Worth flagging in the next reviewer's brief so they actually run `make check-frontend` and not a subset.
