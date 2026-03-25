@@ -73,15 +73,27 @@ export function DataTable<TRow>(props: DataTableProps<TRow>): JSX.Element {
   const { columns, endpoint, queryKey, initialState, onQueryChange } = props
 
   // Live table-query state. Initial state comes from the route via props;
-  // every mutation pushes through `setQuery` which also fires `onQueryChange`
-  // so the route can keep the URL in sync (T07's flow test exercises this).
+  // every mutation pushes through `setQueryState` (a pure state setter — no
+  // side effects). A separate `useEffect` keyed on `query` fires `onQueryChange`
+  // AFTER commit so the router-side `navigate(...)` does not run inside
+  // DataTable's render, which previously surfaced as a "Cannot update a
+  // component (`Transitioner`) while rendering a different component" warning.
   const [query, setQueryState] = useState<TableQuery>(() => buildInitialQuery(initialState))
 
-  // Stable wrapper that emits the URL-bridge callback alongside the setState.
-  function updateQuery(next: TableQuery) {
-    setQueryState(next)
-    onQueryChange?.(next)
-  }
+  // Mark the initial render so the post-commit effect below skips the first
+  // call — otherwise the consumer would receive a callback echoing back the
+  // `initialState` it just provided (and clobber URL state in the route).
+  const hasMountedRef = useRef<boolean>(false)
+  useEffect(() => {
+    if (!hasMountedRef.current) {
+      hasMountedRef.current = true
+      return
+    }
+    onQueryChange?.(query)
+    // We intentionally exclude `onQueryChange` from deps — it may not be
+    // memoised by callers and we don't want to re-run on identity churn.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [query])
 
   // ---- Search box (REQ-8) -------------------------------------------------
   // Uncontrolled input + debounced value -> push into the query when the
@@ -96,18 +108,14 @@ export function DataTable<TRow>(props: DataTableProps<TRow>): JSX.Element {
   useEffect(() => {
     if (debouncedSearch === lastCommittedSearch.current) return
     lastCommittedSearch.current = debouncedSearch
-    setQueryState((prev) => {
-      const next: TableQuery = {
-        ...prev,
-        page: 1, // reset to first page on search change
-        search: debouncedSearch === "" ? undefined : debouncedSearch,
-      }
-      onQueryChange?.(next)
-      return next
-    })
-    // We intentionally exclude `onQueryChange` from deps — it may not be
-    // memoised by callers and we don't want to re-run on identity churn.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    setQueryState((prev) => ({
+      ...prev,
+      page: 1, // reset to first page on search change
+      search: debouncedSearch === "" ? undefined : debouncedSearch,
+    }))
+    // The post-commit `useEffect` above fires `onQueryChange` on the next
+    // render — we don't call it from inside the setter (would be a side
+    // effect inside what React expects to be a pure updater).
   }, [debouncedSearch])
 
   // ---- Filter row (REQ-9) -------------------------------------------------
@@ -153,26 +161,21 @@ export function DataTable<TRow>(props: DataTableProps<TRow>): JSX.Element {
       return
     }
     lastCommittedFilters.current = nextFilters
-    setQueryState((p) => {
-      const next: TableQuery = { ...p, page: 1, filters: nextFilters }
-      onQueryChange?.(next)
-      return next
-    })
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    setQueryState((p) => ({ ...p, page: 1, filters: nextFilters }))
+    // The post-commit `useEffect` keyed on `query` fires `onQueryChange` after
+    // commit — keep this updater pure.
   }, [debouncedFilters])
 
   // ---- Fetch (REQ-5 / REQ-6) ---------------------------------------------
   const composedKey = useMemo(() => [...queryKey, query] as readonly unknown[], [queryKey, query])
   const opts = dataTableQueryOptions<TRow>({ endpoint, query, queryKey: composedKey })
-  // Disable auto-retry: REQ-10 prescribes a manual retry button (`<Button>Retry</Button>`
-  // calling `query.refetch()`). The transport-level `retry` predicate from
-  // `dataTableQueryOptions` is intended to keep 401 terminal but does not cap
-  // failureCount, which would loop indefinitely on `TableNetworkError`. The
-  // component owns the user-visible retry contract, so we set retry: 0 here.
+  // No `retry: 0` override here — `dataTableQueryOptions` now caps at 3 retries
+  // (with react-query's default exponential backoff) and treats 401 as terminal.
+  // The user-facing manual retry button (REQ-10) sits on top of those automatic
+  // attempts, not in place of them.
   const result = useQuery({
     ...opts,
     queryKey: composedKey as unknown as string[],
-    retry: 0,
   })
 
   // ---- Headless table ----------------------------------------------------
@@ -204,7 +207,7 @@ export function DataTable<TRow>(props: DataTableProps<TRow>): JSX.Element {
       // any other column or none -> asc on this column (single-column invariant)
       nextSort = columnId
     }
-    updateQuery({ ...query, page: 1, sort: nextSort })
+    setQueryState({ ...query, page: 1, sort: nextSort })
   }
 
   // ---- Pagination (REQ-6) ------------------------------------------------
@@ -221,11 +224,11 @@ export function DataTable<TRow>(props: DataTableProps<TRow>): JSX.Element {
 
   function onPrev() {
     if (prevDisabled) return
-    updateQuery({ ...query, page: query.page - 1 })
+    setQueryState({ ...query, page: query.page - 1 })
   }
   function onNext() {
     if (nextDisabled) return
-    updateQuery({ ...query, page: query.page + 1 })
+    setQueryState({ ...query, page: query.page + 1 })
   }
 
   // ---- Render ------------------------------------------------------------

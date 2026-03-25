@@ -11,6 +11,7 @@
 // Mock convention: `vi.spyOn(globalThis, "fetch")` (NOT `global.fetch`) — the
 // project's vitest config + jsdom environment expose `fetch` on `globalThis`.
 
+import { QueryClient } from "@tanstack/react-query"
 import { type ColumnDef, createColumnHelper } from "@tanstack/react-table"
 import { act, fireEvent, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
@@ -161,14 +162,35 @@ describe("<DataTable> — empty state (REQ-10)", () => {
 
 describe("<DataTable> — error state (REQ-10)", () => {
   it("renders 'Failed to load data.' + a retry button on error; clicking retry refetches", async () => {
-    // The component sets `retry: 0` so a single rejection surfaces the error
-    // state immediately. The manual retry button is what re-fires the query.
+    // `dataTableQueryOptions` now retries non-401 errors up to 3 times
+    // (failureCount cap mirrors `lib/auth.ts` / `lib/settings.ts`). To surface
+    // the error UI within a unit test, the fetch must reject for the initial
+    // attempt + all 3 automatic retries (4 total). Set `retryDelay: 0` on the
+    // injected QueryClient so the auto-retries fire back-to-back without
+    // exponential backoff (otherwise the test would take ~7 seconds).
     const fetchSpy = vi
       .spyOn(globalThis, "fetch")
       .mockRejectedValueOnce(new TableNetworkError("boom"))
-      .mockResolvedValueOnce(jsonResponse(makePage(FIXTURE_ROWS, 3)))
+      .mockRejectedValueOnce(new TableNetworkError("boom"))
+      .mockRejectedValueOnce(new TableNetworkError("boom"))
+      .mockRejectedValueOnce(new TableNetworkError("boom"))
+      .mockResolvedValue(jsonResponse(makePage(FIXTURE_ROWS, 3)))
 
-    renderDataTable()
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retryDelay: 0, gcTime: 0 },
+        mutations: { retry: false },
+      },
+    })
+
+    renderWithProviders(
+      <DataTable<FixtureRow>
+        columns={makeColumns()}
+        endpoint="/api/v1/things"
+        queryKey={["things"]}
+      />,
+      { queryClient },
+    )
 
     expect(await screen.findByText("Failed to load data.")).toBeInTheDocument()
     const retry = screen.getByRole("button", { name: /retry/i })
@@ -181,7 +203,7 @@ describe("<DataTable> — error state (REQ-10)", () => {
       expect(fetchSpy.mock.calls.length).toBeGreaterThan(callsBefore)
     })
 
-    // After the retry resolves, rows render.
+    // After the retry-button-driven refetch resolves, rows render.
     expect(await screen.findByText("alpha")).toBeInTheDocument()
   })
 })

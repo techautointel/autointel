@@ -201,7 +201,15 @@ export function dataTableQueryOptions<TRow>(args: {
     queryKey: queryKey as unknown as string[],
     queryFn: () => fetchPage<TRow>(endpoint, query),
     // 401 is terminal — let the layout guard handle the redirect.
-    retry: (_failureCount, error) => !(error instanceof TableUnauthorizedError),
+    // Other errors (network / 5xx) get react-query's default exponential
+    // backoff capped at 3 retries — mirrors `lib/auth.ts` and `lib/settings.ts`
+    // shape but with an explicit failureCount cap so consumers don't have to
+    // override `retry: 0` to avoid infinite loops on persistent transient
+    // failures.
+    retry: (failureCount, error) => {
+      if (error instanceof TableUnauthorizedError) return false
+      return failureCount < 3
+    },
   })
 }
 

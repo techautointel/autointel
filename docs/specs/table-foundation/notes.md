@@ -150,3 +150,88 @@ The reviewer in settings-foundation T10 reported `make check-frontend` green on 
   - `lib/table.ts` retry predicate has no failureCount cap; T05 overrode with `retry: 0` at the consumer to avoid potential infinite-retry on transient errors.
   - `DataTable.tsx` lines 223-224 uncovered (the disabled-Prev no-op branch); intentional, not worth padding tests for.
 - **Verdict**: SPEC GREEN. table-foundation foundation feature is complete. All four sub-criteria (a)-(d) of the T07 Accept satisfied; both `make check-backend` and `make check-frontend` exit 0; all 37 spec-cited frontend tests + 19 backend pagination tests green. Ready for the first real-consumer spec.
+
+## Follow-ups #1+#2+#3 — 2026-04-26
+
+Three reviewer-identified cleanups landed in a single commit / single boundary
+sweep. All three were already filed against earlier task notes; this entry
+records what was actually changed.
+
+### #1 — `setState-in-render` warning fix in `DataTable.tsx`
+
+- **Symptom**: T06's flow test surfaced React's "Cannot update a component
+  (`Transitioner`) while rendering a different component (`DataTable`)" warning
+  because the search/filter `useEffect`s invoked `onQueryChange?.(next)` from
+  *inside* a `setQueryState((prev) => ...)` updater. State updaters must be
+  pure; `onQueryChange` triggers `router.navigate(...)` which calls `setState`
+  on TanStack Router's `Transitioner` mid-render.
+- **Fix**:
+  1. Removed the `updateQuery(...)` helper (which mixed `setQueryState` + the
+     callback) and replaced every callsite (sort header, page Prev/Next, search
+     debounce useEffect, filter debounce useEffect) with a pure `setQueryState`.
+  2. Added a single post-commit `useEffect` keyed on `[query]` that fires
+     `onQueryChange?.(query)` after React commits the state change. The
+     router-side `navigate` therefore runs in a separate render pass.
+  3. Added a `hasMountedRef` guard (mirrors the `lastCommittedSearch` /
+     `lastCommittedFilters` pattern T05 already used) so the post-commit
+     effect skips the very first render — otherwise the consumer would receive
+     a callback echoing back `initialState` and clobber URL state in the route.
+- **Verification**: Both flow tests pass (URL writeback round-trip still
+  green); no "Cannot update a component" warning in the test output anymore
+  (`grep -i "cannot update\|Transitioner" /tmp/full_test_out.log` empty).
+
+### #2 — Removed `@tanstack/react-table` from `knip.config.ts ignoreDependencies`
+
+- **Symptom**: Orchestrator added the entry during the T02 → T05 window when
+  the dep was declared but unused. After T05 imports `@tanstack/react-table`
+  in `DataTable.tsx`, knip emits a non-fatal "Configuration hint: Remove from
+  ignoreDependencies" — gate stayed green but the hint was stale.
+- **Fix**: Deleted the 3 lines (comment + entry) from `frontend/knip.config.ts`.
+- **Verification**: `cd frontend && npx knip` produces no output and exits 0
+  — the hint is gone.
+
+### #3 — `lib/table.ts` retry predicate failureCount cap
+
+- **Symptom**: T03's `dataTableQueryOptions.retry` was
+  `(_failureCount, error) => !(error instanceof TableUnauthorizedError)`,
+  which returns `true` indefinitely for any non-401 error → infinite retries
+  on a flaky `TableNetworkError`. T05 worked around it by setting `retry: 0`
+  at the `useQuery` callsite, but that's the wrong default for any future
+  consumer who uses `dataTableQueryOptions` directly.
+- **Fix**:
+  1. `lib/table.ts`: predicate is now
+     `(failureCount, error) => { if (error instanceof TableUnauthorizedError) return false; return failureCount < 3 }`.
+     Mirrors `lib/auth.ts` / `lib/settings.ts` shape but with an explicit cap.
+  2. `DataTable.tsx`: removed the `retry: 0` override at the `useQuery` callsite
+     — predicate now self-caps. React Query's default exponential backoff (1s,
+     2s, 4s) kicks in for the 3 automatic attempts; the manual user-facing
+     Retry button (REQ-10) sits on top.
+- **Verification**:
+  - New unit test `lib/table.test.ts` "retry option caps non-401 transient
+    errors at 3 retries" asserts: `retry(0, NetworkError)`/`retry(2, NetworkError)`
+    return `true`; `retry(3, ...)`/`retry(4, ...)` return `false`; `retry(0, Unauth)`
+    still terminal at all failureCounts. Existing 401-terminal test preserved.
+  - Updated `DataTable.test.tsx` REQ-10 error-state test: now mocks 4 rejections
+    (initial + 3 retries) before the success response so the error UI surfaces.
+    Test injects a custom `QueryClient` with `retryDelay: 0` so the auto-retries
+    fire back-to-back without exponential backoff (otherwise the test would
+    take ~7s — react-query's default backoff is `min(1000 * 2^n, 30000)`).
+
+### Test-count delta
+
+- Baseline: 17 files / 89 tests.
+- After: 17 files / 90 tests (+1 for the retry-cap unit test).
+- `make check-frontend` exits 0 from repo root; `npx knip` exits 0 with no hint.
+
+### Files touched
+
+- `frontend/src/components/DataTable/DataTable.tsx` (~15 LOC: removed
+  `updateQuery`, added post-commit useEffect + `hasMountedRef`, removed
+  `retry: 0` override, simplified four call-sites).
+- `frontend/src/components/DataTable/DataTable.test.tsx` (~25 LOC: rewrote
+  REQ-10 error-state test to mock 4 rejections + inject `retryDelay: 0`
+  QueryClient; added `QueryClient` import).
+- `frontend/src/lib/table.ts` (~10 LOC: predicate body + comment).
+- `frontend/src/lib/table.test.ts` (~30 LOC: added retry-cap test).
+- `frontend/knip.config.ts` (-3 LOC: removed `@tanstack/react-table` entry).
+- `docs/specs/table-foundation/notes.md` (this section).

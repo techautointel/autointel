@@ -299,6 +299,35 @@ describe("dataTableQueryOptions()", () => {
       expect(opts.retry).toBe(false)
     }
   })
+
+  it("retry option caps non-401 transient errors at 3 retries (mirrors lib/auth.ts)", () => {
+    // The follow-up fix: previously `retry` returned `true` indefinitely for any
+    // non-401 error, which would loop forever on a flaky `TableNetworkError`.
+    // Now: capped at `failureCount < 3`, matching `lib/auth.ts` / `lib/settings.ts`.
+    const opts = dataTableQueryOptions<FixtureRow>({
+      endpoint: "/api/v1/vehicles",
+      query: { page: 1, pageSize: 25, filters: {} },
+      queryKey: ["vehicles"],
+    })
+    expect(opts.retry).toBeDefined()
+    if (typeof opts.retry !== "function") {
+      throw new Error("expected opts.retry to be a function predicate, not a boolean")
+    }
+    const retryFn = opts.retry as (failureCount: number, error: Error) => boolean
+
+    // Transient error allows retries below the cap.
+    expect(retryFn(0, new TableNetworkError("boom"))).toBe(true)
+    expect(retryFn(2, new TableNetworkError("boom"))).toBe(true)
+    // At/above the cap, no further retries.
+    expect(retryFn(3, new TableNetworkError("boom"))).toBe(false)
+    expect(retryFn(4, new TableNetworkError("boom"))).toBe(false)
+    // Plain Error (any non-`TableUnauthorizedError`) follows the same cap.
+    expect(retryFn(2, new Error("boom"))).toBe(true)
+    expect(retryFn(3, new Error("boom"))).toBe(false)
+    // 401 token still terminal at any failureCount (existing behaviour preserved).
+    expect(retryFn(0, new TableUnauthorizedError())).toBe(false)
+    expect(retryFn(2, new TableUnauthorizedError())).toBe(false)
+  })
 })
 
 describe("tableSearchSchema()", () => {

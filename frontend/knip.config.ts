@@ -33,10 +33,6 @@ const config = {
     // recharts: charting library pre-installed for the dashboard features;
     // keep declared so it survives `uv`-style clean installs.
     "recharts",
-    // @tanstack/react-table: consumed by the DataTable primitive (table-foundation
-    // T05). T02 lands the dep before T05 imports it, so knip sees a window where
-    // the dep is declared but unused.
-    "@tanstack/react-table",
   ],
 } satisfies KnipConfig
 
