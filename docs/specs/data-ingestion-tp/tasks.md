@@ -37,7 +37,7 @@
 
 ## T02 — `vehicle_snapshots` ORM model + `ImportLog`
 
-- **Status**: ⬜ pending
+- **Status**: 🔄 in-progress
 - **Boundary**:
   - `backend/app/modules/vehicles/models.py` (modify — add `VehicleSnapshot` + `ImportLog`)
   - `backend/tests/modules/vehicles/test_models.py` (modify — extend with column-shape assertions for the new tables)
@@ -54,7 +54,7 @@
 
 ## T03 — Type-coercion + derived-column helpers (pure functions)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/services.py` (create — only the pure helpers in this task)
   - `backend/tests/modules/vehicles/test_parsers.py` (create)
