@@ -196,7 +196,7 @@ The three placeholder strings — `"Loading table data"`, `"Failed to load data.
 
 ## T07 — Cross-REQ summary check + final gate (REQ-1 through REQ-13)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done (2026-04-25 — all four sub-criteria green: 4 frontend test files (37 tests) + backend pagination (19 tests) green; `make check-backend` exit 0 (291 passed, 94% coverage); `make check-frontend` exit 0 (94.76% statements); three frozen literals byte-exact at DataTable.tsx:306,315,328; `@tanstack/react-table@^8.21.3` pinned; `backend/app/core/pagination.py` exists, no `app/modules/table*` directory)
 - **Boundary**:
   - `docs/specs/table-foundation/notes.md`
 - **Depends**: T01, T02, T03, T04, T05, T06

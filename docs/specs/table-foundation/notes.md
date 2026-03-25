@@ -106,3 +106,47 @@ The reviewer in settings-foundation T10 reported `make check-frontend` green on 
   - **`DataTable.tsx` setState-in-render warning** — the search/filter `useEffect`s currently invoke `onQueryChange` from inside a `setQueryState((prev) => ...)` updater. Move the `onQueryChange` call to a separate `useEffect` (or a `flushSync`-wrapped post-state-set call) so the router-side `Transitioner` update happens after DataTable's render commits. Out of T06's Boundary; surfaced for the orchestrator. The current behaviour is observably correct (the test passes; URL stays in sync), it's a React lint-warning rather than a functional bug.
   - **`knip.config.ts ignoreDependencies` cleanup** — the `@tanstack/react-table` ignore was added during the T02 → T05 window and is now flagged by knip's hint output. Already filed in T05 notes; T06 does not move the needle. A follow-up cleanup spec / task can drop the line.
   - **`DataTable.tsx` lines 223-224 still uncovered** — the remaining uncovered branch is in the `onPrev` handler when `prevDisabled === true` (the no-op early return). The integration test naturally clicks Next (forward), not Prev backward; the disabled-state branch is exercised in `DataTable.test.tsx` but the no-op handler call itself isn't reached via the flow harness. Not worth padding the suite for.
+
+### T07 notes
+
+- Attempt 1: green on first pass. Review-only task, no source files modified.
+
+## T07 final-gate review
+
+- **Date**: 2026-04-25
+- **Test files (all green)**:
+  - `backend/tests/core/test_pagination.py` — 19 tests passed (0.35s)
+  - `frontend/src/lib/table.test.ts` — 18 tests passed
+  - `frontend/src/hooks/useDebouncedValue.test.ts` — 4 tests passed
+  - `frontend/src/components/DataTable/DataTable.test.tsx` — 13 tests passed
+  - `frontend/src/components/DataTable/DataTable.flow.test.tsx` — 2 tests passed
+  - Combined `npx vitest run` of the four frontend files: 4 files / 37 tests passed (1.68s)
+- **Backend gate**: `make check-backend` exit 0; last 5 lines:
+  ```
+  app/modules/settings/schemas.py              22      0   100%
+  app/modules/settings/services.py             22      2    91%
+  -------------------------------------------------------------
+  TOTAL                                       709     41    94%
+  ============ 291 passed, 1 skipped, 2 xfailed, 1 xpassed in 21.73s =============
+  ```
+- **Frontend gate**: `make check-frontend` exit 0; last 5 lines:
+  ```
+  Statements   : 94.76% ( 344/363 )
+  Branches     : 85.1% ( 200/235 )
+  Functions    : 95.55% ( 86/90 )
+  Lines        : 95.96% ( 309/322 )
+  ================================================================================
+  ```
+- **Frozen-literal grep (byte-exact, REQ-10)**:
+  - `"Loading table data"` at `frontend/src/components/DataTable/DataTable.tsx:306`
+  - `Failed to load data.` at `frontend/src/components/DataTable/DataTable.tsx:315`
+  - `No results.` at `frontend/src/components/DataTable/DataTable.tsx:328`
+- **Dependency pin (REQ-5)**: `frontend/package.json` line `"@tanstack/react-table": "^8.21.3"` under `dependencies` — pinned at `^8.*` major as required.
+- **Cross-cutting placement (ADR-0003)**: `backend/app/core/pagination.py` exists at `app/core/` (NOT under `app/modules/`); confirmed no `backend/app/modules/table*` directory exists (`app/modules/` contains only `analytics`, `auth`, `ingestion`, `recommendations`, `settings`). Module exports `Page` (line 40), `TableQuery` (line 55), `table_query` (line 83), `paginate_query` (line 163) per spec/design.
+- **Browser-probe (ADR-0020)**: opted out per design.md "Test strategy" — no real consumer route to navigate to. The first real-consumer spec (DB-1, QB-1, etc.) re-enables the browser-probe gate.
+- **Known follow-ups (NOT T07 issues; surfaced from T05 / T06 notes)**:
+  - `DataTable.tsx` setState-in-render warning during `onQueryChange` (T06 follow-up; non-fatal React warning, tests pass).
+  - `knip.config.ts` `@tanstack/react-table` ignore entry can be removed now that T05 imports it (knip emits a non-fatal hint; gate still exits 0).
+  - `lib/table.ts` retry predicate has no failureCount cap; T05 overrode with `retry: 0` at the consumer to avoid potential infinite-retry on transient errors.
+  - `DataTable.tsx` lines 223-224 uncovered (the disabled-Prev no-op branch); intentional, not worth padding tests for.
+- **Verdict**: SPEC GREEN. table-foundation foundation feature is complete. All four sub-criteria (a)-(d) of the T07 Accept satisfied; both `make check-backend` and `make check-frontend` exit 0; all 37 spec-cited frontend tests + 19 backend pagination tests green. Ready for the first real-consumer spec.
