@@ -37,7 +37,7 @@
 
 ## T02 — `vehicle_snapshots` ORM model + `ImportLog`
 
-- **Status**: 🔄 in-progress
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/models.py` (modify — add `VehicleSnapshot` + `ImportLog`)
   - `backend/tests/modules/vehicles/test_models.py` (modify — extend with column-shape assertions for the new tables)

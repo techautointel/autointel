@@ -120,7 +120,59 @@ so the DB can be unwound. `delete from vehicle_snapshots where snapshot_date
 
 ### T02 notes
 
-- (empty)
+- TDD RED → GREEN: extended `tests/modules/vehicles/test_models.py` with 81 new
+  tests (24 BigInt + 6 Float + 4 Date + 13 lookup-FK + 22 String parametrized
+  cases per source-column bucket, plus identity / metadata / derived /
+  primary-key shape, plus 5 ImportLog tests, plus a live-Postgres
+  `Base.metadata.create_all` smoke test). Confirmed ImportError on
+  `ImportLog`/`VehicleSnapshot` (TDD RED) BEFORE writing models. Then
+  implemented both classes; all 110 tests in test_models.py pass.
+- Implementation choices worth flagging for future tasks:
+  - **Source columns are BigInteger** even though most valid values fit in
+    Integer. The dirty outliers (~2e7 in `MAKS_MASE`, ~5e6 in `GALIA`) the
+    publisher emits force this. T03's `parse_int` will null these out, but
+    the schema needs to tolerate them defensively.
+  - **`soft_identity_collision_count` is NOT NULL with default=1**, not
+    nullable per the original design.md text. Per the orchestrator briefing
+    the second-pass UPDATE overwrites the default with the real count, so
+    by the time `import_log.status='succeeded'` every row has the correct
+    value. This is REQ-13-compliant and avoids a NULL-handling branch in
+    every consumer query.
+  - **`row_hash` and `soft_identity_hash` are `LargeBinary(32)`** (NOT
+    `bytea` open-ended). The 32-byte cap is the SHA-256-raw spec; pinning
+    it lets Postgres use a fixed-width index entry (half the size of hex).
+  - **PK declared via `__table_args__ = (PrimaryKeyConstraint(...),)`**
+    rather than `primary_key=True` on each column, so the column-declaration
+    order in SQL is exactly `(snapshot_date, row_hash)` — needed for the
+    `INSERT ... ON CONFLICT (snapshot_date, row_hash) DO NOTHING` semantics
+    in REQ-4.
+  - **No indexes declared on the model in T02**. REQ-2's index set lands
+    with the T07 Alembic migration; T06 will add the
+    `(soft_identity_hash, snapshot_date)` Index() declaration to the model
+    so the testcontainer schema also gets it.
+  - **`ImportLog.status` uses `Enum(*IMPORT_LOG_STATUSES, name="import_log_status",
+    native_enum=True)`** so Postgres materializes a real enum type. The
+    Literal alias `ImportLogStatus = Literal["running", "succeeded", "failed"]`
+    is exported via `__all__` for service-layer reuse.
+- Modified `backend/alembic/env.py` to add the
+  `from app.modules.vehicles import models as _vehicles_models  # noqa: F401`
+  line so future `alembic revision --autogenerate` sees the 15 vehicles
+  tables on `Base.metadata`.
+- `make check-backend` green: ruff check (pass), ruff format --check (pass
+  after one auto-format invocation), mypy (no issues in 59 files), vulture
+  (clean), deptry (clean), pytest (438 passed, 1 skipped, 2 xfailed,
+  1 xpassed; 95% coverage). 442 tests collected total. The vehicles module
+  now has 15 `__tablename__`s registered on `Base.metadata` (13 lookups +
+  `vehicle_snapshots` + `import_log`).
+- Boundary excursion attestation: NONE. Touched exactly the 3 files in T02's
+  declared Boundary (`models.py`, `test_models.py`, `alembic/env.py`).
+  `backend/app/modules/vehicles/services.py` and
+  `backend/tests/modules/vehicles/test_parsers.py` were already present
+  from a prior T03 implementation pass — visible only via the coverage and
+  collection reports — and were NOT modified by this task. The `services.py`
+  coverage line in the pytest report belongs to T03.
+- Attempt count: 1 (one round of ruff E501 + format fix-ups, no
+  RED→GREEN→RED loops on logic).
 
 ### T03 notes
 
