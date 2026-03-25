@@ -228,7 +228,73 @@ so the DB can be unwound. `delete from vehicle_snapshots where snapshot_date
 
 ### T04 notes
 
-- (empty)
+- TDD RED → GREEN: created `tests/modules/vehicles/test_soft_identity.py`
+  (31 tests) and `tests/modules/vehicles/test_row_hash.py` (79 tests) BEFORE
+  the implementation; first run produced the expected `ImportError` on
+  `compute_soft_identity_hash`. Implemented both helpers in `services.py`;
+  all 110 new tests pass first try.
+- **Canonical golden hex** (VW Passat sample from `docs/findings.md`):
+  `compute_soft_identity_hash(...).hex()` =
+  `80e525bd3b2a2242161bdba3d039b14e76d9d74eb47747f445e55a15a80ce635`.
+  Pinned in `test_soft_identity.py::test_canonical_golden_digest` so any
+  future drift in the hash composition trips a deterministic, named test
+  failure with the diff. If this digest ever needs to change, every
+  previously-ingested snapshot's `soft_identity_hash` is invalidated and
+  a backfill is required — treat that as a HUMAN-GATED schema migration.
+- **Implementation choices worth flagging for future tasks**:
+  - The two helpers share a single private `_compose_hash_payload(row,
+    fields)` so the null-handling + separator scheme lives in exactly
+    one place. Drift between `compute_soft_identity_hash` and
+    `compute_row_hash` would silently break cross-snapshot tracking —
+    keeping them unified eliminates that risk.
+  - `_render_field` accepts `None` / `date` / `str` / `int` / any scalar
+    and produces canonical bytes. Per REQ-13: `None` → `\x01` sentinel;
+    `date` → ISO-8601 (`YYYY-MM-DD`); everything else → `str(value)` UTF-8.
+    This means callers can pass either parsed values OR raw CSV strings
+    and get the same hash — important because the streaming ingest in
+    T05 will hash AFTER `parse_*` coercion, but golden tests + ad-hoc
+    tooling can pass raw strings.
+  - The 9 + 69 column orders are encoded as module-level tuples
+    (`_SOFT_IDENTITY_FIELDS`, `_ROW_HASH_FIELDS`). The 69-column tuple
+    is the publisher's CSV header order, which matches `docs/findings.md`
+    row #1..#69. Keep these in sync if the publisher ever reorders
+    columns (would require a HUMAN-GATED breaking change).
+  - `is_anonymized` is NOT computed here — it's a one-liner derived at
+    insert time (`MARKE == "Nuasmeninta"`). Documented in the
+    `compute_soft_identity_hash` docstring; T05 owns the actual
+    derivation in the `stream_ingest` hot loop.
+  - `snapshot_date` is explicitly NOT part of `compute_row_hash`. A
+    dedicated test (`test_snapshot_date_does_not_affect_row_hash`)
+    asserts a `snapshot_date` key passed in the input mapping is
+    ignored — this is what makes the `(snapshot_date, row_hash)` PK +
+    `ON CONFLICT DO NOTHING` idempotency from REQ-4 work.
+- **Test depth highlights** (per the orchestrator's "be brutal" mandate):
+  - Each of the 9 + 69 fields is individually parametrized as a
+    "mutating this column changes the hash" case. Total 78 parametrized
+    column cases — if any one column drops from the composition, the
+    parametrize ID names the offender.
+  - NULL-vs-empty is tested per-field for the 9-tuple (9 parametrized
+    cases) plus a dedicated whole-string check for `MARKE`. Same scheme
+    for `compute_row_hash`.
+  - Cross-process determinism via `subprocess.run([sys.executable, "-c",
+    ...])` that re-imports the function and prints `digest.hex()`. Guards
+    against process-scoped non-determinism (e.g. an accidental
+    dependency on `hash()` randomization).
+  - Golden hex pin (the most important guard) — any breaking change to
+    the composition produces a precise, named failure with the new vs
+    old digests in the assertion message.
+- 110 new tests added. Backend full suite: **438 → 548 passed**
+  (+110 net), 1 skipped, 2 xfailed, 1 xpassed. Coverage 95% overall;
+  `app/modules/vehicles/services.py` now at 100% line coverage. `make
+  check-backend` exit 0 (ruff + ruff format --check + mypy + vulture +
+  deptry + pytest all green).
+- **Boundary-excursion attestation**: NONE. Touched exactly the 3 files
+  in T04's declared Boundary (`services.py`, `test_soft_identity.py`,
+  `test_row_hash.py`) plus `notes.md` (per the standard implementer
+  contract — every task updates `notes.md`).
+- Attempt count: 1. One ruff fix-up cycle (move `Mapping` into
+  `TYPE_CHECKING`) + one auto-format pass on the test file. No
+  RED→GREEN→RED loops on logic.
 
 ### T05 notes
 

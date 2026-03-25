@@ -1,4 +1,4 @@
-"""Vehicles bounded-context service layer (T03 — pure helpers only).
+"""Vehicles bounded-context service layer (T03 + T04 helpers).
 
 This module ships the **pure-function** helpers used during CSV ingest:
 
@@ -9,10 +9,14 @@ This module ships the **pure-function** helpers used during CSV ingest:
 - ``compute_derived_columns`` — REQ-1's three derived columns
   (``vehicle_age_years``, ``years_on_lt_roads``, ``imported_as_used``)
   computed from the snapshot date + the row's source dates.
+- ``compute_soft_identity_hash`` — REQ-13's nine-field SHA-256 raw
+  digest used for cross-snapshot vehicle identity.
+- ``compute_row_hash`` — REQ-3's full-69-column SHA-256 raw digest used
+  for the ``(snapshot_date, row_hash)`` PK + idempotent re-ingest
+  (``ON CONFLICT DO NOTHING``).
 
-Future tasks layer hash + DB helpers on top of this module:
+Future tasks layer DB helpers on top of this module:
 
-- T04: ``compute_row_hash`` + ``compute_soft_identity_hash``.
 - T05: ``get_or_create_lookup`` + ``stream_ingest`` +
   ``apply_collision_count_pass`` (stub).
 - T06: real ``apply_collision_count_pass`` impl.
@@ -41,8 +45,13 @@ REQ-6 contract notes:
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from datetime import date, datetime
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 # Sentinels the publisher uses to mean "no value" — these are EXPECTED
 # and must NOT trigger parse-failure logging (would otherwise emit
@@ -195,11 +204,244 @@ def compute_derived_columns(
     return (vehicle_age_years, years_on_lt_roads, imported_as_used)
 
 
+# --- REQ-13 / REQ-3: hash composition (load-bearing) ---
+#
+# Both ``compute_soft_identity_hash`` and ``compute_row_hash`` use the
+# same null-handling + separator scheme so the implementation logic
+# lives in a single private helper. Drift between the two would silently
+# break cross-snapshot tracking — keep the behaviour unified.
+
+# REQ-13 nine-field soft-identity composition. The order is **load-bearing**:
+# every cross-snapshot query and the ``delta-tracker`` follow-up spec depend
+# on stable hashes across snapshots, which requires a fixed canonical order
+# that does NOT inherit from the input dict's iteration order.
+_SOFT_IDENTITY_FIELDS: tuple[str, ...] = (
+    "MARKE",
+    "KOMERCINIS_PAV",
+    "TIPAS",
+    "VARIANTAS",
+    "VERSIJA",
+    "GAMYBOS_METAI",
+    "PIRM_REG_DATA",
+    "KILMES_SALIS",
+    "ES_TIPO_PATVIRTINIMO_NR",
+)
+
+# REQ-3 full-row composition: all 69 source columns in the order they appear
+# in ``docs/findings.md`` (which matches the publisher's CSV header). The
+# order is **load-bearing** — re-runs of the same CSV must produce the same
+# ``row_hash`` so the ``ON CONFLICT (snapshot_date, row_hash) DO NOTHING``
+# idempotency contract from REQ-4 holds.
+_ROW_HASH_FIELDS: tuple[str, ...] = (
+    "MARKE",
+    "KOMERCINIS_PAV",
+    "GAMINTOJO_PAV",
+    "GAMINTOJO_PAV_BAZ",
+    "TIPAS",
+    "VARIANTAS",
+    "VERSIJA",
+    "ES_TIPO_PATVIRTINIMO_NR",
+    "NAC_TIPO_PATVIRTINIMO_NR",
+    "INDIVIDUAL_PATVIRTINIMO_NR",
+    "INTERPOLIACIJA",
+    "UZBAIGTUMO_PAKOPA",
+    "VAIRAS_DESINEJE",
+    "KATEGORIJA_PILNAI",
+    "KATEGORIJA_KLASE",
+    "KEB_KODAS",
+    "KEB_PAVADINIMAS",
+    "SPEC_KODAS",
+    "SPEC_PAVADINIMAS",
+    "KEB_KODAS_ES",
+    "NUOSAVA_MASE",
+    "NUOSAVA_MASE_BAZ",
+    "MAKS_MASE",
+    "MAKS_MASE_F2",
+    "MAKS_MASE_F5",
+    "BANDOMOJI_MASE",
+    "DARBINIS_TURIS",
+    "GALIA",
+    "SUKIU_SK",
+    "GALIA_ELEKTR",
+    "DEGALAI",
+    "DEGALU_REZIMAS",
+    "ELEKTRINE_TP",
+    "HIBRIDINES_TP_KATEGORIJA",
+    "PAVARU_DEZES_TIPAS",
+    "CO2_KIEKIS",
+    "CO2_KIEKIS_WLTP",
+    "EKO_NAUJOVES_KODAS",
+    "CO2_SUMAZEJIMAS_NEDC",
+    "CO2_SUMAZEJIMAS_WLTP",
+    "ELEKTR_ENERG_SANAUD_NEDC",
+    "ELEKTR_ENERG_SANAUD_WLTP_E",
+    "ELEKTR_ENERG_SANAUD_WLTP_H",
+    "ELEKTRINE_RIDA_NEDC",
+    "ELEKTRINE_RIDA_WLTP_E",
+    "ELEKTRINE_RIDA_WLTP_H",
+    "TERSALU_LYGIS",
+    "TERSALU_NORM_AKTO_NR",
+    "RATU_BAZE",
+    "TV_PLOTIS1",
+    "TV_PLOTIS2",
+    "SPALVA",
+    "GALIOS_MASES_SANT",
+    "MAKS_GREITIS",
+    "SEDIMU_VIETU_SK",
+    "STOVIMU_VIETU_SK",
+    "GAMYBOS_METAI",
+    "MODELIO_METAI",
+    "RIDA",
+    "PIRM_REG_DATA",
+    "PIRM_REG_DATA_LT",
+    "GALIOJIMO_LAIK",
+    "PASKUTINES_REG_DATA",
+    "DAE_STATUSAS",
+    "KILMES_SALIS",
+    "VALD_TIPAS",
+    "VALD_GIM_DAT_INT",
+    "SAVIVALDYBE",
+    "APSKRITIS",
+)
+
+# REQ-13: ``\x01`` byte represents NULL/missing values to disambiguate
+# from an actual empty string in the source. ``\x00`` byte separates
+# adjacent fields. Keep these as bytes literals so the hash composition
+# is byte-exact and obvious to a reviewer.
+_NULL_SENTINEL: bytes = b"\x01"
+_FIELD_SEPARATOR: bytes = b"\x00"
+
+
+def _render_field(value: Any) -> bytes:
+    """Render a single field value into its canonical byte representation.
+
+    Per REQ-13:
+
+    * ``None`` → the ``\\x01`` NULL sentinel byte.
+    * ``date`` → the ISO-8601 ``YYYY-MM-DD`` UTF-8 bytes.
+    * ``int`` / ``float`` (and any other non-string scalar) → ``str(value)``
+      UTF-8 bytes (decimal-string rendering for ``GAMYBOS_METAI``, but
+      this function is general).
+    * ``str`` → the UTF-8 bytes of the string AS-IS. Empty string stays
+      empty (zero bytes) — distinguishable from ``None`` because
+      ``None`` produces the ``\\x01`` sentinel byte instead.
+
+    Pure function — no logging, no I/O. Safe to invoke per row in the
+    streaming hot loop.
+    """
+
+    if value is None:
+        return _NULL_SENTINEL
+    if isinstance(value, date):
+        # ``date.isoformat()`` returns ``YYYY-MM-DD`` per REQ-13. This
+        # branch fires for both ``datetime.date`` and ``datetime.datetime``
+        # (datetime is a subclass of date) — for our ingest path only
+        # ``date`` is expected, but the broader check is harmless.
+        return value.isoformat().encode("utf-8")
+    if isinstance(value, str):
+        # NOTE: empty strings produce zero bytes, which combined with
+        # the ``\x00`` separator means an empty field is still
+        # distinguishable from the next field — and from a NULL field
+        # (which produces the ``\x01`` sentinel). This is the load-bearing
+        # invariant from REQ-13.
+        return value.encode("utf-8")
+    # Fallback: stringify any other scalar (int, float, bool, etc.).
+    # This is what REQ-13 calls for on ``GAMYBOS_METAI`` — the int 2018
+    # renders as the decimal string ``"2018"``.
+    return str(value).encode("utf-8")
+
+
+def _compose_hash_payload(
+    row: Mapping[str, Any],
+    fields: tuple[str, ...],
+) -> bytes:
+    """Build the canonical byte payload for a hash over ``fields``.
+
+    Iterates ``fields`` in their declared (load-bearing) order — NOT the
+    ``row`` dict's iteration order. Missing keys are treated identically
+    to explicit ``None`` (both render as the ``\\x01`` sentinel).
+
+    Fields are joined with ``\\x00`` separators so that, e.g., the
+    payload ``[A, "", C]`` is distinguishable from ``[A, C]`` — even
+    when one of the fields is empty, the separator preserves the
+    structural position.
+    """
+
+    parts: list[bytes] = [_render_field(row.get(name)) for name in fields]
+    return _FIELD_SEPARATOR.join(parts)
+
+
+def compute_soft_identity_hash(row: Mapping[str, Any]) -> bytes:
+    """Compute the REQ-13 soft-identity SHA-256 over the 9 immutable fields.
+
+    Returns 32 raw bytes (NOT hex). The composition is:
+
+    1. ``MARKE``
+    2. ``KOMERCINIS_PAV``
+    3. ``TIPAS``
+    4. ``VARIANTAS``
+    5. ``VERSIJA``
+    6. ``GAMYBOS_METAI`` (decimal-string rendering of int / passthrough str)
+    7. ``PIRM_REG_DATA`` (ISO-8601 ``YYYY-MM-DD`` rendering of date /
+       passthrough str)
+    8. ``KILMES_SALIS``
+    9. ``ES_TIPO_PATVIRTINIMO_NR``
+
+    Joined by single ``\\x00`` separators with ``\\x01`` for NULL/missing
+    values (so empty-string and NULL are byte-distinguishable). Field
+    order is FIXED in code — does NOT depend on the input mapping's
+    iteration order.
+
+    ``is_anonymized`` is NOT computed here. It's a one-liner derived at
+    insert time: ``MARKE == "Nuasmeninta"``. Keeping it out of this
+    helper keeps the function purely about the SHA-256 composition;
+    insertion logic owns the boolean derivation.
+
+    Documented collision property: rows where MARKE is the literal
+    ``"Nuasmeninta"`` (and other identification fields collapse to the
+    same anonymization marker) WILL share a hash — this is by design.
+    Consumers that need precise per-vehicle tracking filter on
+    ``is_anonymized = false`` AND ``soft_identity_collision_count = 1``.
+
+    Pure function — no DB, no I/O, no logging.
+    """
+
+    payload = _compose_hash_payload(row, _SOFT_IDENTITY_FIELDS)
+    return hashlib.sha256(payload).digest()
+
+
+def compute_row_hash(row: Mapping[str, Any]) -> bytes:
+    """Compute the REQ-3 full-row SHA-256 over all 69 source columns.
+
+    Returns 32 raw bytes (NOT hex). Iterates the 69 columns in the order
+    declared in ``docs/findings.md`` (which matches the publisher's CSV
+    header order — read from the ``_ROW_HASH_FIELDS`` constant).
+
+    Same null-handling + separator scheme as
+    :func:`compute_soft_identity_hash`: ``\\x00`` between fields,
+    ``\\x01`` for NULL/missing. Empty-string is byte-distinguishable
+    from NULL.
+
+    ``snapshot_date`` is NOT part of this hash — it's a separate PK
+    column. A vehicle that appears unchanged in two snapshots will
+    produce the same ``row_hash`` in both; the rows are differentiated
+    by ``snapshot_date``. This is how the ``ON CONFLICT (snapshot_date,
+    row_hash) DO NOTHING`` idempotency contract from REQ-4 works.
+
+    Pure function — no DB, no I/O, no logging.
+    """
+
+    payload = _compose_hash_payload(row, _ROW_HASH_FIELDS)
+    return hashlib.sha256(payload).digest()
+
+
 # --- Commands ---
 
 
 __all__ = [
     "compute_derived_columns",
+    "compute_row_hash",
+    "compute_soft_identity_hash",
     "parse_date",
     "parse_float",
     "parse_int",

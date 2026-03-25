@@ -80,7 +80,7 @@
 
 ## T04 — `compute_soft_identity_hash` + `compute_row_hash` (REQ-13, REQ-3)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/services.py` (modify — add the two hash helpers)
   - `backend/tests/modules/vehicles/test_soft_identity.py` (create)
