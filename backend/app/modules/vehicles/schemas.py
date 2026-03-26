@@ -1,0 +1,99 @@
+"""Vehicles bounded-context Pydantic schemas (T09 — REQ-8 / REQ-11 / REQ-9).
+
+Public read models for the vehicles HTTP surface:
+
+- :class:`SnapshotSummary` — element of ``Page[SnapshotSummary]`` returned
+  by ``GET /api/v1/vehicles/snapshots`` (REQ-8). One row per
+  ``snapshot_date`` ingested into ``vehicle_snapshots``, joined with the
+  most recent ``import_log`` entry to surface ``imported_at`` and
+  ``status``. ``row_count`` is the number of rows in
+  ``vehicle_snapshots`` belonging to that snapshot — distinct from the
+  ``import_log.row_count_loaded`` counter (which excludes
+  ON-CONFLICT-skipped rows).
+- :class:`LatestSnapshotPointer` — body shape of
+  ``GET /api/v1/vehicles/snapshots/latest`` (REQ-11). T10 lands the
+  route; the schema lives here so T09's OpenAPI surface can reference
+  it consistently with downstream tasks.
+- :class:`LookupRow` — element of ``Page[LookupRow]`` returned by
+  ``GET /api/v1/vehicles/lookups/{table}`` (REQ-9). T11 lands the
+  route; schema lives here for the same reason.
+
+Import discipline: this module MUST NOT import ``app.core.db`` or touch
+DB / network — it stays pure-Pydantic so it remains importable in any
+context (e.g. OpenAPI generation, type-only callers). Mirrors the
+discipline applied in ``app.modules.settings.schemas``.
+"""
+
+from __future__ import annotations
+
+from datetime import (
+    date,  # noqa: TC003 — runtime-resolved via pydantic field annotation
+    datetime,  # noqa: TC003 — runtime-resolved via pydantic field annotation
+)
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict
+
+
+class SnapshotSummary(BaseModel):
+    """One row in ``Page[SnapshotSummary]`` for ``GET /vehicles/snapshots`` (REQ-8).
+
+    Fields:
+
+    * ``snapshot_date`` — the snapshot's date key (``vehicle_snapshots.snapshot_date``).
+    * ``row_count`` — number of rows actually present in
+      ``vehicle_snapshots`` for that snapshot (``COUNT(*)`` over the
+      grouping). NOT identical to ``import_log.row_count_loaded`` because
+      idempotent re-runs do not re-insert.
+    * ``imported_at`` — ``import_log.finished_at`` of the most recent
+      run for this snapshot. Nullable for snapshots whose run is still
+      ``running`` (no ``finished_at`` yet) — REQ-8 does not require
+      excluding in-flight runs from the listing.
+    * ``status`` — ``import_log.status`` of the most recent run
+      (``running`` / ``succeeded`` / ``failed``).
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    row_count: int
+    imported_at: datetime | None
+    status: Literal["running", "succeeded", "failed"]
+
+
+class LatestSnapshotPointer(BaseModel):
+    """Response body of ``GET /vehicles/snapshots/latest`` (REQ-11; T10 lands the route).
+
+    Schema lives here so the contract is captured at T09 and T10 only
+    has to add the route + the ``get_latest_snapshot`` service helper.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    row_count: int
+    imported_at: datetime
+
+
+class LookupRow(BaseModel):
+    """One row in ``Page[LookupRow]`` for ``GET /vehicles/lookups/{table}`` (REQ-9).
+
+    T11 lands the route; the schema lives here so the contract is
+    captured at T09 and T11 only has to add the route + the
+    ``list_lookup`` service helper.
+
+    Note (per the risk register #2 in ``notes.md``): tests assert ONLY
+    on ``code``, NEVER on the underlying ``id`` — lookup-row IDs are
+    non-deterministic across test runs. ``id`` is intentionally omitted
+    from the public schema for the same reason.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    code: str
+    description_en: str | None
+    description_lt: str | None
+    sort_order: int | None
+
+
+__all__ = ["LatestSnapshotPointer", "LookupRow", "SnapshotSummary"]

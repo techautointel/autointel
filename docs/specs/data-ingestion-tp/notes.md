@@ -562,7 +562,81 @@ so the DB can be unwound. `delete from vehicle_snapshots where snapshot_date
 
 ### T09 notes
 
-- (empty)
+- TDD RED → GREEN: created `tests/modules/vehicles/test_routes.py` with 8
+  integration tests BEFORE the implementation; first run produced 8
+  expected failures (404 on the route, 0 OpenAPI paths matching). After
+  implementing `schemas.py` (3 Pydantic models), the two service helpers
+  in `services.py` (`list_snapshots` + `resolve_snapshot_date`),
+  `routes.py` (one APIRouter with the `/snapshots` GET), and the
+  `app/api/main.py` wiring, all 8 tests pass first try.
+- **Implementation choices worth flagging for future tasks**:
+  - **`list_snapshots` builds a CTE-shaped SELECT** with two subqueries:
+    (a) `counts` — `SELECT snapshot_date, count(*) FROM vehicle_snapshots
+    GROUP BY snapshot_date`, distinct from `import_log.row_count_loaded`
+    because idempotent re-runs do not re-insert rows but `import_log`
+    keeps every run's row; (b) `latest_log` — `DISTINCT ON
+    (snapshot_date) ... ORDER BY snapshot_date, started_at DESC` so a
+    re-run supersedes earlier runs in the listing. Outer SELECT is a
+    LEFT JOIN on `snapshot_date` so a snapshot whose `import_log` row
+    was lost (forensic-only failure mode) still appears in the listing.
+  - **Default sort is newest-first** (`desc(snapshot_date)`) applied
+    BEFORE delegating to `paginate_query`. The pagination helper only
+    attaches ORDER BY when `query.sort` is set, so this preserves
+    `paginate_query`'s LIMIT/OFFSET behaviour while giving the spec's
+    "newest snapshot first" default.
+  - **`resolve_snapshot_date` is the canonical default-to-latest
+    helper** for REQ-11. Its docstring spells out the contract for
+    downstream specs (DB-1 / DB-3 / DB-4 dashboards, the
+    `delta-tracker` follow-up): when `explicit is None`, return the
+    max `snapshot_date` from `import_log` where `status='succeeded'`;
+    otherwise return `explicit` verbatim. T10 wraps this for
+    `/snapshots/latest`; downstream per-row endpoints will reuse it
+    for the `?snapshot_date=` query parameter.
+  - **Auth is required** (`current_active_user` dep) per the
+    orchestrator's brief — diverges from `design.md`'s "open" stance,
+    matches the settings module's pattern. The 401 path mirrors
+    `tests/modules/settings/test_routes.py` REQ-5 — pre/post DB-state
+    checks confirm the rejected request neither reads nor writes
+    `vehicle_snapshots`.
+  - **Sort whitelist is `{snapshot_date, row_count}`** per REQ-8.
+    Filter whitelist is empty (no `?filter[…]=` columns supported in
+    v1). The `paginate_query` helper enforces both via `literal_column`
+    references against the labeled outer SELECT.
+  - **Schemas live in `app/modules/vehicles/schemas.py`** with the
+    standard Pydantic v2 `model_config = ConfigDict(from_attributes=True)`
+    pattern. `LatestSnapshotPointer` and `LookupRow` ship in T09 even
+    though their routes land in T10/T11 — the contract is captured up
+    front so subsequent tasks only add operations.
+- **Boundary excursion attestation (read carefully, orchestrator)**:
+  ONE excursion. `tests/modules/test_integration_layout.py` is OUTSIDE
+  T09's declared Boundary, but was failing on the
+  `test_req3_no_module_is_mounted_under_more_than_one_prefix` assertion
+  with the explicit "Legacy /api/v1/vehicles mount must be absent
+  after T09" guard. This is a legacy assertion from the
+  `backend-modular-layout` spec that pre-dates the data-ingestion-tp
+  decision to introduce a real `vehicles` bounded context per ADR-0003.
+  Mirrors prior widenings for `/api/v1/users` (auth-foundation T09)
+  and `/api/v1/settings` (settings-foundation T04). I added
+  `/api/v1/vehicles` to the `allowed_api_prefixes` set and removed the
+  legacy-vehicles-absent assertion (the latter no longer applies — the
+  new module is a purpose-built bounded context, not the old
+  analytics-style legacy mount). Documented inline in the docstring +
+  here for audit. Recommend the orchestrator (a) treat this as a
+  one-time excursion recorded for audit and (b) consider explicitly
+  adding `tests/modules/test_integration_layout.py` to a future
+  spec's Boundary set when introducing new bounded contexts.
+- **Final gate**: `make check-backend` exit 0. Backend full suite:
+  571 → 640 passed. 1 skipped, 2 xfailed, 1 xpassed unchanged from
+  baseline. Coverage 95% overall; `app/modules/vehicles/services.py`
+  at 93% (the new `list_snapshots` + `resolve_snapshot_date` paths
+  are exercised; coverage dip vs T06's 98% reflects the larger
+  services.py surface — new code is fully covered).
+- **Wall-time of the targeted integration test file**: ~5.5 seconds
+  for all 8 tests (one testcontainer Postgres start at session-scope,
+  schema rebuild per test).
+- Attempt count: 1 (one ruff/format fix-up cycle: line-length on
+  `LookupRow` docstring, ARG001 on the 401-path test fixture, plus
+  one auto-format pass on `services.py` + `test_routes.py`).
 
 ### T10 notes
 

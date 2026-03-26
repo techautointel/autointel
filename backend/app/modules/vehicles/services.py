@@ -52,9 +52,10 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import select, text, update
+from sqlalchemy import desc, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
+from app.core.pagination import Page, paginate_query
 from app.modules.vehicles.models import (
     Apskritis,
     DaeStatusas,
@@ -78,6 +79,9 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.core.pagination import TableQuery
+    from app.modules.vehicles.schemas import SnapshotSummary
 
 # Sentinels the publisher uses to mean "no value" — these are EXPECTED
 # and must NOT trigger parse-failure logging (would otherwise emit
@@ -958,6 +962,166 @@ async def stream_ingest(
         raise
 
 
+# --- Read-API queries (T09 + T10 + T11) --------------------------------------
+#
+# Query helpers behind the ``/api/v1/vehicles/*`` HTTP surface. Each one
+# accepts a SQLAlchemy ``AsyncSession`` and returns either a typed
+# Pydantic response model (or a Page envelope wrapping one).
+#
+# REQ-11 contract: ``resolve_snapshot_date(session, None)`` is the
+# canonical default-to-latest helper. Downstream specs (DB-1 / DB-3 /
+# DB-4 dashboards, the ``delta-tracker`` follow-up) MUST reuse this
+# rather than re-implementing the "latest snapshot" lookup so the
+# semantics stay aligned across every ``vehicle_snapshots``-backed
+# endpoint.
+
+
+async def resolve_snapshot_date(
+    session: AsyncSession,
+    explicit: date | None,
+) -> date | None:
+    """Resolve a per-request snapshot date per the REQ-11 default-to-latest contract.
+
+    Behaviour:
+
+    * When ``explicit is not None``, return it verbatim (the caller pinned
+      a specific snapshot — pass-through). The function does NOT validate
+      that this snapshot exists; that's the caller's job (e.g. via 404).
+    * When ``explicit is None``, return the maximum ``snapshot_date``
+      across ``import_log`` rows whose ``status='succeeded'``. ``failed``
+      and ``running`` rows are excluded so a partially-loaded snapshot
+      cannot become the default.
+    * When no successful imports exist yet, return ``None``. The caller
+      decides whether that maps to a 404 (e.g. ``/snapshots/latest``)
+      or to an empty result set (e.g. a row-listing endpoint).
+
+    THIS IS THE CANONICAL "default-to-latest" helper for every read
+    endpoint that exposes ``vehicle_snapshots`` rows. Downstream specs
+    MUST reuse it (per REQ-11 acceptance criteria) rather than
+    re-implementing the lookup, so the semantics stay aligned across the
+    snapshot-pin / from / to query parameter contract documented in the
+    spec.
+
+    The helper hits ``import_log`` (NOT ``vehicle_snapshots``) so the
+    "latest" pointer follows the audit trail — operators can promote a
+    failed snapshot to the default by ingesting it again successfully,
+    even if a stale failed row is already present.
+    """
+
+    if explicit is not None:
+        return explicit
+    stmt = select(func.max(ImportLog.snapshot_date)).where(
+        ImportLog.status == "succeeded"
+    )
+    result = await session.execute(stmt)
+    return result.scalar_one_or_none()
+
+
+async def list_snapshots(
+    session: AsyncSession,
+    query: TableQuery,
+) -> Page[SnapshotSummary]:
+    """List snapshot summaries paginated per ``query`` (REQ-8).
+
+    Each row is one ``snapshot_date`` ingested into ``vehicle_snapshots``
+    plus the most recent ``import_log`` entry for that date (carrying
+    ``imported_at = finished_at`` and ``status``).
+
+    Sort whitelist (per REQ-8): ``snapshot_date``, ``row_count``.
+    Default order (when ``query.sort`` is unset): newest snapshot first.
+
+    Internally the implementation builds two CTE-shaped subqueries:
+
+    1. ``counts`` — ``SELECT snapshot_date, count(*) FROM vehicle_snapshots
+       GROUP BY snapshot_date``. Distinct from
+       ``import_log.row_count_loaded`` because idempotent re-runs do
+       not re-insert rows but ``import_log`` keeps every run's row.
+    2. ``latest_log`` — ``DISTINCT ON (snapshot_date)`` over
+       ``import_log`` ordered by ``started_at DESC`` so the most-recent
+       run is the source of truth for ``imported_at`` + ``status``.
+
+    The outer ``SELECT`` LEFT-JOINs the two on ``snapshot_date`` so a
+    snapshot whose ``import_log`` row was lost (forensic-only failure
+    mode) still appears in the listing — the row count is what the
+    dashboards care about.
+    """
+
+    # --- Subquery A: row counts grouped by snapshot_date.
+    counts = (
+        select(
+            VehicleSnapshot.snapshot_date.label("snapshot_date"),
+            func.count().label("row_count"),
+        )
+        .group_by(VehicleSnapshot.snapshot_date)
+        .subquery("counts")
+    )
+
+    # --- Subquery B: most recent import_log row per snapshot_date. We use
+    # ``DISTINCT ON (snapshot_date) ... ORDER BY snapshot_date,
+    # started_at DESC`` so a re-run (newer ``started_at``) supersedes
+    # earlier runs in the listing — same semantics as ``resolve_snapshot_date``.
+    latest_log = (
+        select(
+            ImportLog.snapshot_date.label("snapshot_date"),
+            ImportLog.finished_at.label("imported_at"),
+            ImportLog.status.label("status"),
+        )
+        .distinct(ImportLog.snapshot_date)
+        .order_by(ImportLog.snapshot_date, desc(ImportLog.started_at))
+        .subquery("latest_log")
+    )
+
+    # --- Outer SELECT: LEFT JOIN counts ↔ latest_log on snapshot_date.
+    # The labels (``snapshot_date``, ``row_count``, ``imported_at``,
+    # ``status``) are exactly what ``paginate_query`` will reference via
+    # ``literal_column(...)`` for the sort whitelist (REQ-8 lists
+    # ``snapshot_date`` and ``row_count`` only).
+    base = select(
+        counts.c.snapshot_date.label("snapshot_date"),
+        counts.c.row_count.label("row_count"),
+        latest_log.c.imported_at.label("imported_at"),
+        latest_log.c.status.label("status"),
+    ).select_from(
+        counts.outerjoin(latest_log, counts.c.snapshot_date == latest_log.c.snapshot_date)
+    )
+
+    # --- Default sort: newest snapshot first. The ``paginate_query`` helper
+    # only attaches ORDER BY when ``query.sort`` is set, so we apply the
+    # default here BEFORE delegating to ``paginate_query`` (which still
+    # appends LIMIT/OFFSET correctly).
+    if query.sort is None:
+        base = base.order_by(desc(counts.c.snapshot_date))
+
+    # --- Total before pagination — over the same join shape so a future
+    # filter (none today) still composes correctly.
+    total_stmt = select(func.count()).select_from(base.subquery())
+    total = (await session.execute(total_stmt)).scalar_one()
+
+    # --- Apply pagination + (whitelisted) sort + (whitelisted) filter.
+    # REQ-8 declares an empty filter whitelist; the sort whitelist is
+    # ``{snapshot_date, row_count}``.
+    paged = paginate_query(
+        base,
+        query,
+        sortable={"snapshot_date", "row_count"},
+        filterable=set(),
+    )
+
+    rows = (await session.execute(paged)).mappings().all()
+    # Late import to avoid a circular dependency at module import time
+    # (``schemas.py`` is pure-Pydantic and intentionally does NOT import
+    # ``services.py``).
+    from app.modules.vehicles.schemas import SnapshotSummary as _SnapshotSummary
+
+    items = [_SnapshotSummary.model_validate(dict(row)) for row in rows]
+    return Page[_SnapshotSummary](
+        items=items,
+        total=int(total or 0),
+        page=query.page,
+        page_size=query.page_size,
+    )
+
+
 __all__ = [
     "LOOKUP_FIELD_MAP",
     "ImportLogResult",
@@ -966,8 +1130,10 @@ __all__ = [
     "compute_row_hash",
     "compute_soft_identity_hash",
     "get_or_create_lookup",
+    "list_snapshots",
     "parse_date",
     "parse_float",
     "parse_int",
+    "resolve_snapshot_date",
     "stream_ingest",
 ]

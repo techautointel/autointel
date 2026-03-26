@@ -182,7 +182,7 @@
 
 ## T09 — Read API: `GET /api/v1/vehicles/snapshots` (REQ-8)
 
-- **Status**: 🔄 in-progress
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/schemas.py` (create — `SnapshotSummary`, `LatestSnapshotPointer`, `LookupRow`)
   - `backend/app/modules/vehicles/services.py` (modify — add `list_snapshots`, `get_latest_snapshot`, `resolve_snapshot_date`)
