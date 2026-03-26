@@ -153,7 +153,7 @@
 
 ## T07 — HUMAN-GATED Alembic migration (file authored, NOT applied)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/alembic/versions/<revision_id>_vehicles_ingestion.py` (create — single revision)
   - `backend/tests/modules/vehicles/test_migration_file.py` (create — file-content asserts; does NOT run alembic)
@@ -182,7 +182,7 @@
 
 ## T09 — Read API: `GET /api/v1/vehicles/snapshots` (REQ-8)
 
-- **Status**: ⬜ pending
+- **Status**: 🔄 in-progress
 - **Boundary**:
   - `backend/app/modules/vehicles/schemas.py` (create — `SnapshotSummary`, `LatestSnapshotPointer`, `LookupRow`)
   - `backend/app/modules/vehicles/services.py` (modify — add `list_snapshots`, `get_latest_snapshot`, `resolve_snapshot_date`)

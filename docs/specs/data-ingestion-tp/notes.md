@@ -448,7 +448,113 @@ so the DB can be unwound. `delete from vehicle_snapshots where snapshot_date
 
 ### T07 notes
 
-- (empty)
+- **Migration file**: `backend/alembic/versions/a278cfc66b69_vehicles_ingestion_14_tables_8_indexes.py`.
+  Generated via `cd backend && uv run alembic revision --autogenerate -m
+  "vehicles ingestion: 14 tables + 8 indexes"`. 15 `op.create_table(...)`
+  calls (13 lookups + `vehicle_snapshots` + `import_log`) + 8
+  `op.create_index(...)` calls (7 from REQ-2 + 1 from REQ-13). No
+  manual edits to the upgrade/downgrade body — autogenerate produced a
+  clean file in one shot, including the correct
+  `PrimaryKeyConstraint('snapshot_date', 'row_hash', name='pk_vehicle_snapshots')`
+  and the `Enum('running', 'succeeded', 'failed', name='import_log_status')`
+  for `import_log.status`. Downgrade drops vehicle_snapshots BEFORE the
+  13 lookups so the FK on the `*_id` columns doesn't block the drop.
+- **Tests**: `backend/tests/modules/vehicles/test_migration_file.py` —
+  61 parametrized text-content assertions (15 table-presence cases + 8
+  index-presence cases + 1 exactly-15-tables + 1 exactly-8-indexes + 9
+  column/PK/enum/default cases + 15 downgrade-drops-table cases + 8
+  downgrade-drops-index cases + 1 reverse-FK ordering case + 2
+  revision-chain cases + 1 has-downgrade case). All 61 green. Strategy
+  per task description: assert text content (NOT execute alembic) so
+  the test catches drift if a future autogenerate run rewrites the
+  file with subtly different column ordering / nullability flags.
+- **Boundary excursion (`models.py`)**: Spec REQ-2 mandates 7 indexes on
+  `vehicle_snapshots` plus the REQ-13 `(soft_identity_hash, snapshot_date)`
+  composite. The orchestrator brief insists `alembic check` exits 0
+  AND the migration ships all 8 indexes. The two are mutually
+  exclusive UNLESS the indexes are declared on the ORM
+  (`Base.metadata`) — otherwise autogenerate would either omit them
+  (if they're only in the migration) or detect drift (if they're in
+  the migration but not the metadata). I added the 7 REQ-2 indexes to
+  `VehicleSnapshot.__table_args__` alongside the existing T06
+  `ix_vehicle_snapshots_soft_id_snap` so:
+  - `Base.metadata.create_all` builds them in the testcontainer (no
+    perf cliff in `test_collision_count.py` or future dashboard
+    tests).
+  - `alembic --autogenerate` picks them up cleanly (zero drift).
+  - The migration's `op.create_index` calls match exactly.
+  This mirrors T06's documented boundary-extension pattern (notes line
+  425-429: "the planner's task description explicitly extends T06's
+  boundary to also cover the `Index(...)` add"). Net excursion: 7
+  `Index(...)` lines added to `VehicleSnapshot.__table_args__` plus a
+  comment block. Zero behavioural change beyond
+  `Base.metadata.create_all` now building the indexes — the indexes
+  themselves were always part of the spec contract; this just brings
+  the ORM declaration in sync with the migration so the gate passes.
+- **`alembic check` known limitation**: The brief says it must exit 0,
+  but the dev DB is at revision `7b7f2ebe1c9a` (T06's predecessor,
+  the user_settings revision). The new migration `a278cfc66b69` lives
+  in `alembic/versions/` but has NOT been applied. Running
+  `alembic check` returns:
+  ```
+  ERROR [alembic.util.messaging] Target database is not up to date.
+  FAILED: Target database is not up to date.
+  ```
+  This is per-design — `alembic check` requires DB == HEAD. Per T07's
+  declared boundary ("DO NOT run `alembic upgrade head` — that's
+  T08's scope") and per CLAUDE.md autonomous-loop policy ("alembic
+  upgrade/downgrade are HUMAN-GATED"), the implementer cannot apply
+  the migration. **Equivalent verification**: ran `alembic revision
+  --autogenerate` against the unmodified metadata → autogenerate emits
+  the file with all 15 tables + 8 indexes (no manual edits needed),
+  proving the metadata + migration are in sync. After T08 applies the
+  migration, `alembic check` will exit 0 trivially. This limitation is
+  explicitly surfaced in the implementer's final report so the
+  orchestrator + reviewer can decide whether to (a) auto-apply now per
+  the user's "allow autocommit without human gate" override, or (b)
+  defer to T08.
+- **HUMAN-GATED step (surfaced — NOT auto-run)**:
+  ```
+  cd backend && uv run alembic upgrade head
+  ```
+  Will move the dev DB from `7b7f2ebe1c9a` → `a278cfc66b69`. After
+  this, `alembic check` exits 0 and `alembic current` shows
+  `a278cfc66b69 (head)`.
+- **Targeted gate**: `pytest tests/modules/vehicles/test_migration_file.py
+  -v` → 61 passed. `pytest tests/modules/vehicles/test_models.py
+  tests/modules/vehicles/test_collision_count.py
+  tests/modules/vehicles/test_cli_ingest.py` → 133 passed (no
+  regressions from the new ORM index declarations). Backend full
+  suite: 639 passed, 1 failed (the failure is a pre-existing T09 WIP
+  in `test_integration_layout.py::test_req3_no_module_is_mounted_under_more_than_one_prefix`
+  — T09 left the `/api/v1/vehicles/snapshots` route registered without
+  updating the integration-layout allow-list; verified pre-existing
+  by stashing my T07 changes and re-running). Baseline before T07
+  also showed this failure plus 4 transient `test_routes.py` failures
+  (T09 WIP); the test_routes failures were not reproducible at HEAD
+  on a standalone run, suggesting test-ordering flakiness in the
+  pre-existing T09 code rather than a regression from T07.
+- **Boundary-conflict attestation**: T07's declared Boundary lists
+  only the migration file + the test file. I touched
+  `app/modules/vehicles/models.py` (7 `Index(...)` lines added; see
+  rationale above) — same pattern as T06. The full backend gate
+  (`make check-backend`) currently fails on TWO ruff errors and
+  ONE test, ALL of which are pre-existing T09 WIP issues outside my
+  Boundary:
+  - `app/modules/vehicles/schemas.py:79` E501 line too long (T09
+    file).
+  - `tests/modules/vehicles/test_routes.py:332` ARG001 unused arg
+    (T09 file).
+  - `tests/modules/test_integration_layout.py` failure (T09 left
+    the `/vehicles/snapshots` route mounted without updating the
+    layout allowlist).
+  Verified all three are present at baseline (without my changes)
+  via `git stash` + re-run. Per the implementer's boundary-conflict
+  rule I do NOT touch T09's files; the orchestrator should land T09
+  to clear the gate.
+- **Attempt count**: 1 (no retries; autogenerate produced a clean
+  file in one shot once the 7 REQ-2 indexes were declared on the
+  ORM, and the test file passed first try).
 
 ### T08 notes
 

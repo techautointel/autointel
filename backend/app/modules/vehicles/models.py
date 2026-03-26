@@ -366,6 +366,11 @@ class VehicleSnapshot(Base):
     # creates this same index in production. Keeping it on the model means
     # the testcontainer schema mirrors production for performance-sensitive
     # operations (risk #4 in notes.md).
+    # REQ-2: index set required by Level-1 dashboards. Declared on the ORM
+    # so ``Base.metadata.create_all`` builds them in the testcontainer AND
+    # ``alembic --autogenerate`` picks them up for the T07 migration with
+    # zero drift. Index names match the migration (`pg_indexes.indexname`)
+    # for unambiguous diagnostics.
     __table_args__ = (
         PrimaryKeyConstraint("snapshot_date", "row_hash", name="pk_vehicle_snapshots"),
         Index(
@@ -373,6 +378,29 @@ class VehicleSnapshot(Base):
             "soft_identity_hash",
             "snapshot_date",
         ),
+        Index("ix_vehicle_snapshots_snapshot_date", "snapshot_date"),
+        Index(
+            "ix_vehicle_snapshots_snap_kategorija_klase",
+            "snapshot_date",
+            "kategorija_klase_id",
+        ),
+        Index(
+            "ix_vehicle_snapshots_snap_apskritis",
+            "snapshot_date",
+            "apskritis_id",
+        ),
+        Index(
+            "ix_vehicle_snapshots_snap_degalai",
+            "snapshot_date",
+            "degalai_id",
+        ),
+        Index(
+            "ix_vehicle_snapshots_snap_vald_tipas",
+            "snapshot_date",
+            "vald_tipas_id",
+        ),
+        Index("ix_vehicle_snapshots_gamybos_metai", "gamybos_metai"),
+        Index("ix_vehicle_snapshots_pirm_reg_data_lt", "pirm_reg_data_lt"),
     )
 
 
