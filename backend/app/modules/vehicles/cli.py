@@ -1,0 +1,160 @@
+"""Vehicles bounded-context CLI (T05 — REQ-3, REQ-4, REQ-5).
+
+Exposes a Typer ``ingest`` command that streams the publisher's TP CSV
+into ``vehicle_snapshots`` via :func:`app.modules.vehicles.services.stream_ingest`.
+
+Behaviour mirrors :mod:`app.modules.auth.cli`:
+
+* ``no_args_is_help=True`` + an explicit empty ``@app.callback()`` keeps
+  the single ``ingest`` subcommand addressable as a real subcommand
+  rather than collapsing to the root command.
+* ``_SESSION_FACTORY`` is a module-level test seam: it defaults to
+  ``app.core.db.async_session`` but tests monkey-patch it to point at
+  the testcontainer-backed session so the CLI reuses the per-test
+  transaction.
+* ``_run_async`` runs the coroutine in a dedicated thread when an event
+  loop is already active (the pytest-asyncio test path) and via
+  ``asyncio.run`` otherwise (the production CLI path).
+
+CLI contract:
+
+.. code-block:: sh
+
+    cd backend && uv run python -m app.modules.vehicles.cli ingest \\
+        --csv ../src/data/Atviri_TP_parko_duomenys.csv \\
+        --snapshot-date 2026-01-01
+
+REQ-3 acceptance: streams row-by-row, batched 5 000 rows per
+``INSERT ... ON CONFLICT DO NOTHING``. REQ-4: re-running the same
+``(snapshot_date, csv)`` is a no-op. REQ-5: an ``import_log`` row
+captures start, finish, and (on failure) a single-line error summary.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+from datetime import date, datetime
+from pathlib import Path  # noqa: TC003 — runtime-resolved by Typer Option type
+
+import typer
+
+from app.core.db import async_session as _default_session_factory
+from app.modules.vehicles.services import stream_ingest
+
+# Test seam: tests may set this to an async-context-manager factory
+# yielding the testcontainer-backed ``AsyncSession``. Production uses
+# the ``async_session`` factory imported from ``app.core.db``.
+_SESSION_FACTORY = _default_session_factory
+
+app = typer.Typer(help="Vehicles ingestion CLI.", no_args_is_help=True)
+
+
+@app.callback()
+def _root() -> None:
+    """Root callback — required so Typer treats ``ingest`` as a real
+    subcommand name rather than collapsing the single-command CLI."""
+
+
+def _parse_snapshot_date(raw: str) -> date:
+    """Parse a ``YYYY-MM-DD`` string into a :class:`datetime.date`.
+
+    Surfaced as a tiny helper so the test for argv-parsing failure
+    paths can be added later without re-stating the format.
+    """
+    return datetime.strptime(raw, "%Y-%m-%d").date()
+
+
+async def _ingest_async(csv_path: Path, snapshot_date: date) -> None:
+    """Open a session and invoke :func:`stream_ingest`.
+
+    Wraps the service call to keep the Typer command body free of
+    ``async with`` plumbing — the same separation the auth CLI uses
+    between ``_create_user_async`` and the ``create_user`` command.
+    """
+    async with _SESSION_FACTORY() as session:
+        await stream_ingest(session, csv_path=csv_path, snapshot_date=snapshot_date)
+
+
+@app.command("ingest")
+def ingest(
+    csv_path: Path = typer.Option(
+        ...,
+        "--csv",
+        help="Path to the publisher's TP CSV (e.g. Atviri_TP_parko_duomenys.csv).",
+        exists=False,  # let stream_ingest emit the FileNotFoundError + import_log
+        file_okay=True,
+        dir_okay=False,
+        resolve_path=True,
+    ),
+    snapshot_date: str = typer.Option(
+        ...,
+        "--snapshot-date",
+        help="Snapshot date in YYYY-MM-DD format (e.g. 2026-01-01).",
+    ),
+) -> None:
+    """Stream-ingest a TP CSV into ``vehicle_snapshots``.
+
+    REQ-3: rows stream row-by-row through ``csv.DictReader``, batched in
+    groups of 5 000 per ``INSERT ... ON CONFLICT (snapshot_date, row_hash)
+    DO NOTHING``. Lookup-table FKs are auto-discovered. Three derived
+    columns and three identity columns (REQ-13) are computed at insert
+    time.
+
+    REQ-4: a second invocation against the same ``(snapshot_date, csv)``
+    is a no-op — every row's ``row_hash`` already exists, so
+    ``row_count_loaded == 0`` and ``row_count_skipped == row_count_in``.
+
+    REQ-5: an ``import_log`` row tracks start / finish / status. On
+    failure the row lands at ``status='failed'`` with a single-line
+    ``error_summary`` and a non-zero CLI exit code.
+    """
+    parsed_date = _parse_snapshot_date(snapshot_date)
+    coro = _ingest_async(csv_path=csv_path, snapshot_date=parsed_date)
+    _run_async(coro)
+
+
+def _run_async(coro: object) -> None:
+    """Execute ``coro`` whether or not an event loop is already running.
+
+    Production path (CLI invoked from a shell): no loop running →
+    ``asyncio.run`` creates one, executes, closes it.
+
+    Test path (CLI invoked inside a ``pytest.mark.asyncio`` test via
+    ``CliRunner``): a loop is already running in the test thread, so
+    ``asyncio.run`` would raise. Fall back to a dedicated thread with
+    its own loop — mirrors :mod:`app.modules.auth.cli` exactly.
+    """
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        asyncio.run(coro)  # type: ignore[arg-type]
+        return
+
+    import threading
+
+    error_box: list[BaseException] = []
+
+    def _runner() -> None:
+        try:
+            asyncio.run(coro)  # type: ignore[arg-type]
+        except BaseException as exc:
+            error_box.append(exc)
+
+    thread = threading.Thread(target=_runner)
+    thread.start()
+    thread.join()
+    if error_box:
+        raise error_box[0]
+
+
+def main() -> None:  # pragma: no cover — entry-point shim for console scripts
+    """Console-script entrypoint. Exists for `python -m app.modules.vehicles.cli`."""
+    sys.exit(app(prog_name="autointel-vehicles") or 0)
+
+
+__all__ = ["app", "ingest", "main"]
+
+
+if __name__ == "__main__":  # pragma: no cover — script-mode entry
+    main()

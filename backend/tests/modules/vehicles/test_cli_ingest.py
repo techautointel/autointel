@@ -1,0 +1,569 @@
+"""T05 — Integration tests for the vehicles CLI ``ingest`` command.
+
+Coverage matrix (REQ-3, REQ-4, REQ-5, REQ-6, REQ-7):
+
+* **Happy path**: invoke the Typer CLI via ``CliRunner`` against the
+  testcontainer Postgres, route the CLI's ``_SESSION_FACTORY`` seam to
+  the test session. Assert the snapshot row count, the ``import_log``
+  row at ``status='succeeded'`` with correct counters, and that all 13
+  lookup tables auto-populated.
+* **Idempotency (REQ-4)**: a second invocation against the same fixture
+  reports ``row_count_skipped == row_count_in`` and
+  ``row_count_loaded == 0``. Exit code 0; no exception raised.
+* **import_log lifecycle (REQ-5)**: a forced exception path lands the
+  log row at ``status='failed'`` with ``error_summary`` populated.
+* **REQ-6**: the bad-data row is loaded with ``NULL`` in the
+  un-parseable typed columns (``galia``, ``pirm_reg_data``) but with
+  the un-affected fields preserved; the row IS counted in
+  ``row_count_loaded``.
+* **REQ-7**: the ``Nuasmeninta`` row's ``MARKE`` is the literal string
+  ``"Nuasmeninta"``; ``is_anonymized = True`` on that row only.
+* **Lookup auto-discover**: each of the 13 lookup tables has rows after
+  the run, and a second run does NOT duplicate them.
+
+Test seam: the CLI exposes ``_SESSION_FACTORY`` (a zero-arg
+async-context-manager factory) which defaults to ``app.core.db.async_session``
+in production. We override it with a factory that yields the test's
+``async_db_session`` so the CLI's transactions land in the test schema
+and rollback at teardown.
+
+Async coroutine direct-invocation (mirroring the auth CLI test pattern):
+the happy-path / idempotency / failure-path tests invoke the CLI's async
+helper ``_stream_and_log`` directly rather than via ``CliRunner.invoke``
+because ``CliRunner`` spawns a fresh thread + event loop per call, which
+breaks the testcontainer asyncpg pool. The ``--help`` / argv-parse
+shape is exercised separately via ``CliRunner`` since that path doesn't
+touch the DB.
+"""
+
+from __future__ import annotations
+
+from datetime import date
+from typing import TYPE_CHECKING
+
+import pytest
+from sqlalchemy import func, select
+from typer.testing import CliRunner
+
+# Module-scope imports so Base.metadata is populated before
+# ``async_test_engine`` runs ``create_all``.
+from app.modules.auth.models import SessionToken, User  # noqa: F401
+from app.modules.vehicles.models import (
+    Apskritis,
+    DaeStatusas,
+    Degalai,
+    DeguluRezimas,
+    ElektrineTp,
+    HibridinesTpKategorija,
+    ImportLog,
+    KategorijaKlase,
+    PavaruDezesTipas,
+    SpecKodas,
+    UzbaigtumoPakopa,
+    VairasDesineje,
+    ValdGimDatInt,
+    ValdTipas,
+    VehicleSnapshot,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
+
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+
+_ALL_LOOKUP_MODELS = (
+    Apskritis,
+    Degalai,
+    DeguluRezimas,
+    KategorijaKlase,
+    VairasDesineje,
+    DaeStatusas,
+    ValdTipas,
+    PavaruDezesTipas,
+    UzbaigtumoPakopa,
+    HibridinesTpKategorija,
+    ElektrineTp,
+    SpecKodas,
+    ValdGimDatInt,
+)
+
+
+def _session_factory_for(async_db_session: AsyncSession):
+    """Return a zero-arg async-context-manager factory wrapping the test
+    session so the CLI's ``async with session_factory() as session`` block
+    yields the same test-bound session.
+    """
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def _factory():
+        yield async_db_session
+
+    return _factory
+
+
+# ---------------------------------------------------------------------------
+# CLI shape / argv-parsing tests (no DB).
+# ---------------------------------------------------------------------------
+
+
+def test_cli_help_lists_ingest_subcommand() -> None:
+    """``python -m app.modules.vehicles.cli --help`` shows the ``ingest``
+    subcommand with ``--csv`` and ``--snapshot-date`` options."""
+    from app.modules.vehicles import cli as cli_module
+
+    runner = CliRunner()
+    result = runner.invoke(cli_module.app, ["--help"])
+    assert result.exit_code == 0, result.output
+    assert "ingest" in result.output
+
+
+def test_cli_ingest_help_lists_options() -> None:
+    """``ingest --help`` advertises the two required options."""
+    from app.modules.vehicles import cli as cli_module
+
+    runner = CliRunner()
+    result = runner.invoke(cli_module.app, ["ingest", "--help"])
+    assert result.exit_code == 0, result.output
+    assert "--csv" in result.output
+    assert "--snapshot-date" in result.output
+
+
+# ---------------------------------------------------------------------------
+# Happy-path / idempotency / lookup auto-discover (REQ-3, REQ-4, REQ-7).
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_stream_ingest_happy_path_loads_all_rows(
+    async_db_session: AsyncSession,
+    tp_fixture_csv: Callable[..., tuple[Path, int]],
+) -> None:
+    """REQ-3 / REQ-7: ingest the fixture and assert the snapshot is loaded."""
+    from app.modules.vehicles import cli as cli_module
+    from app.modules.vehicles.services import stream_ingest
+
+    csv_path, n_rows = tp_fixture_csv()
+    cli_module._SESSION_FACTORY = _session_factory_for(async_db_session)
+
+    snapshot_date = date(2026, 1, 1)
+    result = await stream_ingest(
+        async_db_session, csv_path=csv_path, snapshot_date=snapshot_date
+    )
+
+    # Two of the fixture rows are intentional duplicates (rows 1+2 — the
+    # canonical Passat appears twice to exercise REQ-4 ON CONFLICT). So
+    # row_count_in == n_rows but row_count_loaded == n_rows - 1.
+    assert result.row_count_in == n_rows
+    assert result.row_count_loaded == n_rows - 1
+    assert result.row_count_skipped == 1
+
+    # Snapshot rows in DB.
+    stmt = (
+        select(func.count())
+        .select_from(VehicleSnapshot)
+        .where(VehicleSnapshot.snapshot_date == snapshot_date)
+    )
+    actual_count = (await async_db_session.execute(stmt)).scalar_one()
+    assert actual_count == n_rows - 1
+
+
+@pytest.mark.asyncio
+async def test_stream_ingest_writes_succeeded_import_log(
+    async_db_session: AsyncSession,
+    tp_fixture_csv: Callable[..., tuple[Path, int]],
+) -> None:
+    """REQ-5: import_log row exists with status='succeeded' and counters."""
+    from app.modules.vehicles.services import stream_ingest
+
+    csv_path, n_rows = tp_fixture_csv()
+    snapshot_date = date(2026, 1, 1)
+
+    await stream_ingest(async_db_session, csv_path=csv_path, snapshot_date=snapshot_date)
+
+    log_rows = (
+        (
+            await async_db_session.execute(
+                select(ImportLog).where(ImportLog.snapshot_date == snapshot_date)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert len(log_rows) == 1
+    log = log_rows[0]
+    assert log.status == "succeeded"
+    assert log.row_count_in == n_rows
+    assert log.row_count_loaded == n_rows - 1
+    assert log.row_count_skipped == 1
+    assert log.finished_at is not None
+    assert log.started_at is not None
+    assert log.error_summary is None
+    assert str(csv_path) == log.source_file_path
+
+
+@pytest.mark.asyncio
+async def test_stream_ingest_idempotent_on_second_run(
+    async_db_session: AsyncSession,
+    tp_fixture_csv: Callable[..., tuple[Path, int]],
+) -> None:
+    """REQ-4: a second ingest reports row_count_skipped == row_count_in."""
+    from app.modules.vehicles.services import stream_ingest
+
+    csv_path, n_rows = tp_fixture_csv()
+    snapshot_date = date(2026, 1, 1)
+
+    first = await stream_ingest(
+        async_db_session, csv_path=csv_path, snapshot_date=snapshot_date
+    )
+    second = await stream_ingest(
+        async_db_session, csv_path=csv_path, snapshot_date=snapshot_date
+    )
+
+    # First run loads (n_rows - 1) due to the in-fixture duplicate.
+    assert first.row_count_loaded == n_rows - 1
+    # Second run skips ALL rows (every row already present).
+    assert second.row_count_loaded == 0
+    assert second.row_count_skipped == n_rows
+    assert second.row_count_in == n_rows
+
+    # Snapshot count is unchanged (no duplicates inserted).
+    stmt = (
+        select(func.count())
+        .select_from(VehicleSnapshot)
+        .where(VehicleSnapshot.snapshot_date == snapshot_date)
+    )
+    count = (await async_db_session.execute(stmt)).scalar_one()
+    assert count == n_rows - 1
+
+
+@pytest.mark.asyncio
+async def test_stream_ingest_populates_all_lookup_tables(
+    async_db_session: AsyncSession,
+    tp_fixture_csv: Callable[..., tuple[Path, int]],
+) -> None:
+    """REQ-3: each of the 13 lookup tables has rows after the run."""
+    from app.modules.vehicles.services import stream_ingest
+
+    csv_path, _ = tp_fixture_csv()
+    await stream_ingest(
+        async_db_session, csv_path=csv_path, snapshot_date=date(2026, 1, 1)
+    )
+
+    for model in _ALL_LOOKUP_MODELS:
+        stmt = select(func.count()).select_from(model)
+        count = (await async_db_session.execute(stmt)).scalar_one()
+        assert count > 0, f"lookup table {model.__tablename__} is empty after ingest"
+
+
+@pytest.mark.asyncio
+async def test_stream_ingest_does_not_duplicate_lookup_rows_on_rerun(
+    async_db_session: AsyncSession,
+    tp_fixture_csv: Callable[..., tuple[Path, int]],
+) -> None:
+    """A second ingest does NOT duplicate lookup rows (REQ-3 cache + ON CONFLICT)."""
+    from app.modules.vehicles.services import stream_ingest
+
+    csv_path, _ = tp_fixture_csv()
+    snapshot_date = date(2026, 1, 1)
+
+    await stream_ingest(async_db_session, csv_path=csv_path, snapshot_date=snapshot_date)
+    counts_after_first = {}
+    for model in _ALL_LOOKUP_MODELS:
+        stmt = select(func.count()).select_from(model)
+        counts_after_first[model.__tablename__] = (
+            await async_db_session.execute(stmt)
+        ).scalar_one()
+
+    await stream_ingest(async_db_session, csv_path=csv_path, snapshot_date=snapshot_date)
+
+    for model in _ALL_LOOKUP_MODELS:
+        stmt = select(func.count()).select_from(model)
+        count_after_second = (await async_db_session.execute(stmt)).scalar_one()
+        assert count_after_second == counts_after_first[model.__tablename__], (
+            f"{model.__tablename__}: {counts_after_first[model.__tablename__]} → "
+            f"{count_after_second} (duplicates created on re-run)"
+        )
+
+
+@pytest.mark.asyncio
+async def test_stream_ingest_apskritis_has_expected_codes(
+    async_db_session: AsyncSession,
+    tp_fixture_csv: Callable[..., tuple[Path, int]],
+) -> None:
+    """REQ-3 lookup auto-discover: ``apskritis`` has the codes from the fixture."""
+    from app.modules.vehicles.services import stream_ingest
+
+    csv_path, _ = tp_fixture_csv()
+    await stream_ingest(
+        async_db_session, csv_path=csv_path, snapshot_date=date(2026, 1, 1)
+    )
+
+    codes = (await async_db_session.execute(select(Apskritis.code))).scalars().all()
+    assert "VIL" in codes
+    assert "KAU" in codes
+    # SIA appears in row 9 of the fixture; KLA in row 13.
+    assert "SIA" in codes
+    assert "KLA" in codes
+
+
+# ---------------------------------------------------------------------------
+# REQ-6: bad-data tolerance.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_stream_ingest_nullifies_unparseable_columns(
+    async_db_session: AsyncSession,
+    tp_fixture_csv: Callable[..., tuple[Path, int]],
+) -> None:
+    """REQ-6: un-parseable int/date land as NULL; row is still inserted."""
+    from app.modules.vehicles.services import stream_ingest
+
+    csv_path, _ = tp_fixture_csv()
+    snapshot_date = date(2026, 1, 1)
+    await stream_ingest(async_db_session, csv_path=csv_path, snapshot_date=snapshot_date)
+
+    # The bad-data fixture row has MARKE=FORD with the un-parseable values.
+    stmt = select(VehicleSnapshot).where(
+        VehicleSnapshot.snapshot_date == snapshot_date,
+        VehicleSnapshot.marke == "FORD",
+    )
+    rows = (await async_db_session.execute(stmt)).scalars().all()
+    assert len(rows) == 1
+    row = rows[0]
+
+    # Un-parseable typed columns are NULL.
+    assert row.galia is None  # GALIA = "abc" — un-parseable int
+    assert row.pirm_reg_data is None  # = "not-a-date" — un-parseable date
+
+    # The 18M-kg outlier IS parseable as int; the parser does NOT range-check.
+    # Verifies the documented behaviour from spec § "Pre-resolved decisions" #1
+    # (parsers null out only on TYPE failures, not on range outliers).
+    assert row.maks_mase == 18000130
+    assert row.modelio_metai == 6074
+
+    # Un-affected fields retain their values.
+    assert row.komercinis_pav == "TRANSIT"
+    assert row.pirm_reg_data_lt == date(2020, 3, 15)
+
+
+# ---------------------------------------------------------------------------
+# REQ-7: Nuasmeninta pass-through + is_anonymized derivation.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_stream_ingest_marks_anonymized_rows(
+    async_db_session: AsyncSession,
+    tp_fixture_csv: Callable[..., tuple[Path, int]],
+) -> None:
+    """REQ-7 + REQ-13: ``MARKE = 'Nuasmeninta'`` rows have is_anonymized=True
+    and the literal string is stored verbatim."""
+    from app.modules.vehicles.services import stream_ingest
+
+    csv_path, _ = tp_fixture_csv()
+    snapshot_date = date(2026, 1, 1)
+    await stream_ingest(async_db_session, csv_path=csv_path, snapshot_date=snapshot_date)
+
+    # Anonymized row.
+    stmt = select(VehicleSnapshot).where(
+        VehicleSnapshot.snapshot_date == snapshot_date,
+        VehicleSnapshot.marke == "Nuasmeninta",
+    )
+    rows = (await async_db_session.execute(stmt)).scalars().all()
+    assert len(rows) == 1
+    assert rows[0].marke == "Nuasmeninta"
+    assert rows[0].is_anonymized is True
+
+    # Non-anonymized rows have is_anonymized=False.
+    stmt = select(VehicleSnapshot).where(
+        VehicleSnapshot.snapshot_date == snapshot_date,
+        VehicleSnapshot.marke == "VOLKSWAGEN. VW",
+    )
+    vw_rows = (await async_db_session.execute(stmt)).scalars().all()
+    assert len(vw_rows) == 1
+    assert vw_rows[0].is_anonymized is False
+
+
+# ---------------------------------------------------------------------------
+# Derived columns + identity columns shape.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_stream_ingest_computes_derived_columns(
+    async_db_session: AsyncSession,
+    tp_fixture_csv: Callable[..., tuple[Path, int]],
+) -> None:
+    """REQ-3 / REQ-1: the 3 derived columns are populated per row."""
+    from app.modules.vehicles.services import stream_ingest
+
+    csv_path, _ = tp_fixture_csv()
+    snapshot_date = date(2026, 1, 1)
+    await stream_ingest(async_db_session, csv_path=csv_path, snapshot_date=snapshot_date)
+
+    # The Passat: GAMYBOS_METAI=2016, snapshot 2026-01-01, PIRM_REG_DATA
+    # 2016-01-18, PIRM_REG_DATA_LT 2024-11-18 → vehicle_age_years=10,
+    # imported_as_used=True (PIRM_REG_DATA < PIRM_REG_DATA_LT).
+    stmt = select(VehicleSnapshot).where(
+        VehicleSnapshot.snapshot_date == snapshot_date,
+        VehicleSnapshot.marke == "VOLKSWAGEN. VW",
+    )
+    row = (await async_db_session.execute(stmt)).scalars().one()
+    assert row.vehicle_age_years == 10
+    assert row.imported_as_used is True
+
+    # Tesla row: PIRM_REG_DATA == PIRM_REG_DATA_LT → imported_as_used=False.
+    stmt = select(VehicleSnapshot).where(
+        VehicleSnapshot.snapshot_date == snapshot_date,
+        VehicleSnapshot.marke == "TESLA",
+    )
+    tesla = (await async_db_session.execute(stmt)).scalars().one()
+    assert tesla.imported_as_used is False
+
+
+@pytest.mark.asyncio
+async def test_stream_ingest_populates_identity_columns(
+    async_db_session: AsyncSession,
+    tp_fixture_csv: Callable[..., tuple[Path, int]],
+) -> None:
+    """REQ-13: every row has soft_identity_hash + is_anonymized set; the
+    collision_count is initialised (T06 corrects it)."""
+    from app.modules.vehicles.services import stream_ingest
+
+    csv_path, _ = tp_fixture_csv()
+    snapshot_date = date(2026, 1, 1)
+    await stream_ingest(async_db_session, csv_path=csv_path, snapshot_date=snapshot_date)
+
+    rows = (
+        (
+            await async_db_session.execute(
+                select(VehicleSnapshot).where(
+                    VehicleSnapshot.snapshot_date == snapshot_date
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+    for row in rows:
+        assert isinstance(row.soft_identity_hash, bytes)
+        assert len(row.soft_identity_hash) == 32
+        assert isinstance(row.row_hash, bytes)
+        assert len(row.row_hash) == 32
+        assert row.is_anonymized in (True, False)
+        # T05 stub initialises to 1; T06 will correct via the second pass.
+        # We don't assert a specific value here because T05's stub is
+        # allowed to leave it at the default 1 OR run a no-op pass.
+        assert row.soft_identity_collision_count >= 1
+
+
+@pytest.mark.asyncio
+async def test_stream_ingest_lc_motorcycle_loads_correctly(
+    async_db_session: AsyncSession,
+    tp_fixture_csv: Callable[..., tuple[Path, int]],
+) -> None:
+    """The L3e motorcycle fixture row loads with the right kategorija_klase FK."""
+    from app.modules.vehicles.services import stream_ingest
+
+    csv_path, _ = tp_fixture_csv()
+    snapshot_date = date(2026, 1, 1)
+    await stream_ingest(async_db_session, csv_path=csv_path, snapshot_date=snapshot_date)
+
+    stmt = (
+        select(VehicleSnapshot, KategorijaKlase.code)
+        .join(
+            KategorijaKlase,
+            VehicleSnapshot.kategorija_klase_id == KategorijaKlase.id,
+        )
+        .where(
+            VehicleSnapshot.snapshot_date == snapshot_date,
+            VehicleSnapshot.marke == "YAMAHA",
+        )
+    )
+    result = (await async_db_session.execute(stmt)).first()
+    assert result is not None
+    snapshot_row, klase_code = result
+    assert klase_code == "L3e"
+    assert snapshot_row.darbinis_turis == 689
+
+
+# ---------------------------------------------------------------------------
+# REQ-5: import_log failure path.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_stream_ingest_failure_writes_failed_import_log(
+    async_db_session: AsyncSession,
+    tmp_path: Path,
+) -> None:
+    """REQ-5: an exception mid-stream lands the log row at status='failed'
+    with error_summary populated."""
+    from app.modules.vehicles.services import stream_ingest
+
+    # Point at a non-existent CSV path so stream_ingest fails fast on open().
+    bogus_path = tmp_path / "does-not-exist.csv"
+    snapshot_date = date(2026, 1, 1)
+
+    with pytest.raises(FileNotFoundError):
+        await stream_ingest(
+            async_db_session,
+            csv_path=bogus_path,
+            snapshot_date=snapshot_date,
+        )
+
+    log_rows = (
+        (
+            await async_db_session.execute(
+                select(ImportLog).where(ImportLog.snapshot_date == snapshot_date)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert len(log_rows) == 1
+    log = log_rows[0]
+    assert log.status == "failed"
+    assert log.error_summary is not None
+    assert log.error_summary  # non-empty
+    assert log.finished_at is not None
+
+
+# ---------------------------------------------------------------------------
+# CLI end-to-end via the CliRunner (smoke — exercises argv parsing + the
+# _SESSION_FACTORY wiring all the way through `_run_async`).
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_cli_ingest_via_runner_succeeds(
+    async_db_session: AsyncSession,
+    tp_fixture_csv: Callable[..., tuple[Path, int]],
+) -> None:
+    """``CliRunner.invoke(["ingest", ...])`` exits 0 + writes data."""
+    from app.modules.vehicles import cli as cli_module
+
+    csv_path, n_rows = tp_fixture_csv()
+    cli_module._SESSION_FACTORY = _session_factory_for(async_db_session)
+
+    runner = CliRunner()
+    result = runner.invoke(
+        cli_module.app,
+        ["ingest", "--csv", str(csv_path), "--snapshot-date", "2026-01-01"],
+    )
+    if result.exception and not isinstance(result.exception, SystemExit):
+        raise result.exception
+    assert result.exit_code == 0, result.output
+
+    stmt = (
+        select(func.count())
+        .select_from(VehicleSnapshot)
+        .where(VehicleSnapshot.snapshot_date == date(2026, 1, 1))
+    )
+    count = (await async_db_session.execute(stmt)).scalar_one()
+    assert count == n_rows - 1

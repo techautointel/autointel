@@ -298,7 +298,78 @@ so the DB can be unwound. `delete from vehicle_snapshots where snapshot_date
 
 ### T05 notes
 
-- (empty)
+- TDD RED → GREEN: created `tests/modules/vehicles/conftest.py` (the
+  fixture-CSV factory) + `tests/modules/vehicles/test_cli_ingest.py`
+  (15 tests covering REQ-3 / REQ-4 / REQ-5 / REQ-6 / REQ-7 + lookup
+  auto-discover + derived columns + identity columns + CLI argv shape)
+  BEFORE the implementation. First run produced ImportError on
+  `app.modules.vehicles.cli` (TDD RED). Then implemented `cli.py`
+  (mirroring `app/modules/auth/cli.py`'s shape exactly) +
+  `services.stream_ingest` / `get_or_create_lookup` /
+  `apply_collision_count_pass` (T05 stub returning 0; T06 replaces).
+  14/15 tests passed first try; the 15th surfaced one fixture gap
+  (`hibridines_tp_kategorija` lookup empty because the fixture's
+  Tesla row left it as `""`). Added a `"OVC-HEV"` value to the
+  Tesla row's `HIBRIDINES_TP_KATEGORIJA` field so the auto-discover
+  test now exercises all 13 lookup tables; all 15 tests green.
+- **Implementation choices worth flagging for future tasks**:
+  - **`stream_ingest` opens its own `import_log` lifecycle**. On
+    success it commits the final `'succeeded'` UPDATE before
+    returning. On failure it rolls back the in-flight transaction,
+    then commits a fresh `'failed'` `import_log` row in a separate
+    txn so the breadcrumb survives — the row is RE-INSERTED rather
+    than UPDATEd because the original `'running'` row was rolled
+    back. The CLI doesn't need to know about this dance; it just
+    invokes `stream_ingest` and lets it own the audit trail.
+  - **The 7 typed-column constants** (`_INT_COLUMNS`, `_FLOAT_COLUMNS`,
+    `_DATE_COLUMNS`, `_STRING_COLUMNS`, `LOOKUP_FIELD_MAP`,
+    `_DEFAULT_BATCH_SIZE`, `ImportLogResult`) live as module-level
+    tuples so the hot-loop `_build_row_dict` is a flat list of
+    iterations — no per-row hash lookups, no per-row class
+    introspection. Mitigates the streaming-memory risk #5.
+  - **Hashes use raw CSV strings** (NOT parsed values). The hash
+    composition sees the exact bytes the publisher emitted, so a
+    row with `MAKS_MASE = "abc"` (un-parseable) produces a hash
+    that's stable across re-runs even though `parse_int` returns
+    `None`. This is the whole reason `_render_field` was written
+    to accept arbitrary scalars in T04.
+  - **`is_anonymized` is the documented one-liner** (`raw["MARKE"]
+    == "Nuasmeninta"`) computed at insert time per T04's docstring
+    contract — NOT inside `compute_soft_identity_hash`.
+  - **Path runtime import in `cli.py`** carries an explicit
+    `# noqa: TC003` because Typer's `Option(...)` resolves the
+    `Path` type at runtime, not at type-check time. Ruff's
+    suggestion to move it into TYPE_CHECKING would break the CLI.
+  - **Test-seam pattern mirrors `auth/cli.py` exactly**: tests
+    monkey-patch `cli_module._SESSION_FACTORY` to a zero-arg
+    async-context-manager that yields the function-scoped
+    `async_db_session` fixture. Production uses
+    `app.core.db.async_session` unchanged.
+  - **The `apply_collision_count_pass` stub** is a real `async def`
+    with the exact signature T06 will replace — the CLI's flow is
+    locked in T05 (call after stream completes, before
+    `import_log.status` flips to `'succeeded'`) so T06 only edits
+    the function body.
+- **Boundary-excursion attestation**: NONE. Touched exactly the 4
+  files in T05's declared Boundary (`cli.py` create, `services.py`
+  modify, `tests/modules/vehicles/conftest.py` create,
+  `tests/modules/vehicles/test_cli_ingest.py` create) plus the
+  standard `notes.md` + `tasks.md` updates.
+- **Final gate**: `make check-backend` exit 0. Backend full suite:
+  548 → 563 passed (+15 new tests; 1 skipped, 2 xfailed, 1 xpassed
+  unchanged from baseline). Coverage 95% overall;
+  `app/modules/vehicles/services.py` at 98% line coverage,
+  `app/modules/vehicles/cli.py` at 85% (the `_run_async`
+  threaded-fallback branch + the `__main__` shim are not exercised
+  in CI, mirroring auth/cli.py's coverage profile).
+- **Wall-time of the integration test file**: ~7 seconds for all
+  15 tests (one testcontainer Postgres start at session-scope,
+  schema rebuild per test).
+- Attempt count: 1 (one fixture iteration to add the missing
+  `HIBRIDINES_TP_KATEGORIJA` value, plus ruff auto-fix for
+  redundant string annotations + one mypy `getattr` workaround
+  for `Result.rowcount` being declared only on `CursorResult` in
+  the SA typeshed).
 
 ### T06 notes
 

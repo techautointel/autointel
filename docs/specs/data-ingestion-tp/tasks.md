@@ -108,7 +108,7 @@
 
 ## T05 — CLI `ingest` — streaming loader + lookup auto-discover
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/cli.py` (create)
   - `backend/app/modules/vehicles/services.py` (modify — add `get_or_create_lookup`, `stream_ingest`, `apply_collision_count_pass` stub returning 0)

@@ -45,13 +45,39 @@ REQ-6 contract notes:
 
 from __future__ import annotations
 
+import csv
 import hashlib
 import logging
+from dataclasses import dataclass
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Any
 
+from sqlalchemy import select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+from app.modules.vehicles.models import (
+    Apskritis,
+    DaeStatusas,
+    Degalai,
+    DeguluRezimas,
+    ElektrineTp,
+    HibridinesTpKategorija,
+    ImportLog,
+    KategorijaKlase,
+    PavaruDezesTipas,
+    SpecKodas,
+    UzbaigtumoPakopa,
+    VairasDesineje,
+    ValdGimDatInt,
+    ValdTipas,
+    VehicleSnapshot,
+)
+
 if TYPE_CHECKING:
     from collections.abc import Mapping
+    from pathlib import Path
+
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 # Sentinels the publisher uses to mean "no value" — these are EXPECTED
 # and must NOT trigger parse-failure logging (would otherwise emit
@@ -436,13 +462,472 @@ def compute_row_hash(row: Mapping[str, Any]) -> bytes:
 
 
 # --- Commands ---
+#
+# T05 ships the streaming-ingest pipeline and its supporting DB helpers.
+# The shape mirrors the auth/cli.py + settings/services.py patterns:
+# pure helpers above, DB-touching async ops below the marker. The
+# ``stream_ingest`` orchestrator is the only function that opens a
+# transaction; the per-row helpers operate inside the caller's session.
+
+
+# Logger for the ingest hot path. Operators tail this in production via
+# Logfire to watch progress (start / batch flushes / final counts).
+_INGEST_LOGGER = logging.getLogger("vehicles.ingest")
+
+
+# --- Lookup-table mapping ----------------------------------------------------
+#
+# REQ-3: the 13 lookup-grade columns each have a CSV column name and a
+# corresponding ORM model. The mapping below pins the source-CSV column
+# name (UPPER_SNAKE_CASE per the publisher) to the ORM class. The
+# ingest hot loop iterates this tuple per row to build the lookup-FK
+# values; missing/empty source values leave the FK NULL.
+LOOKUP_FIELD_MAP: tuple[tuple[str, type[Any], str], ...] = (
+    ("APSKRITIS", Apskritis, "apskritis_id"),
+    ("DEGALAI", Degalai, "degalai_id"),
+    ("DEGALU_REZIMAS", DeguluRezimas, "degalu_rezimas_id"),
+    ("KATEGORIJA_KLASE", KategorijaKlase, "kategorija_klase_id"),
+    ("VAIRAS_DESINEJE", VairasDesineje, "vairas_desineje_id"),
+    ("DAE_STATUSAS", DaeStatusas, "dae_statusas_id"),
+    ("VALD_TIPAS", ValdTipas, "vald_tipas_id"),
+    ("PAVARU_DEZES_TIPAS", PavaruDezesTipas, "pavaru_dezes_tipas_id"),
+    ("UZBAIGTUMO_PAKOPA", UzbaigtumoPakopa, "uzbaigtumo_pakopa_id"),
+    ("HIBRIDINES_TP_KATEGORIJA", HibridinesTpKategorija, "hibridines_tp_kategorija_id"),
+    ("ELEKTRINE_TP", ElektrineTp, "elektrine_tp_id"),
+    ("SPEC_KODAS", SpecKodas, "spec_kodas_id"),
+    ("VALD_GIM_DAT_INT", ValdGimDatInt, "vald_gim_dat_int_id"),
+)
+
+
+# Source-column → typed coercion + ORM-column name mapping. The 24
+# BigInteger / 6 Float / 4 Date buckets come from
+# ``docs/data-analysis/tp-parko-report.md``. Strings (the 22 high-card
+# columns) pass through verbatim with empty-string normalised to None.
+_INT_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("NUOSAVA_MASE", "nuosava_mase"),
+    ("NUOSAVA_MASE_BAZ", "nuosava_mase_baz"),
+    ("MAKS_MASE", "maks_mase"),
+    ("MAKS_MASE_F2", "maks_mase_f2"),
+    ("MAKS_MASE_F5", "maks_mase_f5"),
+    ("BANDOMOJI_MASE", "bandomoji_mase"),
+    ("DARBINIS_TURIS", "darbinis_turis"),
+    ("GALIA", "galia"),
+    ("SUKIU_SK", "sukiu_sk"),
+    ("CO2_KIEKIS", "co2_kiekis"),
+    ("CO2_KIEKIS_WLTP", "co2_kiekis_wltp"),
+    ("ELEKTR_ENERG_SANAUD_NEDC", "elektr_energ_sanaud_nedc"),
+    ("ELEKTR_ENERG_SANAUD_WLTP_H", "elektr_energ_sanaud_wltp_h"),
+    ("ELEKTRINE_RIDA_NEDC", "elektrine_rida_nedc"),
+    ("ELEKTRINE_RIDA_WLTP_H", "elektrine_rida_wltp_h"),
+    ("RATU_BAZE", "ratu_baze"),
+    ("TV_PLOTIS1", "tv_plotis1"),
+    ("TV_PLOTIS2", "tv_plotis2"),
+    ("MAKS_GREITIS", "maks_greitis"),
+    ("SEDIMU_VIETU_SK", "sedimu_vietu_sk"),
+    ("STOVIMU_VIETU_SK", "stovimu_vietu_sk"),
+    ("GAMYBOS_METAI", "gamybos_metai"),
+    ("MODELIO_METAI", "modelio_metai"),
+    ("RIDA", "rida"),
+)
+
+_FLOAT_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("GALIA_ELEKTR", "galia_elektr"),
+    ("CO2_SUMAZEJIMAS_NEDC", "co2_sumazejimas_nedc"),
+    ("CO2_SUMAZEJIMAS_WLTP", "co2_sumazejimas_wltp"),
+    ("ELEKTR_ENERG_SANAUD_WLTP_E", "elektr_energ_sanaud_wltp_e"),
+    ("ELEKTRINE_RIDA_WLTP_E", "elektrine_rida_wltp_e"),
+    ("GALIOS_MASES_SANT", "galios_mases_sant"),
+)
+
+_DATE_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("PIRM_REG_DATA", "pirm_reg_data"),
+    ("PIRM_REG_DATA_LT", "pirm_reg_data_lt"),
+    ("GALIOJIMO_LAIK", "galiojimo_laik"),
+    ("PASKUTINES_REG_DATA", "paskutines_reg_data"),
+)
+
+# 22 high-cardinality string columns — pass through verbatim, with empty
+# strings normalised to NULL via ``_str_or_none`` (so the DB doesn't
+# carry zero-byte placeholders for genuinely missing values).
+_STRING_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("MARKE", "marke"),
+    ("KOMERCINIS_PAV", "komercinis_pav"),
+    ("GAMINTOJO_PAV", "gamintojo_pav"),
+    ("GAMINTOJO_PAV_BAZ", "gamintojo_pav_baz"),
+    ("TIPAS", "tipas"),
+    ("VARIANTAS", "variantas"),
+    ("VERSIJA", "versija"),
+    ("ES_TIPO_PATVIRTINIMO_NR", "es_tipo_patvirtinimo_nr"),
+    ("NAC_TIPO_PATVIRTINIMO_NR", "nac_tipo_patvirtinimo_nr"),
+    ("INDIVIDUAL_PATVIRTINIMO_NR", "individual_patvirtinimo_nr"),
+    ("INTERPOLIACIJA", "interpoliacija"),
+    ("KATEGORIJA_PILNAI", "kategorija_pilnai"),
+    ("KEB_KODAS", "keb_kodas"),
+    ("KEB_PAVADINIMAS", "keb_pavadinimas"),
+    ("SPEC_PAVADINIMAS", "spec_pavadinimas"),
+    ("KEB_KODAS_ES", "keb_kodas_es"),
+    ("EKO_NAUJOVES_KODAS", "eko_naujoves_kodas"),
+    ("TERSALU_LYGIS", "tersalu_lygis"),
+    ("TERSALU_NORM_AKTO_NR", "tersalu_norm_akto_nr"),
+    ("SPALVA", "spalva"),
+    ("KILMES_SALIS", "kilmes_salis"),
+    ("SAVIVALDYBE", "savivaldybe"),
+)
+
+
+# Default insert batch size per REQ-3. The batch list is preallocated
+# and ``clear()``-ed every flush so peak memory is bounded by
+# (batch_size * row_dict_size) regardless of input file size.
+_DEFAULT_BATCH_SIZE: int = 5_000
+
+
+@dataclass(frozen=True)
+class ImportLogResult:
+    """Return shape from :func:`stream_ingest` (REQ-5)."""
+
+    import_log_id: int
+    row_count_in: int
+    row_count_loaded: int
+    row_count_skipped: int
+
+
+def _str_or_none(raw: str) -> str | None:
+    """Pass-through string helper — empty / sentinel string → NULL.
+
+    Per REQ-7 the ``"Nuasmeninta"`` literal is preserved verbatim (NOT
+    normalised to NULL) because consumers need to detect anonymized
+    rows. Only ``""`` and ``"--"`` collapse to NULL — ``"Nuasmeninta"``
+    is a real string with a real meaning per spec § "Pre-resolved" #2.
+    """
+    stripped = raw.strip()
+    if stripped == "" or stripped == "--":
+        return None
+    return raw
+
+
+async def get_or_create_lookup(
+    session: AsyncSession,
+    model: type[Any],
+    code: str,
+    *,
+    cache: dict[tuple[str, str], int],
+) -> int:
+    """Resolve a lookup-table FK, lazily creating the row if absent.
+
+    Per REQ-3: unseen ``code`` values auto-create a lookup row with
+    ``description_en`` / ``description_lt`` / ``sort_order`` left NULL
+    (description backfill is a separate spec). The function uses
+    ``INSERT ... ON CONFLICT (code) DO NOTHING`` followed by a SELECT
+    so concurrent ingests can race safely (the conflict resolves into
+    the existing row).
+
+    The ``cache`` parameter is a per-CLI-run dict keyed on
+    ``(tablename, code)`` so the hot loop doesn't round-trip Postgres
+    once per row when the same ``"VIL"`` / ``"Dyzelinas"`` codes appear
+    millions of times. Mitigates risk #2 in ``notes.md``.
+    """
+    cache_key = (model.__tablename__, code)
+    cached = cache.get(cache_key)
+    if cached is not None:
+        return cached
+
+    # Try to insert; ON CONFLICT lets us race safely.
+    insert_stmt = (
+        pg_insert(model).values(code=code).on_conflict_do_nothing(index_elements=["code"])
+    )
+    await session.execute(insert_stmt)
+
+    # SELECT the resolved id (handles both freshly-inserted and
+    # pre-existing rows uniformly).
+    select_stmt = select(model.id).where(model.code == code)
+    row_id = (await session.execute(select_stmt)).scalar_one()
+
+    cache[cache_key] = row_id
+    return row_id
+
+
+def _build_row_dict(
+    raw: Mapping[str, str],
+    snapshot_date: date,
+    lookup_ids: dict[str, int | None],
+) -> dict[str, Any]:
+    """Coerce a single CSV row dict into the ORM-column-typed insert dict.
+
+    Pure function — no DB, no logging beyond what the typed parsers
+    already do via ``vehicles.parse_failure``. Returns a dict suitable
+    for direct use in ``pg_insert(VehicleSnapshot).values(...)``.
+
+    Layout:
+    * 22 strings (empty/--→ NULL, ``Nuasmeninta`` preserved verbatim).
+    * 24 BigInteger via ``parse_int`` (NULL on un-parseable).
+    * 6 Float via ``parse_float`` (NULL on un-parseable).
+    * 4 Date via ``parse_date`` (NULL on un-parseable).
+    * 13 lookup FK ids (already resolved by the caller).
+    * 3 derived columns from ``compute_derived_columns``.
+    * 3 identity columns (REQ-13: soft_identity_hash, is_anonymized,
+      soft_identity_collision_count=1 default; T06 corrects).
+    * 2 metadata columns (snapshot_date, row_hash).
+    """
+    out: dict[str, Any] = {"snapshot_date": snapshot_date}
+
+    for src, col in _STRING_COLUMNS:
+        out[col] = _str_or_none(raw.get(src, ""))
+
+    for src, col in _INT_COLUMNS:
+        out[col] = parse_int(raw.get(src, ""), column=src)
+
+    for src, col in _FLOAT_COLUMNS:
+        out[col] = parse_float(raw.get(src, ""), column=src)
+
+    for src, col in _DATE_COLUMNS:
+        out[col] = parse_date(raw.get(src, ""), column=src)
+
+    # Lookup FKs — resolved by the caller before this function runs.
+    out.update(lookup_ids)
+
+    # Derived columns (REQ-1, spec § Pre-resolved #1).
+    age, lt_years, used = compute_derived_columns(
+        snapshot_date=snapshot_date,
+        production_year=out["gamybos_metai"],
+        first_registration=out["pirm_reg_data"],
+        first_lt_registration=out["pirm_reg_data_lt"],
+    )
+    out["vehicle_age_years"] = age
+    out["years_on_lt_roads"] = lt_years
+    out["imported_as_used"] = used
+
+    # Identity columns (REQ-13). Hashes use raw CSV strings (not the
+    # parsed values) so the hash composition is stable regardless of
+    # parser behaviour — the hash sees the exact bytes the publisher
+    # emitted. ``is_anonymized`` is the documented one-liner.
+    out["soft_identity_hash"] = compute_soft_identity_hash(raw)
+    out["is_anonymized"] = raw.get("MARKE", "") == "Nuasmeninta"
+    # T05: default to 1 (the row is the only known representative). T06's
+    # second-pass UPDATE corrects collision groups to the real count.
+    out["soft_identity_collision_count"] = 1
+    out["row_hash"] = compute_row_hash(raw)
+
+    return out
+
+
+async def _flush_batch(
+    session: AsyncSession,
+    batch: list[dict[str, Any]],
+) -> int:
+    """Insert a batch of row-dicts; return the number of NEW rows inserted.
+
+    Uses ``INSERT ... ON CONFLICT (snapshot_date, row_hash) DO NOTHING``
+    per REQ-4 so re-running the same file is a no-op. Returns the
+    rowcount reported by Postgres — the number of rows that did NOT
+    conflict (i.e. were freshly inserted).
+    """
+    if not batch:
+        return 0
+    stmt = (
+        pg_insert(VehicleSnapshot)
+        .values(batch)
+        .on_conflict_do_nothing(index_elements=["snapshot_date", "row_hash"])
+    )
+    result = await session.execute(stmt)
+    # ``Result.rowcount`` is exposed on the underlying ``CursorResult`` for
+    # DML statements; SQLAlchemy's typeshed only declares it on
+    # ``CursorResult`` so we cast through ``Any`` to keep the call site
+    # readable. Postgres returns the count of rows actually inserted (i.e.
+    # excludes ON CONFLICT DO NOTHING skips), which is exactly what we
+    # want for REQ-4's ``row_count_loaded`` counter.
+    rowcount: int | None = getattr(result, "rowcount", None)
+    return int(rowcount or 0)
+
+
+async def apply_collision_count_pass(
+    session: AsyncSession,
+    snapshot_date: date,
+) -> int:
+    """T05 stub for REQ-13's second-pass UPDATE.
+
+    Returns 0 in T05 — the per-row default of ``soft_identity_collision_count
+    = 1`` is correct for the singleton case. T06 replaces this with the real
+    SQL UPDATE that counts shared-hash groups within the snapshot.
+
+    The CLI calls this AFTER the stream completes but BEFORE the
+    ``import_log`` row flips to ``'succeeded'`` so T06's accept criteria
+    can swap in the real implementation without touching the CLI.
+    """
+    # Intentional no-op — T06 owns the real impl. The argument list +
+    # signature is locked so T06 only edits the body.
+    _ = (session, snapshot_date)
+    return 0
+
+
+async def stream_ingest(
+    session: AsyncSession,
+    *,
+    csv_path: Path,
+    snapshot_date: date,
+    batch_size: int = _DEFAULT_BATCH_SIZE,
+) -> ImportLogResult:
+    """Stream a CSV into ``vehicle_snapshots`` (REQ-3, REQ-4, REQ-5).
+
+    Behaviour:
+
+    1. Insert an ``import_log`` row with ``status='running'`` BEFORE the
+       first read — provides forensic breadcrumbs even on early failures.
+    2. Stream the CSV row-by-row via stdlib ``csv.DictReader`` (matches
+       the proven pattern from ``backend/scripts/analyze_csv.py``).
+    3. Per row: resolve the 13 lookup-FK ids (auto-creating unseen
+       codes), coerce typed columns, compute derived + identity columns,
+       and append to the batch list.
+    4. Every ``batch_size`` rows: flush via
+       ``INSERT ... ON CONFLICT (snapshot_date, row_hash) DO NOTHING``
+       (REQ-4 idempotency).
+    5. After the stream completes: run ``apply_collision_count_pass``
+       (T05 stub; T06 replaces with the real SQL).
+    6. Update the ``import_log`` row to ``status='succeeded'`` with the
+       final counters and ``finished_at=now()``.
+    7. On uncaught exception: update the log row to ``status='failed'``
+       with a single-line error_summary, then re-raise so the caller
+       sees the exception (the CLI's wrapper converts it to a non-zero
+       exit code; tests that catch the exception still get the failed
+       log row to assert against).
+
+    Memory: the batch list is bounded by ``batch_size`` row-dicts. The
+    lookup cache is bounded by the total distinct codes across all 13
+    lookup tables (a few hundred at most). No per-row Python objects
+    survive the flush.
+    """
+
+    started_at = datetime.now(tz=None).astimezone()  # tz-aware = local tz
+
+    log = ImportLog(
+        snapshot_date=snapshot_date,
+        source_file_path=str(csv_path),
+        status="running",
+        started_at=started_at,
+        row_count_in=0,
+        row_count_loaded=0,
+        row_count_skipped=0,
+    )
+    session.add(log)
+    await session.flush()  # assign log.id without committing the txn
+    log_id: int = log.id
+
+    row_count_in = 0
+    row_count_loaded = 0
+    lookup_cache: dict[tuple[str, str], int] = {}
+
+    try:
+        with csv_path.open(encoding="utf-8-sig", newline="") as fh:
+            reader = csv.DictReader(fh)
+
+            batch: list[dict[str, Any]] = []
+            for raw in reader:
+                row_count_in += 1
+
+                # Resolve the 13 lookup-FK ids. Empty/-- codes leave the
+                # FK NULL; non-empty codes round-trip through
+                # ``get_or_create_lookup`` (cached per-run).
+                lookup_ids: dict[str, int | None] = {}
+                for src, model, fk_col in LOOKUP_FIELD_MAP:
+                    code_raw = raw.get(src, "")
+                    if code_raw is None or code_raw.strip() == "":
+                        lookup_ids[fk_col] = None
+                    else:
+                        lookup_ids[fk_col] = await get_or_create_lookup(
+                            session, model, code_raw, cache=lookup_cache
+                        )
+
+                row_dict = _build_row_dict(raw, snapshot_date, lookup_ids)
+                batch.append(row_dict)
+
+                if len(batch) >= batch_size:
+                    inserted = await _flush_batch(session, batch)
+                    row_count_loaded += inserted
+                    batch.clear()
+
+            # Final partial batch.
+            if batch:
+                inserted = await _flush_batch(session, batch)
+                row_count_loaded += inserted
+                batch.clear()
+
+        # T06 second pass (no-op stub in T05).
+        await apply_collision_count_pass(session, snapshot_date)
+
+        # Finalise the import_log row.
+        row_count_skipped = row_count_in - row_count_loaded
+        finished_at = datetime.now(tz=None).astimezone()
+        await session.execute(
+            update(ImportLog)
+            .where(ImportLog.id == log_id)
+            .values(
+                status="succeeded",
+                finished_at=finished_at,
+                row_count_in=row_count_in,
+                row_count_loaded=row_count_loaded,
+                row_count_skipped=row_count_skipped,
+            )
+        )
+        await session.commit()
+
+        _INGEST_LOGGER.info(
+            "vehicles.ingest.succeeded snapshot_date=%s "
+            "row_count_in=%d row_count_loaded=%d row_count_skipped=%d",
+            snapshot_date,
+            row_count_in,
+            row_count_loaded,
+            row_count_skipped,
+        )
+
+        return ImportLogResult(
+            import_log_id=log_id,
+            row_count_in=row_count_in,
+            row_count_loaded=row_count_loaded,
+            row_count_skipped=row_count_skipped,
+        )
+    except Exception as exc:
+        # Single-line error summary (truncated). Roll back any
+        # in-flight inserts so the failure is clean — but the
+        # import_log row itself is committed in a separate txn so
+        # operators can see the breadcrumb.
+        error_summary = f"{type(exc).__name__}: {exc}".replace("\n", " ")[:500]
+        finished_at = datetime.now(tz=None).astimezone()
+        await session.rollback()
+        # Re-attach the failed status on a fresh transaction so it
+        # survives the rollback above. The row was inserted in the
+        # rolled-back txn, so we need to re-INSERT (not UPDATE).
+        await session.execute(
+            pg_insert(ImportLog).values(
+                snapshot_date=snapshot_date,
+                source_file_path=str(csv_path),
+                status="failed",
+                started_at=started_at,
+                finished_at=finished_at,
+                row_count_in=row_count_in,
+                row_count_loaded=row_count_loaded,
+                row_count_skipped=row_count_in - row_count_loaded,
+                error_summary=error_summary,
+            )
+        )
+        await session.commit()
+
+        _INGEST_LOGGER.error(
+            "vehicles.ingest.failed snapshot_date=%s error=%s",
+            snapshot_date,
+            error_summary,
+        )
+        raise
 
 
 __all__ = [
+    "LOOKUP_FIELD_MAP",
+    "ImportLogResult",
+    "apply_collision_count_pass",
     "compute_derived_columns",
     "compute_row_hash",
     "compute_soft_identity_hash",
+    "get_or_create_lookup",
     "parse_date",
     "parse_float",
     "parse_int",
+    "stream_ingest",
 ]
