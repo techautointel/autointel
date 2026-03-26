@@ -56,6 +56,7 @@ from sqlalchemy import (
     Enum,
     Float,
     ForeignKey,
+    Index,
     Integer,
     LargeBinary,
     PrimaryKeyConstraint,
@@ -357,8 +358,21 @@ class VehicleSnapshot(Base):
     # Composite PK declared via __table_args__ so SQLAlchemy renders the PK
     # exactly as ``PRIMARY KEY (snapshot_date, row_hash)`` in column-declaration
     # order — needed for ON CONFLICT (snapshot_date, row_hash) DO NOTHING (REQ-4).
+    #
+    # T06: the ``(soft_identity_hash, snapshot_date)`` composite index is
+    # declared on the ORM so ``Base.metadata.create_all`` builds it for
+    # testcontainer integration tests. Without it the REQ-13 second-pass
+    # UPDATE is O(N²) on a 2.4M-row snapshot. The T07 Alembic migration
+    # creates this same index in production. Keeping it on the model means
+    # the testcontainer schema mirrors production for performance-sensitive
+    # operations (risk #4 in notes.md).
     __table_args__ = (
         PrimaryKeyConstraint("snapshot_date", "row_hash", name="pk_vehicle_snapshots"),
+        Index(
+            "ix_vehicle_snapshots_soft_id_snap",
+            "soft_identity_hash",
+            "snapshot_date",
+        ),
     )
 
 

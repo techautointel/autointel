@@ -135,7 +135,7 @@
 
 ## T06 — `apply_collision_count_pass` — REQ-13 second pass
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/services.py` (modify — replace the T05 stub with the real impl)
   - `backend/tests/modules/vehicles/test_collision_count.py` (create)

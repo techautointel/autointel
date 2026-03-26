@@ -373,7 +373,78 @@ so the DB can be unwound. `delete from vehicle_snapshots where snapshot_date
 
 ### T06 notes
 
-- (empty)
+- TDD RED → GREEN: created `tests/modules/vehicles/test_collision_count.py`
+  with 8 tests BEFORE replacing the T05 stub. First run produced 4 expected
+  failures (index missing + collision counts stuck at 1 from the stub default)
+  + 4 unintentional passes (the assertions on row count + idempotency happened
+  to be true under the stub). After implementing the index + the real SQL
+  UPDATE, all 8 tests green.
+- **Implementation**: replaced the T05 stub body in
+  `services.apply_collision_count_pass` with the authoritative REQ-13 SQL
+  via `text(...)` parameterised on `:snapshot_date`. Used the spec's exact
+  correlated-subquery form (`UPDATE … SET col = (SELECT count(*) FROM v2
+  WHERE v2.soft_identity_hash = vehicle_snapshots.soft_identity_hash AND
+  v2.snapshot_date = vehicle_snapshots.snapshot_date) WHERE snapshot_date
+  = :snapshot_date`). The function does NOT commit — caller (`stream_ingest`)
+  owns the outer transaction so a failure mid-pass rolls back cleanly.
+- **Index**: added `Index("ix_vehicle_snapshots_soft_id_snap",
+  "soft_identity_hash", "snapshot_date")` to `VehicleSnapshot.__table_args__`
+  alongside the existing `PrimaryKeyConstraint`. This is what
+  `Base.metadata.create_all` builds for the testcontainer; the T07 Alembic
+  migration will create the same index in production. The index is the
+  documented mitigation for risk #4 — without it the inner `count(*)` on
+  the correlated subquery would do a Seq Scan per outer row, yielding O(N²)
+  on a 2.4M-row snapshot.
+- **Test depth highlights**:
+  - `test_soft_identity_index_exists_in_test_schema` queries `pg_indexes`
+    BEFORE the UPDATE runs — pre-flight assertion mandated by the
+    orchestrator briefing. Defends against a future regression that
+    drops the `Index(...)` declaration without noticing the perf cliff.
+  - `test_collision_count_three_rows_share_hash` exercises the canonical
+    TOYOTA COROLLA fixture group — the 9-tuple-collision-but-row_hash-
+    distinct case the T05 fixture was deliberately engineered to cover.
+  - `test_collision_count_mixed_cardinality` writes a hand-rolled CSV
+    with three groups of sizes 1 / 2 / 4 (FIAT / PEUGEOT / SKODA). Per
+    the orchestrator's brief: a unique row + a pair + a quartet, all
+    in one snapshot, all groups end at their distinct cardinalities.
+  - `test_collision_count_is_per_snapshot_scoped` is the load-bearing
+    REQ-13 scoping test — loads two snapshots (Jan with 5-rows-collision,
+    Apr with 2-rows-collision) and asserts each snapshot's counts are
+    independent. Without the `WHERE snapshot_date = :snapshot_date`
+    clause, Jan's pass would corrupt Apr's counts.
+  - `test_apply_collision_count_pass_is_idempotent` runs the pass twice
+    and asserts the per-row-hash counts are identical — defends against
+    a future additive-update bug (`+= count` vs `= count`).
+  - `test_apply_collision_count_pass_does_not_commit` verifies
+    `session.in_transaction()` is still true after the function returns,
+    locking the contract that the caller's outer transaction owns commit
+    timing.
+  - `test_collision_count_row_total_unchanged_by_pass` — sanity that
+    the UPDATE neither inserts nor deletes rows (always row count
+    preserved).
+- **Boundary-excursion attestation**: NONE. Touched exactly the 2 files
+  in T06's declared Boundary (`services.py` modify, `test_collision_count.py`
+  create) plus the standard `models.py` (the planner's task description
+  explicitly extends T06's boundary to also cover the `Index(...)` add)
+  and the standard `notes.md` + `tasks.md` updates.
+- **Final gate**: `make check-backend` exit 0. Backend full suite:
+  563 → 571 passed (+8 new tests). 1 skipped, 2 xfailed, 1 xpassed
+  unchanged from baseline. Coverage 95% overall;
+  `app/modules/vehicles/services.py` at 98% (the
+  `apply_collision_count_pass` body is exercised by 6 of the 8 new
+  tests + every `stream_ingest` happy-path test); `models.py` at 100%.
+- **Wall-time of the targeted integration test file**: 4.27 seconds
+  for all 8 tests (one testcontainer Postgres start at session-scope,
+  schema rebuild per test). The collision-count UPDATE itself runs in
+  microseconds on the ~25-row + 7-row + 5-row + 2-row fixture sizes;
+  perf-sensitive validation (full 2.4M-row snapshot wall-time vs the
+  10-min budget) lands in T12.
+- **REQ-13 CLI flow lock-in (locked in T05, verified here)**:
+  `stream_ingest` calls `apply_collision_count_pass(session, snapshot_date)`
+  AFTER the row stream completes but BEFORE the `import_log.status` flip
+  to `'succeeded'`. The function now operates inside the same
+  transaction as the bulk INSERTs so a failure rolls back atomically.
+- Attempt count: 1 (no retries; tests passed first try after GREEN write).
 
 ### T07 notes
 

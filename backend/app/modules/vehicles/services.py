@@ -52,7 +52,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.modules.vehicles.models import (
@@ -743,20 +743,60 @@ async def apply_collision_count_pass(
     session: AsyncSession,
     snapshot_date: date,
 ) -> int:
-    """T05 stub for REQ-13's second-pass UPDATE.
+    """REQ-13 second-pass: compute ``soft_identity_collision_count`` per row.
 
-    Returns 0 in T05 — the per-row default of ``soft_identity_collision_count
-    = 1`` is correct for the singleton case. T06 replaces this with the real
-    SQL UPDATE that counts shared-hash groups within the snapshot.
+    Runs a single SQL ``UPDATE`` statement that, for every row in
+    ``vehicle_snapshots`` belonging to ``snapshot_date``, sets
+    ``soft_identity_collision_count`` to the count of rows in the SAME
+    snapshot sharing this row's ``soft_identity_hash``. Returns the
+    rowcount Postgres reports — the number of rows the UPDATE touched.
 
-    The CLI calls this AFTER the stream completes but BEFORE the
-    ``import_log`` row flips to ``'succeeded'`` so T06's accept criteria
-    can swap in the real implementation without touching the CLI.
+    SQL shape (per spec REQ-13's authoritative form, parametrized via
+    SQLAlchemy ``text(...)`` so the asyncpg driver substitutes
+    ``:snapshot_date`` server-side)::
+
+        UPDATE vehicle_snapshots
+        SET soft_identity_collision_count = (
+          SELECT count(*)
+          FROM vehicle_snapshots v2
+          WHERE v2.soft_identity_hash = vehicle_snapshots.soft_identity_hash
+            AND v2.snapshot_date = vehicle_snapshots.snapshot_date
+        )
+        WHERE snapshot_date = :snapshot_date;
+
+    The ``(soft_identity_hash, snapshot_date)`` composite index — declared
+    on ``VehicleSnapshot.__table_args__`` and created by the T07 Alembic
+    migration — makes the inner ``count(*)`` an index-supported scan
+    rather than a per-outer-row Seq Scan, keeping the pass linear in N
+    (vs O(N²) without the index). This is the documented mitigation for
+    risk #4 in ``notes.md``.
+
+    The function operates inside the caller's session and does NOT call
+    ``commit()`` — the CLI's outer transaction in :func:`stream_ingest`
+    owns commit timing so a failure mid-pass rolls back the whole ingest
+    cleanly.
+
+    Idempotent: re-running the pass on the same snapshot reproduces the
+    same counts (the UPDATE recomputes from the underlying row set, NOT
+    from the prior column value).
     """
-    # Intentional no-op — T06 owns the real impl. The argument list +
-    # signature is locked so T06 only edits the body.
-    _ = (session, snapshot_date)
-    return 0
+    stmt = text(
+        """
+        UPDATE vehicle_snapshots
+        SET soft_identity_collision_count = (
+            SELECT count(*)
+            FROM vehicle_snapshots v2
+            WHERE v2.soft_identity_hash = vehicle_snapshots.soft_identity_hash
+              AND v2.snapshot_date = vehicle_snapshots.snapshot_date
+        )
+        WHERE snapshot_date = :snapshot_date
+        """
+    )
+    result = await session.execute(stmt, {"snapshot_date": snapshot_date})
+    # Same ``rowcount`` retrieval pattern as ``_flush_batch`` — the
+    # SQLAlchemy typeshed only declares it on ``CursorResult`` for DML.
+    rowcount: int | None = getattr(result, "rowcount", None)
+    return int(rowcount or 0)
 
 
 async def stream_ingest(
