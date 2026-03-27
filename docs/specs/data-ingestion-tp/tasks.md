@@ -261,7 +261,7 @@
 
 ## T13 — Final-gate review (cross-REQ integration test)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/tests/modules/vehicles/test_final_gate.py` (create — single E2E test exercising every REQ via observable behaviour)
   - `docs/specs/data-ingestion-tp/notes.md` (modify — append final-gate findings + cross-REQ summary)

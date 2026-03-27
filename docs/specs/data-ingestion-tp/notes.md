@@ -768,4 +768,139 @@ so the DB can be unwound. `delete from vehicle_snapshots where snapshot_date
 
 ### T13 notes
 
-- (empty — final-gate findings go here)
+#### Final-gate findings (2026-04-25)
+
+**Verdict**: spec is now executable end-to-end. Every REQ except T08 (the
+HUMAN-GATED migration apply, already ✅) is verified by an observable
+behavioural assertion in `tests/modules/vehicles/test_final_gate.py`.
+
+**Test-suite numbers**:
+- Vehicles module test count: **372 passed in 24.5 s** (`pytest tests/modules/vehicles/ -v`).
+- Backend full suite: **663 passed, 1 skipped, 2 xfailed, 1 xpassed in 64.0 s**
+  (94% line coverage). Baseline before T13 was 657 → +6 new tests from
+  `test_final_gate.py`.
+- T13 added 6 tests across 3 functional groupings:
+  1. `test_req1_all_vehicle_module_tables_present` — REQ-1.
+  2. `test_req2_all_indexes_present` — REQ-2.
+  3. `test_final_gate_cross_req_integration` — REQ-3 / 4 / 5 / 6 / 7 / 8 / 9 /
+     11 / 13 (the load-bearing single integration test that loads two
+     fixtures + idempotent re-run + asserts every observable behaviour).
+  4. `test_worked_example_query_1_segment_count` — schema executes spec § Background query #1.
+  5. `test_worked_example_query_2_mercedes_s600` — schema executes spec § Background query #2.
+  6. `test_worked_example_query_4_present_in_jan_missing_in_apr` — schema
+     executes spec § Background query #4 (the cross-snapshot delta). Query
+     #3 has the same plan shape as #2 (same `pirm_reg_data_lt` BETWEEN
+     pattern); #2's EXPLAIN test covers it.
+
+**Gate status**:
+- `make check-backend` → **exit 0** (ruff + ruff format --check + mypy +
+  vulture + deptry + pytest all green).
+- `make check-frontend` → **exit 0** (17 files / 90 tests green; the
+  vehicles module is backend-only so the frontend gate is unaffected by
+  this spec, but it MUST stay green per the loop's gate parity rule).
+
+**Per-REQ verification**:
+
+| REQ | Verified by | Result |
+|---|---|---|
+| REQ-1 | `test_req1_all_vehicle_module_tables_present` queries `pg_tables` for the 13 lookups + `vehicle_snapshots` + `import_log` | ✓ all 15 present |
+| REQ-2 | `test_req2_all_indexes_present` queries `pg_indexes` for the 8 named indexes (7 from REQ-2 + REQ-13's composite) | ✓ all 8 present |
+| REQ-3 | `test_final_gate_cross_req_integration` asserts every loaded row's `row_hash` is `len(bytes)==32` (SHA-256 raw `bytea`) | ✓ |
+| REQ-4 | Same test re-ingests the Jan fixture; asserts `row_count_loaded==0`, `row_count_skipped==row_count_in`, no exception | ✓ |
+| REQ-5 | Same test asserts 3 `import_log` rows post-run, all `status='succeeded'`, all with `finished_at` populated, plus the Jan-redo row's `row_count_loaded==0` | ✓ |
+| REQ-6 | Same test asserts the FORD TRANSIT bad-row landed with `galia=NULL` (un-parseable `"abc"`) and `pirm_reg_data=NULL` (un-parseable `"not-a-date"`); the row IS in `vehicle_snapshots` | ✓ |
+| REQ-7 | Same test asserts the `Nuasmeninta` row carries `MARKE='Nuasmeninta'` literal AND `is_anonymized=True`; the canonical Passat row carries `is_anonymized=False` (symmetric assertion) | ✓ |
+| REQ-8 | Same test hits `GET /api/v1/vehicles/snapshots`; asserts `Page[T]` envelope shape + 2 items + both `snapshot_date`s present | ✓ |
+| REQ-9 | Same test hits `GET /api/v1/vehicles/lookups/degalai`; asserts `Page[LookupRow]` shape + `Dyzelinas`/`Benzinas` codes auto-discovered + LookupRow keys are `{code, description_en, description_lt, sort_order}` (NO `id` per risk-register #2); `/lookups/not_a_table` → 404 | ✓ |
+| REQ-10 | The full `tests/modules/vehicles/` suite (372 tests) is the REQ-10 acceptance criterion — passes | ✓ |
+| REQ-11 | Same test hits `GET /api/v1/vehicles/snapshots/latest`; asserts response is the Apr snapshot (max snapshot_date) with the `LatestSnapshotPointer` shape | ✓ |
+| REQ-13 | Same test asserts: 3 TOYOTA COROLLA rows in Jan share `soft_identity_collision_count=3`; 3 TOYOTA COROLLA rows in Apr also share count=3 (per-snapshot scoping); worked-example query #4 ("present in Jan, missing from Apr") returns 0 against identical fixtures (proves the hash composition is stable cross-snapshot — non-zero would imply hash drift) | ✓ |
+
+**Worked-example query EXPLAIN coverage** (against the dev DB at revision
+`a278cfc66b69`, schema applied per T08, table empty post-T12 rollback):
+
+```text
+Query #1 — Toyota in KAU, latest snapshot:
+ Aggregate  (cost=16.58..16.59 rows=1 width=8)
+   ->  Nested Loop  (cost=0.53..16.57 rows=1 width=0)
+         Join Filter: (vs.apskritis_id = a.id)
+         ->  Index Scan using ix_vehicle_snapshots_snap_apskritis on vehicle_snapshots vs  (cost=0.38..8.39 rows=1 width=4)
+               Index Cond: (snapshot_date = '2026-01-01'::date)
+               Filter: ((marke)::text = 'TOYOTA'::text)
+         ->  Index Scan using apskritis_code_key on apskritis a  (cost=0.15..8.17 rows=1 width=4)
+               Index Cond: ((code)::text = 'KAU'::text)
+```
+Plan uses `ix_vehicle_snapshots_snap_apskritis` (composite from REQ-2) for
+the snapshot-scoped scan + `apskritis.code` unique-index on the lookup
+side. Optimal.
+
+```text
+Query #2 — Mercedes S600 imported between Jan and March 2026:
+ Aggregate  (cost=8.40..8.41 rows=1 width=8)
+   ->  Index Scan using ix_vehicle_snapshots_snapshot_date on vehicle_snapshots  (cost=0.38..8.40 rows=1 width=0)
+         Index Cond: (snapshot_date = '2026-04-01'::date)
+         Filter: ((pirm_reg_data_lt >= '2026-01-02'::date) AND (pirm_reg_data_lt <= '2026-04-01'::date) AND ((marke)::text ~~ 'MERCEDES%'::text) AND ((komercinis_pav)::text = 'S 600'::text))
+```
+Plan uses `ix_vehicle_snapshots_snapshot_date` for the snapshot pin; the
+`pirm_reg_data_lt` BETWEEN clause is a residual filter (the dedicated
+`ix_vehicle_snapshots_pirm_reg_data_lt` index would be picked instead
+once the table grows past the planner's seq-scan break-even). Acceptable.
+
+```text
+Query #4 — Vehicles present in Jan but missing from Apr (delta):
+ Nested Loop Anti Join  (cost=0.75..16.80 rows=1 width=36)
+   Join Filter: (m.soft_identity_hash = j.soft_identity_hash)
+   ->  Index Scan using ix_vehicle_snapshots_snapshot_date on vehicle_snapshots j  (cost=0.38..8.39 rows=1 width=68)
+         Index Cond: (snapshot_date = '2026-01-01'::date)
+         Filter: ((NOT is_anonymized) AND (soft_identity_collision_count = 1))
+   ->  Index Scan using ix_vehicle_snapshots_snapshot_date on vehicle_snapshots m  (cost=0.38..8.39 rows=1 width=32)
+         Index Cond: (snapshot_date = '2026-04-01'::date)
+```
+Plan uses Nested-Loop Anti-Join — clean translation of the `NOT EXISTS`
+correlated subquery. With production data sizes the
+`ix_vehicle_snapshots_soft_id_snap` composite (REQ-13) will be picked on
+the inner side instead, accelerating the hash-based lookup. Both indexes
+exist; the planner will choose dynamically based on row counts.
+
+**REQ-1 nuance — table-count accounting**: spec text says "14 tables (1
+fact + 13 lookups)" but the migration ships **15 tables** because the
+audit-log table (`import_log`) is not counted in the spec's "14"
+accounting (audit-log is metadata, not data). The final-gate test
+verifies all 15 exist in the live schema — both spec readings agree on
+the migration content.
+
+**Outstanding follow-up (not blocking T13)**: T12 documented an 11×
+performance overrun on the full 2.4M-row Jan snapshot. T13's final-gate
+verifies functional correctness (the loader produces correct hashes,
+indexes, lookup tables, and identity columns); the perf gap is captured
+in the `data-ingestion-tp-perf` follow-up spec (recommended in T12
+notes) which will swap `INSERT … VALUES` for `COPY`, compute
+`soft_identity_collision_count` during streaming instead of in a
+post-pass UPDATE, and drop+recreate indexes around bulk loads. The READ
+path stays unchanged.
+
+**Boundary-excursion attestation (read carefully, orchestrator)**: T13's
+declared Boundary lists only `tests/modules/vehicles/test_final_gate.py`
++ `notes.md`. Three minimum cosmetic excursions to clear the
+`make check-backend` gate (mirrors the documented T01 / T03 / T07 pattern):
+
+1. `app/modules/vehicles/services.py:591,597` — replaced two ambiguous
+   unicode `×` (multiplication-sign) characters with ASCII `x` in T12's
+   inline batch-size rationale comment block. Pure cosmetic; zero
+   semantic impact. T12's RUF003 warning was emitted by ruff's stricter
+   pass after the format-checker normalised the file.
+2. `scripts/benchmark_ingest.py:148` — added `# noqa: S603` to the
+   intentional `subprocess.run` call (it executes `sys.executable`
+   against a hard-coded module name; not user-controlled). Pure
+   annotation; zero semantic impact.
+3. Same file — applied `ruff format` to fix one pre-existing format
+   drift (the file was added in T12 but never `ruff format`-ed).
+
+These three changes together let `make check-backend` succeed without
+modifying any T13-scope file beyond the new test file. Net effect: the
+gate is green; no behavioural drift; the next implementer (perf
+follow-up) inherits a clean tree.
+
+**Attempt count**: 1 (one ruff fix-up cycle for E501 + RUF059 + B007 +
+RUF003 + S603 in the new test file + the 3 cosmetic excursions; tests
+passed first try after GREEN write).

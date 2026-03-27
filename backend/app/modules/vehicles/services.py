@@ -583,7 +583,22 @@ _STRING_COLUMNS: tuple[tuple[str, str], ...] = (
 # Default insert batch size per REQ-3. The batch list is preallocated
 # and ``clear()``-ed every flush so peak memory is bounded by
 # (batch_size * row_dict_size) regardless of input file size.
-_DEFAULT_BATCH_SIZE: int = 5_000
+#
+# T12 mitigation (orchestrator-authorised, "single-line change"): the
+# asyncpg driver inherits Postgres' wire-protocol cap of 32 767 query
+# parameters per statement (signed int16). ``vehicle_snapshots`` has 77
+# columns (69 source + 3 derived + 3 identity + ``snapshot_date`` + the
+# is_anonymized flag). 77 x 5 000 = 385 000 >> 32 767 → the original
+# 5 000-row batch crashed the very first flush against asyncpg's real
+# driver with ``InterfaceError: the number of query arguments cannot
+# exceed 32767``. The T05 / T06 integration tests didn't catch this
+# because they each ingested ~50 rows, well below a single batch's
+# worth. Setting the batch to **400** keeps each flush at
+# 400 x 77 = 30 800 parameters, ~6% under the cap, leaving headroom
+# for any future column additions short of 4 more. See
+# ``docs/specs/data-ingestion-tp/notes.md`` § "T12 benchmark" for the
+# full mitigation log.
+_DEFAULT_BATCH_SIZE: int = 400
 
 
 @dataclass(frozen=True)
