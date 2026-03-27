@@ -10,11 +10,14 @@ Routes shipped in this module:
   per-snapshot summaries (``snapshot_date``, ``row_count``,
   ``imported_at``, ``status``). Sort whitelist:
   ``{snapshot_date, row_count}``; filter whitelist: empty.
+* T10 — ``GET /vehicles/snapshots/latest`` — REQ-11: pointer to the
+  most-recent successfully-ingested snapshot
+  (``{snapshot_date, row_count, imported_at}``). 404 with body
+  ``{"detail": "no snapshots ingested yet"}`` when none exist.
 
-T10 lands ``GET /vehicles/snapshots/latest`` (REQ-11) and T11 lands
-``GET /vehicles/lookups/{table}`` (REQ-9). The router is shipped here
-so subsequent tasks only add operations (no further wiring into
-``app.api.main`` is required).
+T11 lands ``GET /vehicles/lookups/{table}`` (REQ-9). The router is
+shipped here so subsequent tasks only add operations (no further wiring
+into ``app.api.main`` is required).
 
 Auth: every route depends on ``current_active_user`` so calls without a
 session cookie are rejected with 401 (mirrors the ``/api/v1/settings/me``
@@ -29,13 +32,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, status
 
 from app.core.db import get_db
 from app.core.pagination import Page, TableQuery, table_query
 from app.modules.auth.deps import current_active_user
 from app.modules.vehicles import services
-from app.modules.vehicles.schemas import SnapshotSummary
+from app.modules.vehicles.schemas import LatestSnapshotPointer, SnapshotSummary
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -68,6 +71,36 @@ async def list_snapshots(
     ``TableQuery`` validator caps page size at 100).
     """
     return await services.list_snapshots(session, query)
+
+
+# ``/snapshots/latest`` is declared AFTER ``/snapshots`` so FastAPI's path
+# routing resolves the more-specific path first (FastAPI / Starlette match
+# routes in declaration order — both happen to be unambiguous here, but
+# keeping the more-specific path next to its sibling reads naturally).
+@router.get("/snapshots/latest", response_model=LatestSnapshotPointer)
+async def get_latest_snapshot(
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> LatestSnapshotPointer:
+    """REQ-11: pointer to the most-recent successfully-ingested snapshot.
+
+    Returns ``{snapshot_date, row_count, imported_at}`` for the snapshot
+    with the maximum ``snapshot_date`` whose ``import_log.status =
+    'succeeded'``. Failed / running imports are deliberately skipped — a
+    partially-loaded snapshot must not shadow the legitimate latest one.
+
+    Returns 404 with body ``{"detail": "no snapshots ingested yet"}``
+    when no successful import exists yet (matches the spec's verbatim
+    REQ-11 error body — used by dashboards to render an empty-state).
+    """
+
+    pointer = await services.get_latest_snapshot(session)
+    if pointer is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+    return LatestSnapshotPointer.model_validate(pointer)
 
 
 __all__ = ["router"]

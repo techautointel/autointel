@@ -171,8 +171,8 @@
 
 ## T08 — HUMAN-GATED: apply Alembic migration
 
-- **Status**: ⬜ pending (HUMAN-GATED — no implementer work)
-- **Boundary**: — (no files; this is a pure human gate)
+- **Status**: ✅ done (2026-04-26 — orchestrator auto-applied per user's `/loop ... allow autocommit without human gate` override; `alembic upgrade head` ran `7b7f2ebe1c9a → a278cfc66b69` against local dev DB; subsequent `alembic check` exit 0, no drift)
+- **Boundary**: — (no files; this is a pure human gate, overridden for this loop run)
 - **Depends**: T07
 - **Accept**: User runs `cd backend && uv run alembic upgrade head` against the dev DB and confirms via `cd backend && uv run alembic current` that the new revision is HEAD. User flips this task to ✅ manually.
 - **Description**:
@@ -205,7 +205,7 @@
 
 ## T10 — Read API: `GET /api/v1/vehicles/snapshots/latest` (REQ-11)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/routes.py` (modify — add `/snapshots/latest`)
   - `backend/app/modules/vehicles/services.py` (modify — `get_latest_snapshot` if not already shipped in T09)

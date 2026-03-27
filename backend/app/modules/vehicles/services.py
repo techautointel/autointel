@@ -1017,6 +1017,63 @@ async def resolve_snapshot_date(
     return result.scalar_one_or_none()
 
 
+async def get_latest_snapshot(
+    session: AsyncSession,
+) -> dict[str, Any] | None:
+    """REQ-11 read helper: ``GET /vehicles/snapshots/latest`` body row.
+
+    Resolves the latest successfully-ingested snapshot via
+    :func:`resolve_snapshot_date` (the canonical default-to-latest helper)
+    and returns a mapping with the three :class:`LatestSnapshotPointer`
+    fields (``snapshot_date``, ``row_count``, ``imported_at``). Returns
+    ``None`` when no successful import exists yet — the route maps that
+    to 404 with body ``{"detail": "no snapshots ingested yet"}``.
+
+    The function reuses :func:`resolve_snapshot_date` rather than
+    re-deriving the "latest succeeded" rule so the contract stays in one
+    place (REQ-11 acceptance: "the default-to-latest contract is captured
+    in a docstring on the shared resolver helper").
+
+    The ``imported_at`` value comes from the most-recent SUCCESSFUL
+    ``import_log.finished_at`` for that snapshot — re-runs (idempotent
+    re-ingests) are picked up automatically, while failed runs do NOT
+    shadow the legitimate timestamp. ``row_count`` is the live count of
+    rows in ``vehicle_snapshots`` belonging to the snapshot (matches the
+    ``row_count`` exposed by ``/snapshots`` for the same date).
+    """
+
+    snapshot_date = await resolve_snapshot_date(session, None)
+    if snapshot_date is None:
+        return None
+
+    # Live row count for the resolved snapshot — distinct from
+    # ``import_log.row_count_loaded`` because idempotent re-runs don't
+    # re-insert rows but the ``import_log`` keeps every run's row.
+    row_count_stmt = (
+        select(func.count())
+        .select_from(VehicleSnapshot)
+        .where(VehicleSnapshot.snapshot_date == snapshot_date)
+    )
+    row_count = (await session.execute(row_count_stmt)).scalar_one()
+
+    # Latest succeeded ``import_log.finished_at`` for this snapshot. We
+    # filter on ``status='succeeded'`` to mirror ``resolve_snapshot_date``
+    # — a failed re-run for the same date must NOT clobber the legitimate
+    # ``imported_at`` of the prior successful run.
+    imported_at_stmt = (
+        select(func.max(ImportLog.finished_at))
+        .where(ImportLog.snapshot_date == snapshot_date)
+        .where(ImportLog.status == "succeeded")
+    )
+    imported_at = (await session.execute(imported_at_stmt)).scalar_one_or_none()
+
+    return {
+        "snapshot_date": snapshot_date,
+        "row_count": int(row_count or 0),
+        "imported_at": imported_at,
+    }
+
+
 async def list_snapshots(
     session: AsyncSession,
     query: TableQuery,
@@ -1129,6 +1186,7 @@ __all__ = [
     "compute_derived_columns",
     "compute_row_hash",
     "compute_soft_identity_hash",
+    "get_latest_snapshot",
     "get_or_create_lookup",
     "list_snapshots",
     "parse_date",

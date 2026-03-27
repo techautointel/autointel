@@ -640,7 +640,30 @@ so the DB can be unwound. `delete from vehicle_snapshots where snapshot_date
 
 ### T10 notes
 
-- (empty)
+- Attempt 1 — green on first try. Added `GET /vehicles/snapshots/latest`
+  (REQ-11) plus a thin `services.get_latest_snapshot` wrapper that delegates
+  to T09's `resolve_snapshot_date` for the "latest succeeded" rule, then
+  enriches the pointer with a live `vehicle_snapshots.row_count` and the
+  most-recent succeeded `import_log.finished_at`. The route maps `None` →
+  404 with the verbatim spec body `{"detail": "no snapshots ingested yet"}`.
+- TDD-first: 6 new tests landed in `test_routes.py` covering empty DB →
+  404, single-snapshot happy path (full body shape), max-of-two snapshots,
+  failed-import-shadowing (synthetic ImportLog row with status=`failed`
+  and a later snapshot_date — the endpoint MUST return the earlier
+  succeeded one), 401 on missing auth cookie, and OpenAPI surface. Suite
+  count: 640 baseline → 646 after T10 (5 functional + 1 OpenAPI).
+- Decision: route ordering in `routes.py` puts `/snapshots/latest`
+  immediately after `/snapshots`. Both happen to be unambiguous (the
+  literal `latest` segment isn't a path-param) so Starlette's match-by-
+  declaration-order doesn't bite, but co-locating the sibling routes
+  reads naturally for future maintainers.
+- Decision: the failed-import test seeds an explicit `ImportLog` row with
+  `source_file_path='synthetic://failed-test-fixture'` (not `/tmp/...`)
+  so ruff S108 doesn't flag it as a tempfile lookalike. The synthetic
+  path also makes it obvious in test output that the row is not a real
+  ingest artifact.
+- Final gate: `make check-backend` → green. Targeted `test_routes.py`
+  wall-time ~7.81s (14 tests).
 
 ### T11 notes
 

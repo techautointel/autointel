@@ -73,6 +73,7 @@ if TYPE_CHECKING:
 
 _API = "/api/v1"
 _SNAPSHOTS = f"{_API}/vehicles/snapshots"
+_SNAPSHOTS_LATEST = f"{_API}/vehicles/snapshots/latest"
 _LOGIN = f"{_API}/auth/login"
 
 _TEST_EMAIL = "vehicles-routes-user@example.com"
@@ -369,5 +370,170 @@ def test_openapi_exposes_vehicles_snapshots_with_get_operation() -> None:
         f"{sorted(paths.keys())!r}"
     )
     operations = paths["/api/v1/vehicles/snapshots"]
+    assert "get" in operations
+    assert operations["get"]["tags"] == ["vehicles"]
+
+
+# ===========================================================================
+# T10 — REQ-11: GET /api/v1/vehicles/snapshots/latest
+# ===========================================================================
+#
+# Returns a pointer to the most-recent successfully-ingested snapshot. The
+# body shape is the :class:`LatestSnapshotPointer` schema declared in T09:
+# ``{snapshot_date, row_count, imported_at}``. 404 with body
+# ``{"detail": "no snapshots ingested yet"}`` when no successful imports
+# exist. Auth: requires ``current_active_user``.
+
+
+@pytest.mark.asyncio
+async def test_latest_snapshot_returns_404_when_no_ingests(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """Empty DB → 404 with ``{"detail": "no snapshots ingested yet"}``."""
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _login(http_client)
+
+    response = await http_client.get(_SNAPSHOTS_LATEST)
+    assert response.status_code == 404, response.text
+    body = response.json()
+    assert body == {"detail": "no snapshots ingested yet"}
+
+
+@pytest.mark.asyncio
+async def test_latest_snapshot_returns_pointer_after_single_ingest(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+    tp_fixture_csv: Callable[..., tuple[Path, int]],
+) -> None:
+    """Single succeeded snapshot → 200 with the LatestSnapshotPointer body shape."""
+    from app.modules.vehicles.services import stream_ingest
+
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    csv_path, n_rows = tp_fixture_csv()
+    await stream_ingest(
+        async_db_session, csv_path=csv_path, snapshot_date=date(2026, 1, 1)
+    )
+    await _login(http_client)
+
+    response = await http_client.get(_SNAPSHOTS_LATEST)
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    # Body shape per LatestSnapshotPointer (snapshot_date, row_count, imported_at).
+    assert set(body.keys()) == {"snapshot_date", "row_count", "imported_at"}
+    assert body["snapshot_date"] == "2026-01-01"
+    # The fixture has one in-file Passat duplicate that ON CONFLICT skips,
+    # so row_count_loaded = n_rows - 1 (matches the /snapshots row_count).
+    assert body["row_count"] == n_rows - 1
+    assert isinstance(body["imported_at"], str)
+    # Sanity: ISO-8601 timestamp parses.
+    from datetime import datetime as _dt
+
+    _dt.fromisoformat(body["imported_at"].replace("Z", "+00:00"))
+
+
+@pytest.mark.asyncio
+async def test_latest_snapshot_returns_max_date_with_two_snapshots(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+    tp_fixture_csv: Callable[..., tuple[Path, int]],
+) -> None:
+    """Two succeeded snapshots → returns the one with the maximum ``snapshot_date``."""
+    from app.modules.vehicles.services import stream_ingest
+
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    jan_csv, _ = tp_fixture_csv(name="jan.csv")
+    apr_csv, _ = tp_fixture_csv(name="apr.csv")
+    await stream_ingest(
+        async_db_session, csv_path=jan_csv, snapshot_date=date(2026, 1, 1)
+    )
+    await stream_ingest(
+        async_db_session, csv_path=apr_csv, snapshot_date=date(2026, 4, 1)
+    )
+    await _login(http_client)
+
+    response = await http_client.get(_SNAPSHOTS_LATEST)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["snapshot_date"] == "2026-04-01", (
+        f"Expected the LATEST (max) snapshot_date; got {body['snapshot_date']!r}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_latest_snapshot_skips_failed_imports(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+    tp_fixture_csv: Callable[..., tuple[Path, int]],
+) -> None:
+    """Failed import for a later date → endpoint returns the earlier succeeded one.
+
+    REQ-11 acceptance: ``snapshot_date`` whose ``import_log.status='succeeded'``.
+    A ``failed`` row carrying a more-recent ``snapshot_date`` MUST NOT shadow
+    the successful one. We seed an explicit ``failed`` row directly into
+    ``import_log`` (rather than triggering a real failure) to keep the test
+    scoped + deterministic.
+    """
+    from datetime import UTC, datetime
+
+    from app.modules.vehicles.services import stream_ingest
+
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+
+    # Successful Jan snapshot — should win.
+    jan_csv, _ = tp_fixture_csv(name="jan.csv")
+    await stream_ingest(
+        async_db_session, csv_path=jan_csv, snapshot_date=date(2026, 1, 1)
+    )
+
+    # A "failed" Apr import_log row (later snapshot_date, but unsuccessful).
+    # Synthetic source_file_path — the row never references a real file
+    # (the import never ran), and we deliberately use a non-/tmp path so
+    # ruff S108 doesn't flag a tempfile lookalike.
+    failed = ImportLog(
+        snapshot_date=date(2026, 4, 1),
+        source_file_path="synthetic://failed-test-fixture",
+        status="failed",
+        started_at=datetime.now(tz=UTC),
+        finished_at=datetime.now(tz=UTC),
+        row_count_in=0,
+        row_count_loaded=0,
+        row_count_skipped=0,
+        error_summary="synthetic failure for test",
+    )
+    async_db_session.add(failed)
+    await async_db_session.commit()
+
+    await _login(http_client)
+    response = await http_client.get(_SNAPSHOTS_LATEST)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["snapshot_date"] == "2026-01-01", (
+        "Failed Apr import must NOT win — only succeeded imports are eligible. "
+        f"Got {body['snapshot_date']!r}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_latest_snapshot_without_cookie_returns_401(
+    async_db_session: AsyncSession,  # noqa: ARG001 — fixture wires DB override
+    http_client: AsyncClient,
+) -> None:
+    """Calling GET ``/snapshots/latest`` without an auth cookie → 401."""
+    response = await http_client.get(_SNAPSHOTS_LATEST)
+    assert response.status_code == 401
+
+
+def test_openapi_exposes_vehicles_snapshots_latest_with_get_operation() -> None:
+    """OpenAPI advertises GET ``/snapshots/latest`` tagged ``vehicles``."""
+    from app.main import app
+
+    paths = app.openapi()["paths"]
+    assert "/api/v1/vehicles/snapshots/latest" in paths, (
+        "vehicles router must mount /api/v1/vehicles/snapshots/latest; available: "
+        f"{sorted(paths.keys())!r}"
+    )
+    operations = paths["/api/v1/vehicles/snapshots/latest"]
     assert "get" in operations
     assert operations["get"]["tags"] == ["vehicles"]
