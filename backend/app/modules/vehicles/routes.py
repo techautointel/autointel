@@ -38,7 +38,11 @@ from app.core.db import get_db
 from app.core.pagination import Page, TableQuery, table_query
 from app.modules.auth.deps import current_active_user
 from app.modules.vehicles import services
-from app.modules.vehicles.schemas import LatestSnapshotPointer, SnapshotSummary
+from app.modules.vehicles.schemas import (
+    LatestSnapshotPointer,
+    LookupRow,
+    SnapshotSummary,
+)
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -101,6 +105,51 @@ async def get_latest_snapshot(
             detail="no snapshots ingested yet",
         )
     return LatestSnapshotPointer.model_validate(pointer)
+
+
+# T11 — REQ-9: lookup-table read API. Sort whitelist is ``{code, sort_order}``
+# per the spec; filter whitelist is empty. The path-parameter whitelist that
+# drives 404-on-unknown-table lives in ``services.LOOKUP_TABLE_MAP`` so the
+# security boundary is enforced in one place.
+_lookups_query = table_query(
+    allowed_sort_columns={"code", "sort_order"},
+    allowed_filter_columns=set(),
+)
+
+
+@router.get("/lookups/{table}", response_model=Page[LookupRow])
+async def list_lookup(
+    table: str,
+    query: TableQuery = Depends(_lookups_query),
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> Page[LookupRow]:
+    """REQ-9: paginated contents of a named lookup table.
+
+    Path parameter ``table`` MUST be one of the 13 whitelisted lookup-table
+    names declared in :data:`services.LOOKUP_TABLE_MAP` (e.g. ``degalai``,
+    ``apskritis``, ``kategorija_klase``). Unknown names — including
+    SQL-injection-shaped inputs like ``degalai;DROP TABLE users;`` —
+    return 404 BEFORE any SQL runs (the whitelist is the security
+    boundary; we do NOT interpolate the path param into a query).
+
+    Default sort is alphabetical by ``code``. Sort whitelist is
+    ``{code, sort_order}``; ``?sort=description_en`` (or any other column)
+    surfaces 422 from the ``table_query`` dependency.
+
+    Per risk-register #2 (``notes.md``), the response schema
+    :class:`LookupRow` deliberately OMITS ``id`` — lookup-row IDs are
+    non-deterministic across runs and consumers MUST identify rows by
+    ``code``.
+    """
+
+    page = await services.list_lookup(session, table, query)
+    if page is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"unknown lookup table: {table!r}",
+        )
+    return page
 
 
 __all__ = ["router"]

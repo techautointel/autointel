@@ -667,7 +667,48 @@ so the DB can be unwound. `delete from vehicle_snapshots where snapshot_date
 
 ### T11 notes
 
-- (empty)
+- **Attempt count**: 1 (one mypy iteration to type the whitelist
+  dict against `_LookupBase` rather than the broad `Base` so
+  `model.code` / `model.description_en` / `model.description_lt` /
+  `model.sort_order` resolve at type-check time; no behavioural
+  changes after the fix).
+- **TDD flow**: wrote 11 lookup tests in `test_routes.py` FIRST
+  (RED — 9 failing on missing route, 2 incidentally green because
+  any path under the missing route 404'd from FastAPI's default
+  handler). Implementation made all 11 GREEN.
+- **Service layer (`list_lookup`)**: returns `Page[LookupRow] |
+  None`. The `None` sentinel is the security boundary: the route
+  maps it to `HTTPException(404)` BEFORE any SQL runs. The
+  `LOOKUP_TABLE_MAP: dict[str, type[_LookupBase]]` is the
+  exhaustive 13-entry whitelist — dict-key lookup means
+  SQL-injection-shaped path params (e.g.
+  `degalai;DROP TABLE users;`) miss the whitelist by exact-match
+  and short-circuit to 404. Test
+  `test_lookup_sql_injection_attempt_returns_404` confirms.
+- **Sort whitelist**: `{code, sort_order}` per spec REQ-9.
+  Default sort (when `query.sort` is unset) is alphabetical by
+  `code`, applied BEFORE `paginate_query` delegates — same pattern
+  as `list_snapshots` for `snapshot_date DESC`.
+- **Pagination test**: seeded 30 distinct `apskritis` codes
+  (`code-000`..`code-029`) directly via the ORM rather than
+  ingesting a 30-row CSV; the test asserts page=1 → 25 items,
+  page=2 → 5 items, no overlap, union covers all 30.
+- **Risk register #2 enforced**: tests assert ONLY on `code`,
+  NEVER on `id`. The `LookupRow` Pydantic schema (shipped in T09)
+  already omits `id` — the `test_lookup_returns_auto_discovered_codes_after_ingest`
+  test additionally pins the response key set to exactly
+  `{code, description_en, description_lt, sort_order}`.
+- **Boundary-excursion attestation**: NONE. Touched exactly the 3
+  files in T11's declared Boundary (`routes.py` modify,
+  `services.py` modify, `test_routes.py` modify) plus the
+  standard `notes.md` + `tasks.md` updates.
+- **Final gate**: `make check-backend` exit 0. Backend full suite:
+  646 → 657 passed (+11 new lookup tests; 1 skipped, 2 xfailed,
+  1 xpassed unchanged). Coverage 94% overall; vehicles services
+  at 90%, vehicles routes at 85%.
+- **Wall-time of `test_routes.py`** (full file, 25 tests): ~12s
+  (one testcontainer Postgres start at session-scope, schema
+  rebuild per test).
 
 ### T12 notes
 

@@ -222,7 +222,7 @@
 
 ## T11 — Read API: `GET /api/v1/vehicles/lookups/{table}` (REQ-9)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/routes.py` (modify — add `/lookups/{table}`)
   - `backend/app/modules/vehicles/services.py` (modify — `list_lookup`)

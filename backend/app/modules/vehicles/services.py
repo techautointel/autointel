@@ -72,6 +72,7 @@ from app.modules.vehicles.models import (
     ValdGimDatInt,
     ValdTipas,
     VehicleSnapshot,
+    _LookupBase,
 )
 
 if TYPE_CHECKING:
@@ -81,7 +82,7 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from app.core.pagination import TableQuery
-    from app.modules.vehicles.schemas import SnapshotSummary
+    from app.modules.vehicles.schemas import LookupRow, SnapshotSummary
 
 # Sentinels the publisher uses to mean "no value" — these are EXPECTED
 # and must NOT trigger parse-failure logging (would otherwise emit
@@ -1179,8 +1180,112 @@ async def list_snapshots(
     )
 
 
+# --- T11 — REQ-9: lookup-table read API -------------------------------------
+#
+# The 13 lookup-table names whitelisted at the ``GET /lookups/{table}`` route
+# layer. The mapping is the SECURITY BOUNDARY for the path parameter: any
+# value not present in this dict resolves to ``HTTPException(404)`` BEFORE
+# any SQL runs. Both the route and ``list_lookup`` service helper consult
+# this mapping — keeping the whitelist in one place avoids drift.
+#
+# Dict-key form (NOT a ``set[str]`` + ``getattr(models, ...)``) so the
+# mapping is exhaustive at definition-time: a typo in a model name surfaces
+# as a NameError at module import, not as a 500 at runtime.
+LOOKUP_TABLE_MAP: dict[str, type[_LookupBase]] = {
+    "apskritis": Apskritis,
+    "degalai": Degalai,
+    "degalu_rezimas": DeguluRezimas,
+    "kategorija_klase": KategorijaKlase,
+    "vairas_desineje": VairasDesineje,
+    "dae_statusas": DaeStatusas,
+    "vald_tipas": ValdTipas,
+    "pavaru_dezes_tipas": PavaruDezesTipas,
+    "uzbaigtumo_pakopa": UzbaigtumoPakopa,
+    "hibridines_tp_kategorija": HibridinesTpKategorija,
+    "elektrine_tp": ElektrineTp,
+    "spec_kodas": SpecKodas,
+    "vald_gim_dat_int": ValdGimDatInt,
+}
+
+
+async def list_lookup(
+    session: AsyncSession,
+    table_name: str,
+    query: TableQuery,
+) -> Page[LookupRow] | None:
+    """List lookup-table rows paginated per ``query`` (REQ-9).
+
+    Returns ``None`` when ``table_name`` is NOT in :data:`LOOKUP_TABLE_MAP`
+    so the route can map that to ``HTTPException(404)`` BEFORE any SQL
+    runs (the security boundary that prevents arbitrary-table probing).
+
+    For a known table, returns a :class:`Page` of :class:`LookupRow`
+    items projected from the ORM model: ``code``, ``description_en``,
+    ``description_lt``, ``sort_order``. The schema deliberately omits
+    ``id`` per risk-register #2 (lookup IDs are non-deterministic across
+    test / production runs).
+
+    Sort whitelist (per spec REQ-9): ``code``, ``sort_order``. Default
+    ordering (when ``query.sort`` is unset) is alphabetical by ``code``.
+    Filter whitelist: empty.
+
+    The whitelist is enforced via dict-key lookup against
+    :data:`LOOKUP_TABLE_MAP` — exact-match only, so SQL-injection-shaped
+    inputs (e.g. ``"degalai;DROP TABLE users;"``) miss the whitelist and
+    short-circuit to the ``None`` sentinel that drives the 404.
+    """
+
+    model = LOOKUP_TABLE_MAP.get(table_name)
+    if model is None:
+        return None
+
+    # Project ONLY the public fields (no ``id``) so the underlying SQL
+    # mirrors the LookupRow schema. ``code`` / ``description_en`` /
+    # ``description_lt`` / ``sort_order`` are all column names on the
+    # uniform _LookupBase shape, so the same SELECT works for any of the
+    # 13 tables.
+    base = select(
+        model.code.label("code"),
+        model.description_en.label("description_en"),
+        model.description_lt.label("description_lt"),
+        model.sort_order.label("sort_order"),
+    )
+
+    # Default sort: alphabetical by ``code`` (per task description).
+    # ``paginate_query`` only attaches ORDER BY when ``query.sort`` is set,
+    # so we apply the default here BEFORE delegating — same pattern as
+    # ``list_snapshots``.
+    if query.sort is None:
+        base = base.order_by(model.code)
+
+    total_stmt = select(func.count()).select_from(base.subquery())
+    total = (await session.execute(total_stmt)).scalar_one()
+
+    paged = paginate_query(
+        base,
+        query,
+        sortable={"code", "sort_order"},
+        filterable=set(),
+    )
+
+    rows = (await session.execute(paged)).mappings().all()
+    # Late import to avoid a circular dependency at module import time
+    # (``schemas.py`` is pure-Pydantic and intentionally does NOT import
+    # ``services.py``).
+    from app.modules.vehicles.schemas import LookupRow as _LookupRow
+
+    items = [_LookupRow.model_validate(dict(row)) for row in rows]
+    return Page[_LookupRow](
+        items=items,
+        total=int(total or 0),
+        page=query.page,
+        page_size=query.page_size,
+    )
+
+
 __all__ = [
     "LOOKUP_FIELD_MAP",
+    "LOOKUP_TABLE_MAP",
     "ImportLogResult",
     "apply_collision_count_pass",
     "compute_derived_columns",
@@ -1188,6 +1293,7 @@ __all__ = [
     "compute_soft_identity_hash",
     "get_latest_snapshot",
     "get_or_create_lookup",
+    "list_lookup",
     "list_snapshots",
     "parse_date",
     "parse_float",
