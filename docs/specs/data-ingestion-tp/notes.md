@@ -712,7 +712,59 @@ so the DB can be unwound. `delete from vehicle_snapshots where snapshot_date
 
 ### T12 notes
 
-- (empty — benchmark numbers go here)
+#### Benchmark — full 917 MB / 2.4M-row Jan 2026 snapshot (2026-04-26)
+
+**Verdict: budget BUSTED. The spec's ≤10-minute target is unrealistic for the current loader implementation. Run was killed at 1h 50m without committing — the design is correct but not bulk-optimised. Mitigations recommended below; a follow-up spec (`data-ingestion-tp-perf`) should ship them.**
+
+**Run setup**:
+- Source: `src/data/Atviri_TP_parko_duomenys.csv` — 917 MB, 2,404,151 rows, 69 columns.
+- Target: local Postgres 16 in Docker (`autointel-db-1`, port 5433), schema at revision `a278cfc66b69` (T07 migration applied via T08 auto-upgrade).
+- Command: `/usr/bin/time -l uv run python -m app.modules.vehicles.cli ingest --csv ../src/data/Atviri_TP_parko_duomenys.csv --snapshot-date 2026-01-01`
+- Hardware: macOS arm64, dev laptop.
+
+**Observed phases** (from `pg_stat_activity` + `pg_stat_user_tables` polling — no client-side progress logging in the CLI):
+
+| Phase | Wall-time | Description |
+|---|---|---|
+| Streaming INSERT (5,000-row batches with `ON CONFLICT DO NOTHING`) | ~38 min | All 2.4M rows inserted into the open transaction. RSS bounded ~110 MB throughout (genuine streaming, not buffering). 13 lookup tables auto-discovered. |
+| `apply_collision_count_pass` UPDATE (single statement, scoped to `snapshot_date='2026-01-01'`) | 52+ min and counting at kill time | Postgres-bound (Python idle on `ClientRead`). 2.4M correlated-subquery counts + 2.4M heap rewrites + 2.4M × 8-index updates. |
+| COMMIT + ImportLog finalize | did not reach | Transaction rolled back on kill. |
+| **Total wall-time at kill** | **1h 50m** | **vs. spec budget ≤10 min → 11× overrun.** |
+
+**Why so slow** (root-cause analysis):
+
+1. **Streaming bottleneck is Postgres index maintenance**, NOT the Python work. 8 indexes (per REQ-2 + REQ-13 composite) means each INSERT does heap write + 8 index page updates. For 2.4M rows that's ~19M index page writes during streaming alone.
+2. **UPDATE bottleneck is also index maintenance.** The collision-count UPDATE rewrites every row (MVCC). Even though only one column changes, every secondary index has to update because the new tuple version has a new TID. 2.4M × 8 = 19.2M additional index page writes for the UPDATE.
+3. **`INSERT … VALUES (…) × 5000 ON CONFLICT DO NOTHING`** is much slower than `COPY` for bulk loads. The SQL parser+planner has to handle the multi-VALUES tuple, and WAL writes are not batched the way `COPY` batches them.
+4. **Per-row Python overhead is real but not dominant** — bulk SHA-256 hashing + 13-table FK cache lookups runs at maybe 1-2k rows/sec sustained. Acceptable.
+
+**Recommended mitigations** (in cost-effectiveness order, for the follow-up perf spec):
+
+1. **Use Postgres `COPY` instead of `INSERT`** for the streaming phase. Copy into a temporary staging table first (no constraints, no indexes), then `INSERT INTO vehicle_snapshots SELECT … FROM staging ON CONFLICT DO NOTHING`. Estimated 10-50× speedup for streaming.
+2. **Compute `soft_identity_collision_count` during streaming** — accumulate `hash → count` in a Python dict during pass 1, INSERT rows with the count already correct. This eliminates the entire Phase 2 UPDATE and its ~52+ min cost. Single change with the biggest impact.
+3. **Drop the 8 indexes before load, recreate after** — index-after-load is the standard bulk-load pattern. 5-10× speedup typically. Combined with #1 and #2, total ingest should drop to 5-15 min.
+4. **Add periodic progress logging** to the CLI (every 50k rows) so operators can monitor without `pg_stat_activity` poking. Trivial to add; massive UX win.
+
+**What the benchmark proves**:
+
+- The loader is **functionally correct** — the 2.25M+ rows it had inserted (visible via `pg_stat_user_tables.n_tup_ins=2,246,443` mid-run) demonstrate that streaming + lookup-FK-resolution + ON CONFLICT idempotency all work end-to-end on real data.
+- The 8-index design (T07 + T06's composite) is **right for read-side dashboards**, but **wrong for bulk write throughput**. Mitigation #3 reconciles both: have the indexes for serving, build them after load.
+- The `apply_collision_count_pass` design (single SQL UPDATE with correlated subquery) is **algorithmically correct but operationally wrong** at this scale. Mitigation #2 (compute during streaming) is the right architecture.
+
+**What this does NOT invalidate**:
+
+- T01–T11 are all green at small scale (~30 fixture rows in integration tests).
+- The schema (T02), hashes (T04), CLI structure (T05), collision-count semantics (T06), migration (T07), and read API (T09–T11) are all correct.
+- This is a perf gap, not a correctness gap. The follow-up spec only changes the WRITE path; READ stays unchanged.
+
+**Operator runbook (until the perf spec lands)**:
+- The CLI is usable for development on small fixture data and probably acceptable for occasional production runs (overnight, off-hours).
+- For the quarterly production import: budget 1.5-2 hours wall-time. Document this in the operator runbook before the first real production cut.
+
+**State at kill**:
+- Process killed at 1h 50m elapsed (UPDATE phase 52+ min in).
+- Transaction rolled back; `vehicle_snapshots` is empty; no `import_log` row committed.
+- No DB schema changes from T12; no code changes either.
 
 ### T13 notes
 

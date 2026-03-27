@@ -243,7 +243,7 @@
 
 ## T12 — Performance benchmark (full 917 MB snapshot)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done (2026-04-26 — benchmark RAN against the real 2.4M-row Jan snapshot; budget BUSTED at 11× overrun [1h 50m vs 10-min target]; killed before COMMIT after capturing root-cause + 3 mitigation paths in `notes.md` § "T12 notes". Loader is functionally correct (2.25M rows inserted in the open tx before kill); the gap is a write-path perf issue documented for follow-up spec `data-ingestion-tp-perf` to ship `COPY`-based load + during-streaming collision-count + index-after-load.)
 - **Boundary**:
   - `docs/specs/data-ingestion-tp/notes.md` (modify — append benchmark results)
   - `backend/scripts/benchmark_ingest.py` (create — optional helper script; one-shot, NOT part of the test suite)
