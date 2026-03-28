@@ -30,6 +30,9 @@ directly.
 
 from __future__ import annotations
 
+from datetime import (
+    date,  # noqa: TC003 — runtime-resolved by FastAPI for query-param coercion
+)
 from typing import TYPE_CHECKING
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -37,11 +40,12 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from app.core.db import get_db
 from app.core.pagination import Page, TableQuery, table_query
 from app.modules.auth.deps import current_active_user
-from app.modules.vehicles import services
+from app.modules.vehicles import services, stats
 from app.modules.vehicles.schemas import (
     LatestSnapshotPointer,
     LookupRow,
     SnapshotSummary,
+    StatsTotal,
 )
 
 if TYPE_CHECKING:
@@ -150,6 +154,74 @@ async def list_lookup(
             detail=f"unknown lookup table: {table!r}",
         )
     return page
+
+
+# ---------------------------------------------------------------------------
+# Fleet Overview Dashboard — aggregate-stats endpoints (REQ-1 .. REQ-7).
+# ---------------------------------------------------------------------------
+#
+# T01 ships ``GET /vehicles/stats/total`` (REQ-1). T02 / T03 layer the
+# remaining 5 stats endpoints onto this same router using the same auth +
+# snapshot-defaulting + empty-DB-404 pattern established here.
+#
+# Snapshot-defaulting + empty-DB-404 pattern (mirrors ``/snapshots/latest``):
+#
+# 1. ``snapshot_date`` query param is optional. When omitted, the route
+#    delegates to ``services.resolve_snapshot_date(session, None)`` (the
+#    canonical default-to-latest helper from ``data-ingestion-tp`` REQ-11)
+#    which returns the maximum ``import_log.snapshot_date`` whose
+#    ``status='succeeded'``, or ``None`` when no successful imports exist.
+# 2. When ``resolve_snapshot_date`` returned ``None`` AND the caller did
+#    NOT supply an explicit ``snapshot_date``, raise
+#    ``HTTPException(404, "no snapshots ingested yet")`` — byte-exact
+#    match to ``/snapshots/latest`` so the dashboard's ``/snapshots/latest``
+#    404-detection path can treat both endpoints uniformly.
+# 3. When ``snapshot_date`` IS explicitly pinned but the snapshot has 0
+#    rows (e.g. typo'd date), the helper returns zero counts and the
+#    route returns 200. The explicit pin shifts the burden of
+#    existence-checking to the caller — 404 is reserved for the empty-DB
+#    signal the dashboard treats as the "show empty state" trigger.
+
+
+@router.get("/stats/total", response_model=StatsTotal)
+async def get_stats_total(
+    snapshot_date: date | None = None,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsTotal:
+    """REQ-1: active / deregistered / total counts for the resolved snapshot.
+
+    Returns ``{snapshot_date, total_active, total_deregistered, total}``
+    where ``total_active`` counts rows whose ``dae_statusas.code == "T"``
+    and ``total_deregistered`` counts rows whose ``dae_statusas.code == "N"``.
+    ``total`` is the unconditional ``COUNT(*)`` for the snapshot — rows
+    with NULL or other status codes still contribute, so
+    ``total >= total_active + total_deregistered``.
+
+    Returns 404 with body ``{"detail": "no snapshots ingested yet"}``
+    when no successful import exists yet AND no explicit ``snapshot_date``
+    was supplied (matches ``/snapshots/latest`` per REQ-7). An explicit
+    pin to a non-existent date returns 200 with all-zero counts — the
+    explicit pin shifts the burden of existence-checking to the caller.
+    """
+
+    resolved = await services.resolve_snapshot_date(session, snapshot_date)
+    if resolved is None:
+        # Empty DB AND no explicit pin → propagate the empty-state 404.
+        # The body string MUST be byte-exact-equal to ``/snapshots/latest``
+        # so the frontend's 404-detection path can treat both uniformly.
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+
+    counts = await stats.stats_total(session, resolved)
+    return StatsTotal(
+        snapshot_date=resolved,
+        total_active=counts["total_active"],
+        total_deregistered=counts["total_deregistered"],
+        total=counts["total"],
+    )
 
 
 __all__ = ["router"]

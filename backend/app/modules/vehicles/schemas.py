@@ -17,6 +17,11 @@ Public read models for the vehicles HTTP surface:
 - :class:`LookupRow` — element of ``Page[LookupRow]`` returned by
   ``GET /api/v1/vehicles/lookups/{table}`` (REQ-9). T11 lands the
   route; schema lives here for the same reason.
+- :class:`StatsTotal` — body shape of
+  ``GET /api/v1/vehicles/stats/total`` (fleet-overview-dashboard REQ-1).
+  Active / deregistered / total counts for the resolved snapshot. T01
+  of fleet-overview-dashboard lands the route + helper. T02 / T03 add
+  the remaining 5 dimension-specific stats schemas alongside this one.
 
 Import discipline: this module MUST NOT import ``app.core.db`` or touch
 DB / network — it stays pure-Pydantic so it remains importable in any
@@ -96,4 +101,35 @@ class LookupRow(BaseModel):
     sort_order: int | None
 
 
-__all__ = ["LatestSnapshotPointer", "LookupRow", "SnapshotSummary"]
+class StatsTotal(BaseModel):
+    """Response body of ``GET /vehicles/stats/total`` (fleet-overview-dashboard REQ-1).
+
+    Fields:
+
+    * ``snapshot_date`` — the resolved snapshot's date key. Either the
+      explicit ``?snapshot_date=YYYY-MM-DD`` query param (pass-through),
+      or the latest successfully-ingested snapshot via
+      :func:`app.modules.vehicles.services.resolve_snapshot_date`.
+    * ``total_active`` — count of rows whose ``dae_statusas.code == "T"``.
+    * ``total_deregistered`` — count of rows whose ``dae_statusas.code == "N"``.
+    * ``total`` — total row count for the resolved snapshot (independent
+      of ``dae_statusas``; rows with NULL or other status codes still
+      contribute, so ``total >= total_active + total_deregistered``).
+
+    Returned with HTTP 200 even when ``snapshot_date`` was explicitly
+    pinned to a non-existent date (in that case all three counts are 0).
+    HTTP 404 with body ``{"detail": "no snapshots ingested yet"}`` is
+    reserved for the empty-DB case where no ``snapshot_date`` was
+    supplied AND no successful import exists yet — matches
+    ``/snapshots/latest`` (REQ-11).
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    total_active: int
+    total_deregistered: int
+    total: int
+
+
+__all__ = ["LatestSnapshotPointer", "LookupRow", "SnapshotSummary", "StatsTotal"]
