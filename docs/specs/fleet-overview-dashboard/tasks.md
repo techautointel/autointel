@@ -92,7 +92,7 @@
 
 ## T03 — Backend: `/stats/by-county` + `/stats/by-age`
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/stats.py`
   - `backend/app/modules/vehicles/routes.py`

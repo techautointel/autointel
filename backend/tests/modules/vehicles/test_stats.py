@@ -65,6 +65,8 @@ _STATS_TOTAL = f"{_API}/vehicles/stats/total"
 _STATS_BY_CATEGORY = f"{_API}/vehicles/stats/by-category"
 _STATS_BY_FUEL = f"{_API}/vehicles/stats/by-fuel"
 _STATS_BY_OWNER_TYPE = f"{_API}/vehicles/stats/by-owner-type"
+_STATS_BY_COUNTY = f"{_API}/vehicles/stats/by-county"
+_STATS_BY_AGE = f"{_API}/vehicles/stats/by-age"
 _LOGIN = f"{_API}/auth/login"
 
 _TEST_EMAIL = "vehicles-stats-user@example.com"
@@ -461,5 +463,172 @@ async def test_stats_by_owner_type_returns_404_when_no_snapshots(
     await _login(http_client)
 
     response = await http_client.get(_STATS_BY_OWNER_TYPE)
+    assert response.status_code == 404, response.text
+    assert response.json() == {"detail": "no snapshots ingested yet"}
+
+
+# ---------------------------------------------------------------------------
+# T03 — REQ-5 / REQ-6: by-county / by-age endpoints.
+#
+# ``by-county`` mirrors T02's lookup-FK-joined shape (LEFT JOIN through
+# ``apskritis``; rows with NULL ``apskritis_id`` collapse into a single
+# ``Unknown`` bucket — only emitted when N > 0). Items are sorted by
+# ``count`` desc and zero-count buckets are OMITTED (no row in the
+# response means no rows in the snapshot for that county).
+#
+# ``by-age`` is its own pattern — no lookup join; the bucket label is
+# computed from the materialized ``vehicle_age_years`` column via a
+# ``CASE WHEN`` expression. Per REQ-6 acceptance the items list is
+# ALWAYS 7 items long in the FIXED order
+# ``["<3 yrs", "3-5", "6-10", "11-15", "16-20", ">20", "unknown"]`` —
+# zero-count buckets ARE INCLUDED so the client can render a stable
+# 7-bar chart. Asserted via byte-exact list comparison.
+#
+# Empty-DB tests reuse the ``/snapshots/latest``-byte-exact 404 contract
+# established in T01 (REQ-7).
+# ---------------------------------------------------------------------------
+
+
+# REQ-5: populated → 200 with per-APSKRITIS counts sorted desc.
+
+
+@pytest.mark.asyncio
+async def test_stats_by_county_returns_per_county_counts_after_ingest(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """Populated fixture → 200 with per-county counts sorted desc.
+
+    Fixture split: VIL = 6 rows (VW, BMW, AUDI, RENAULT, OPEL, SKODA),
+    KAU = 4 rows (TOYOTA, MERCEDES, FORD, PEUGEOT). Items returned sorted
+    desc by ``count``. The ``apskritis`` lookup rows are auto-created at
+    ingest with ``description_en=NULL``; the test asserts they pass
+    through as ``None`` (not omitted, not stringified).
+    """
+    from app.modules.vehicles.services import stream_ingest
+
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await stream_ingest(
+        async_db_session, csv_path=_FIXTURE_PATH, snapshot_date=date(2026, 1, 1)
+    )
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_BY_COUNTY)
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    assert set(body.keys()) == {"snapshot_date", "items"}
+    assert body["snapshot_date"] == "2026-01-01"
+
+    items = body["items"]
+    # 2 counties present in the fixture (VIL, KAU) — no Unknown bucket.
+    assert len(items) == 2
+    for item in items:
+        assert set(item.keys()) == {
+            "apskritis_code",
+            "apskritis_description_en",
+            "count",
+        }
+    # Sort order: count desc → VIL (6) before KAU (4).
+    assert items[0]["apskritis_code"] == "VIL"
+    assert items[0]["count"] == 6
+    assert items[0]["apskritis_description_en"] is None
+    assert items[1]["apskritis_code"] == "KAU"
+    assert items[1]["count"] == 4
+    assert items[1]["apskritis_description_en"] is None
+    # Counts sum to fixture size (REQ-5 acceptance).
+    assert sum(item["count"] for item in items) == 10
+    # No Unknown bucket since fixture has no NULL FKs.
+    assert all(item["apskritis_code"] != "Unknown" for item in items)
+
+
+# REQ-7: empty DB → 404 + byte-exact body for /stats/by-county.
+
+
+@pytest.mark.asyncio
+async def test_stats_by_county_returns_404_when_no_snapshots(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """Empty DB → 404 + ``{"detail": "no snapshots ingested yet"}`` (byte-exact)."""
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_BY_COUNTY)
+    assert response.status_code == 404, response.text
+    assert response.json() == {"detail": "no snapshots ingested yet"}
+
+
+# REQ-6: populated → 200 with the 7 fixed age buckets in FIXED order.
+
+
+@pytest.mark.asyncio
+async def test_stats_by_age_returns_7_fixed_buckets_in_order_after_ingest(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """Populated fixture → 200 with all 7 buckets in FIXED order.
+
+    Fixture has GAMYBOS_METAI ∈ {2016, 2018, 2019, 2020, 2022} with
+    snapshot_date = 2026-01-01, so ``vehicle_age_years`` ∈ {10, 8, 7, 6, 4}:
+
+    * ``<3 yrs`` → 0
+    * ``3-5``    → 2 (RENAULT 2022 + PEUGEOT 2022)
+    * ``6-10``   → 8 (everything else: 2016, 2018x2, 2019x2, 2020x3)
+    * ``11-15``  → 0
+    * ``16-20``  → 0
+    * ``>20``    → 0
+    * ``unknown``→ 0 (no NULL gamybos_metai in fixture)
+
+    Per REQ-6 acceptance the response items list is ALWAYS 7 items long
+    in this fixed order — zero-count buckets are INCLUDED. Asserted via
+    byte-exact list comparison.
+    """
+    from app.modules.vehicles.services import stream_ingest
+
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await stream_ingest(
+        async_db_session, csv_path=_FIXTURE_PATH, snapshot_date=date(2026, 1, 1)
+    )
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_BY_AGE)
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    assert set(body.keys()) == {"snapshot_date", "items"}
+    assert body["snapshot_date"] == "2026-01-01"
+
+    items = body["items"]
+    # Each item shape: only age_bucket + count (no description_en).
+    for item in items:
+        assert set(item.keys()) == {"age_bucket", "count"}
+    # Byte-exact list comparison — fixed order, zero-count buckets included.
+    assert items == [
+        {"age_bucket": "<3 yrs", "count": 0},
+        {"age_bucket": "3-5", "count": 2},
+        {"age_bucket": "6-10", "count": 8},
+        {"age_bucket": "11-15", "count": 0},
+        {"age_bucket": "16-20", "count": 0},
+        {"age_bucket": ">20", "count": 0},
+        {"age_bucket": "unknown", "count": 0},
+    ]
+    # Sum of counts must equal fixture size.
+    assert sum(item["count"] for item in items) == 10
+
+
+# REQ-7: empty DB → 404 + byte-exact body for /stats/by-age.
+
+
+@pytest.mark.asyncio
+async def test_stats_by_age_returns_404_when_no_snapshots(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """Empty DB → 404 + ``{"detail": "no snapshots ingested yet"}`` (byte-exact)."""
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_BY_AGE)
     assert response.status_code == 404, response.text
     assert response.json() == {"detail": "no snapshots ingested yet"}

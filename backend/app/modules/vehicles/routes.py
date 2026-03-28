@@ -42,13 +42,17 @@ from app.core.pagination import Page, TableQuery, table_query
 from app.modules.auth.deps import current_active_user
 from app.modules.vehicles import services, stats
 from app.modules.vehicles.schemas import (
+    AgeStatItem,
     CategoryStatItem,
+    CountyStatItem,
     FuelStatItem,
     LatestSnapshotPointer,
     LookupRow,
     OwnerTypeStatItem,
     SnapshotSummary,
+    StatsByAge,
     StatsByCategory,
+    StatsByCounty,
     StatsByFuel,
     StatsByOwnerType,
     StatsTotal,
@@ -334,6 +338,104 @@ async def get_stats_by_owner_type(
     return StatsByOwnerType(
         snapshot_date=resolved,
         items=[OwnerTypeStatItem(**row) for row in rows],
+    )
+
+
+# ---------------------------------------------------------------------------
+# T03 — by-county / by-age aggregate-stats endpoints
+# (fleet-overview-dashboard REQ-5 / REQ-6).
+# ---------------------------------------------------------------------------
+#
+# Both routes follow the empty-DB-404 pattern established in T01 + T02:
+# ``resolve_snapshot_date(session, None) is None`` (no successful imports
+# yet) AND no explicit pin → 404 with the byte-exact ``"no snapshots
+# ingested yet"`` body. Explicit pin → 200 with empty / zero results.
+#
+# ``by-county`` mirrors T02's lookup-keyed envelope (joins through
+# ``apskritis``; NULL-FK rows collapse into a single ``"Unknown"`` bucket).
+#
+# ``by-age`` is the lone outlier — its items list is ALWAYS 7 entries
+# long in the spec's FIXED order, INCLUDING zero-count buckets. The
+# helper handles the bucket-padding internally; the route layer simply
+# wraps the helper's output in the envelope schema.
+
+
+@router.get("/stats/by-county", response_model=StatsByCounty)
+async def get_stats_by_county(
+    snapshot_date: date | None = None,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsByCounty:
+    """REQ-5: per-``APSKRITIS`` counts for the resolved snapshot.
+
+    Returns ``{snapshot_date, items: [{apskritis_code,
+    apskritis_description_en, count}, ...]}`` sorted by ``count`` desc.
+    Rows with NULL ``apskritis_id`` collapse into a single ``"Unknown"``
+    bucket (only included when its count > 0). Counties absent from the
+    snapshot are OMITTED from the response.
+
+    Empty-DB-404 contract: returns 404 with body ``{"detail": "no
+    snapshots ingested yet"}`` only when no successful import exists yet
+    AND no explicit ``snapshot_date`` was supplied (REQ-7). An explicit
+    pin to a non-existent date returns 200 with ``items: []``.
+    """
+
+    resolved = await services.resolve_snapshot_date(session, snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+
+    rows = await stats.stats_by_county(session, resolved)
+    return StatsByCounty(
+        snapshot_date=resolved,
+        items=[CountyStatItem(**row) for row in rows],
+    )
+
+
+@router.get("/stats/by-age", response_model=StatsByAge)
+async def get_stats_by_age(
+    snapshot_date: date | None = None,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsByAge:
+    """REQ-6: age-bucket counts for the resolved snapshot.
+
+    Returns ``{snapshot_date, items: [{age_bucket, count}, ...]}`` where
+    items is ALWAYS a 7-element list in the FIXED order
+    ``["<3 yrs", "3-5", "6-10", "11-15", "16-20", ">20", "unknown"]``,
+    INCLUDING zero-count buckets — the client renders a stable 7-bar
+    chart without padding the response on the frontend.
+
+    Bucket boundaries (per REQ-6 acceptance, computed from
+    ``vehicle_age_years``):
+
+    * ``"<3 yrs"`` — ``vehicle_age_years < 3``
+    * ``"3-5"``   — ``3..5`` inclusive
+    * ``"6-10"``  — ``6..10`` inclusive
+    * ``"11-15"`` — ``11..15`` inclusive
+    * ``"16-20"`` — ``16..20`` inclusive
+    * ``">20"``   — ``vehicle_age_years > 20``
+    * ``"unknown"`` — ``vehicle_age_years IS NULL``
+
+    Empty-DB-404 contract: same as :func:`get_stats_by_county` — 404
+    only when no explicit pin AND no successful imports exist; explicit
+    pin to a non-existent date returns 200 with all 7 zero-count
+    buckets.
+    """
+
+    resolved = await services.resolve_snapshot_date(session, snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+
+    rows = await stats.stats_by_age(session, resolved)
+    return StatsByAge(
+        snapshot_date=resolved,
+        items=[AgeStatItem(**row) for row in rows],
     )
 
 

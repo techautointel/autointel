@@ -233,14 +233,98 @@ class StatsByOwnerType(BaseModel):
     items: list[OwnerTypeStatItem]
 
 
+# ---------------------------------------------------------------------------
+# T03 — by-county / by-age aggregate-stats schemas
+# (fleet-overview-dashboard REQ-5 / REQ-6).
+# ---------------------------------------------------------------------------
+#
+# ``StatsByCounty`` mirrors T02's lookup-keyed envelope (``apskritis_code`` +
+# ``apskritis_description_en`` + ``count``, sorted by ``count`` desc, NULL
+# FK rows collapsed into a single ``Unknown`` bucket only when N > 0).
+#
+# ``StatsByAge`` is its own pattern — there is no lookup table for age
+# buckets; the bucket label is computed in SQL via a ``CASE WHEN`` over the
+# materialized ``vehicle_age_years`` column. Per REQ-6 acceptance, the
+# items list is ALWAYS 7 items long, in the FIXED order
+# ``["<3 yrs", "3-5", "6-10", "11-15", "16-20", ">20", "unknown"]`` —
+# zero-count buckets ARE INCLUDED so the client can render a stable
+# 7-bar chart. Items omit ``description_en`` (the bucket label IS the
+# semantic identifier; there's no separate "code" / "label" axis).
+
+
+class CountyStatItem(BaseModel):
+    """One row in ``StatsByCounty.items`` (REQ-5)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    apskritis_code: str
+    apskritis_description_en: str | None
+    count: int
+
+
+class StatsByCounty(BaseModel):
+    """Response body of ``GET /vehicles/stats/by-county`` (REQ-5).
+
+    Per-``APSKRITIS`` counts for the resolved snapshot, sorted desc by
+    ``count``. Returns up to 10 items (one per LT county actually present
+    in the snapshot) plus an ``Unknown`` bucket only when rows have NULL
+    ``apskritis_id``. Counties present in the lookup table but with zero
+    rows in this snapshot are OMITTED (no zero-count entries).
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    items: list[CountyStatItem]
+
+
+class AgeStatItem(BaseModel):
+    """One row in ``StatsByAge.items`` (REQ-6).
+
+    Note: this row OMITS ``description_en`` — the ``age_bucket`` label
+    (e.g. ``"<3 yrs"``) IS the semantic identifier. There is no separate
+    code/label axis the way the lookup-keyed dimensions have.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    age_bucket: str
+    count: int
+
+
+class StatsByAge(BaseModel):
+    """Response body of ``GET /vehicles/stats/by-age`` (REQ-6).
+
+    Age-bucket counts for the resolved snapshot computed from
+    ``vehicle_age_years`` via a SQL ``CASE WHEN`` expression.
+
+    Per REQ-6 acceptance the items list is ALWAYS 7 items long in the
+    FIXED order
+    ``["<3 yrs", "3-5", "6-10", "11-15", "16-20", ">20", "unknown"]`` —
+    zero-count buckets ARE INCLUDED (unlike the lookup-keyed dimensions
+    where zero-count entries are omitted). This stability lets the client
+    render a deterministic 7-bar chart without padding the response
+    on the frontend.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    items: list[AgeStatItem]
+
+
 __all__ = [
+    "AgeStatItem",
     "CategoryStatItem",
+    "CountyStatItem",
     "FuelStatItem",
     "LatestSnapshotPointer",
     "LookupRow",
     "OwnerTypeStatItem",
     "SnapshotSummary",
+    "StatsByAge",
     "StatsByCategory",
+    "StatsByCounty",
     "StatsByFuel",
     "StatsByOwnerType",
     "StatsTotal",

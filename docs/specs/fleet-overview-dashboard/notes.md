@@ -180,7 +180,93 @@ No boundary excursions. No fixture changes (reused T01's
 
 ## T03 notes
 
-- (empty)
+**Attempt 1 — green.**
+
+What I did:
+
+- Wrote 4 failing tests FIRST in
+  `backend/tests/modules/vehicles/test_stats.py` (TDD RED): 2 populated
+  + 2 empty-DB-404, one pair per endpoint (`/stats/by-county`,
+  `/stats/by-age`). Confirmed RED with `{"detail":"Not Found"}` (the
+  routes-don't-exist-yet failure mode), NOT an import / fixture error.
+- Added 2 row schemas (`CountyStatItem`, `AgeStatItem`) + 2 envelope
+  schemas (`StatsByCounty`, `StatsByAge`) to `schemas.py`. The age row
+  schema has only `{age_bucket, count}` — no `description_en` (the
+  bucket label IS the semantic identifier; there's no separate
+  code/description axis the way the lookup-keyed dimensions have).
+- Added 2 helpers to `stats.py`. `stats_by_county` is a one-line
+  delegate over the existing `_grouped_stats_with_lookup` generic from
+  T02 (LEFT JOIN through `apskritis`, NULL-FK collapse to `"Unknown"`).
+  `stats_by_age` is its own pattern — `case((cond1, "<3 yrs"), ...,
+  else_="unknown")` group key, post-filled in Python to the FIXED
+  7-bucket order including zero-count entries.
+- Mounted 2 routes on the existing `/vehicles` router; both reuse the
+  T01/T02 empty-DB-404 pattern verbatim.
+
+Decisions worth remembering:
+
+- **Age-bucket fixed order + zero-count inclusion** (REQ-6 acceptance):
+  asserted via byte-exact list comparison in the populated test. The
+  helper post-fills missing buckets in Python rather than relying on
+  Postgres to emit zero-count rows — the SQL `GROUP BY` only emits
+  rows for buckets that actually contain data, so a Python pass over
+  `_AGE_BUCKETS_ORDER` keyed dict is the simplest stable approach.
+  Module-level `_AGE_BUCKETS_ORDER` tuple is the single source of
+  truth; the SQL `CASE WHEN` arms must stay in sync (a defensive
+  `if row.age_bucket in counts` guard surfaces drift as ignored rows
+  rather than silent corruption).
+- **Inclusive bucket boundaries**: spec REQ-6 specifies `3-5` =
+  `vehicle_age_years 3..5` inclusive, etc. Implemented via a
+  cascading `case((... < 3, ...), (... <= 5, ...), (... <= 10, ...),
+  ...)`. The cascade ordering matters — once a row matches the first
+  WHEN, later WHENs are skipped, so `<3 yrs` is checked before
+  `3-5`'s upper bound, etc. NULL `vehicle_age_years` falls into
+  `else_="unknown"` because SQL three-valued logic returns NULL
+  (not True) for any comparison against NULL.
+- **Apskritis `description_en` is None at fixture time**: the
+  `apskritis` lookup rows are auto-created at ingest with all
+  description fields NULL (per `services.get_or_create_lookup` /
+  REQ-3). The populated test asserts `apskritis_description_en is
+  None` — when a future spec backfills lookup descriptions, the
+  test will need updating.
+- **Test count delta**: 4 new tests (target was 4-6; spec acceptance
+  is 4 minimum). Did not add separate auth / explicit-non-existent-
+  date tests — those patterns are already covered by T01's matrix
+  for `/stats/total` and the auth gate is a single shared dependency,
+  so the marginal value of duplicating them per endpoint is low.
+- **No fixture changes**: reused T01's `sample-stats.csv` verbatim.
+  The fixture's GAMYBOS_METAI = {2016, 2018, 2019, 2020, 2022} with
+  snapshot_date 2026-01-01 already spans 2 of the 7 age buckets
+  (`3-5` for 2022 rows, `6-10` for everything else). The 5 zero-count
+  buckets are exercised by the byte-exact list-comparison assertion
+  in the populated test.
+
+Verification:
+
+- `cd backend && uv run pytest tests/modules/vehicles/test_stats.py -v`
+  → 14 passed (T01's 4 + T02's 6 + T03's 4) in 9.75s.
+- `make check-backend` → exit 0 (ruff + ruff format + mypy + vulture
+  + deptry + pytest, all green). Final tally:
+  **677 passed, 1 skipped, 2 xfailed, 1 xpassed** (baseline 673 → 677,
+  delta +4 tests). Coverage on `stats.py` is 65% — the missing
+  branches are the empty-DB-404 path inside the helpers (which the
+  route layer short-circuits via `resolve_snapshot_date`) and the
+  defensive `if row.age_bucket in counts` guard in `stats_by_age`.
+  Total project coverage stable at 92%.
+
+Files touched (all within Boundary):
+
+- `backend/app/modules/vehicles/stats.py` (extended — added 2 public
+  helpers + `_AGE_BUCKETS_ORDER` constant; ~95 LOC delta).
+- `backend/app/modules/vehicles/routes.py` (extended — added 2 route
+  handlers + imports; ~85 LOC delta).
+- `backend/app/modules/vehicles/schemas.py` (extended — added 4 schemas
+  + section docstring; ~75 LOC delta).
+- `backend/tests/modules/vehicles/test_stats.py` (extended — added 4
+  tests + 2 URL constants; ~135 LOC delta).
+
+No boundary excursions. No fixture changes (reused T01's
+`sample-stats.csv` verbatim). No new dependencies.
 
 ## T04 notes
 
