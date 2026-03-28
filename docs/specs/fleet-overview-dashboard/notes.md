@@ -270,7 +270,95 @@ No boundary excursions. No fixture changes (reused T01's
 
 ## T04 notes
 
-- (empty)
+**Attempt 1 — green.**
+
+What I did:
+
+- Wrote 52 failing tests FIRST in
+  `frontend/src/lib/dashboard.test.ts` (TDD RED). Used
+  `vi.spyOn(globalThis, "fetch")` per the baseline-fixed convention.
+  Per-endpoint matrix (URL + 200 + 401 + 404 + network error) is
+  parametrized via `describe.each(endpoints)` over the 7 endpoints,
+  giving 5×7 = 35 matrix tests; rest are queryOptions factory shape
+  + retry-predicate + error-class + type-surface tests. Confirmed RED
+  with `Failed to resolve import "./dashboard"`.
+- Implemented `frontend/src/lib/dashboard.ts` mirroring
+  `lib/settings.ts` structure:
+  - 12 TypeScript interfaces matching the backend Pydantic shapes
+    verbatim (snake_case preserved across the boundary, same as
+    `lib/table.ts`'s `Page<TRow>`).
+  - 3 error classes: `DashboardUnauthorizedError` (re-exported
+    `AuthUnauthorizedError` alias — same class object, shared 401
+    token), `DashboardNetworkError` (extends `AuthNetworkError`),
+    and a NEW `DashboardEmptyError` for the 404 empty-DB sentinel.
+  - 7 `fetchXxx()` functions delegating to a single private
+    `fetchJson<T>()` helper that maps 200/401/404/network uniformly.
+  - 7 `dashboardXxxQueryOptions()` factories pinning `staleTime:
+    30_000` (matches `currentUserQueryOptions` /
+    `settingsQueryOptions`) and a shared `dashboardRetry` predicate
+    that excludes BOTH 401 AND 404 (terminal cases — no retry loop)
+    while capping other transient errors at `failureCount < 3`
+    (matches `lib/table.ts`).
+  - Exported `dashboardStatsQueryKeyPrefix = ["vehicles", "stats"]
+    as const` for T05's Retry button prefix-invalidation.
+
+Decisions worth remembering:
+
+- **404 raises `DashboardEmptyError` for ALL 7 endpoints, not just
+  `/snapshots/latest`**. The frontend dashboard logic (REQ-9) only
+  fans out the 6 stats fetches when `/snapshots/latest` returned 200,
+  so in normal flow only `/snapshots/latest` will see 404. But the
+  stats endpoints CAN return 404 (per backend REQ-7), so handling
+  them uniformly via the shared `fetchJson` helper is defense-in-depth
+  + saves duplicated branching in each `fetchXxx()` function.
+- **Per-endpoint cache key constants are NOT exported** — only the
+  prefix is. External callers (T05) can read the effective key via
+  `dashboardXxxQueryOptions().queryKey` if they need it, or
+  invalidate the whole prefix via
+  `queryClient.invalidateQueries({queryKey: dashboardStatsQueryKeyPrefix})`.
+  Keeping them module-local minimises the public surface (1 prefix +
+  7 factories + 7 fetchers + 12 types + 3 error classes).
+- **Type-surface test (`expectTypeOf` + sample literals)** added at
+  the end of the test file. Original purpose: keep knip from flagging
+  the 12 interfaces as unused exports (no consumer ships in T04 — T05
+  will be the first). Bonus benefit: any future Pydantic-side rename
+  trips a compile error in this test, surfacing wire-shape drift at
+  `make check-frontend` time.
+- **Knip flagged 7 individual `dashboardXxxQueryKey` exports + 12
+  type exports** on the first attempt. Resolved by inlining the per-
+  endpoint key constants (made them module-local `const`s, not
+  `export const`s) and adding type-imports + a usage block to the
+  test file. The test file's literal-typed sample values exercise
+  every interface so knip sees them as consumed.
+- **Cannot edit `knip.config.ts`** (outside Boundary). The repo's
+  precedent for `lib/auth.ts` is to whitelist it as a knip entry,
+  but `lib/settings.ts` and `lib/table.ts` survive without
+  whitelisting because they have immediate consumers in shipped
+  routes/components. T04 is unique in shipping a public-API client
+  with no immediate consumer — the test-file usage workaround keeps
+  the gate green without touching config.
+
+Verification:
+
+- `cd frontend && npx vitest run src/lib/dashboard.test.ts` →
+  **52 passed in 0.7s**.
+- `make check-frontend` → exit 0 (eslint + prettier + tsc + knip +
+  vitest, all green). Final tally: **18 test files, 142 tests passed**.
+  Delta: +1 file (`lib/dashboard.test.ts`) + +52 tests vs the T03
+  baseline (17 files / 90 tests).
+
+Files touched (both within Boundary):
+
+- `frontend/src/lib/dashboard.ts` (new — ~310 LOC: 12 interfaces +
+  3 error classes + 1 private fetch helper + 7 fetch functions + 7
+  queryOptions factories + 1 retry predicate + 1 prefix constant).
+- `frontend/src/lib/dashboard.test.ts` (new — ~390 LOC: 52 tests
+  covering URL + auth + 404 + network for each of 7 endpoints, plus
+  queryOptions shape, retry predicate, error classes, and a
+  type-surface assertion block).
+
+No boundary excursions. No changes to `pyproject.toml` /
+`package.json` / `knip.config.ts` / any backend file.
 
 ## T05 notes
 

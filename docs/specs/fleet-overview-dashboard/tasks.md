@@ -120,7 +120,7 @@
 
 ## T04 — Frontend: `lib/dashboard.ts` API client + types
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/lib/dashboard.ts` (new)
   - `frontend/src/lib/dashboard.test.ts` (new — colocated; not a route file)
