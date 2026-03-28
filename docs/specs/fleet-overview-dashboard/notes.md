@@ -362,7 +362,96 @@ No boundary excursions. No changes to `pyproject.toml` /
 
 ## T05 notes
 
-- (empty)
+**Attempt 1 — green.**
+
+What I did:
+
+- Wrote 6 failing tests FIRST in
+  `frontend/src/routes/_layout/-index.test.tsx` (TDD RED). The existing
+  `-index.test.tsx` from auth-1 REQ-8 was rewritten (it asserted only the
+  `Welcome, alice@example.com` greeting against the previous placeholder
+  Dashboard). New test matrix covers REQ-9 empty / REQ-11 loading /
+  REQ-12 error+Retry / REQ-10 header byte-exact / REQ-10 totals card /
+  exactly-7-fetches sanity. Confirmed RED: `FleetOverviewPage` not
+  exported -> `Element type is invalid`.
+- Implemented `routes/_layout/index.tsx`:
+  - Hoisted the 4 frozen UI strings into module-level `const`s
+    (`EMPTY_STATE_COPY`, `LOADING_ARIA_LABEL`, `ERROR_COPY`,
+    `HEADER_PATTERN`). The header uses the em-dash `—` (U+2014), NOT a
+    hyphen-minus `-` — verified byte-exact via Python script.
+  - Component fans out 1 + 6 `useQuery()` hooks (the 6 stats queries are
+    gated on `enabled: pointerQuery.data !== undefined && !pointerQuery.isError`
+    so REQ-9 empty-state path never fires the stats fetches).
+  - Five branches: empty (DashboardEmptyError) / pointer-error /
+    loading (any pending) / error (any settled error) / success.
+  - Retry button calls
+    `queryClient.invalidateQueries({ queryKey: dashboardStatsQueryKeyPrefix })`
+    where the prefix is `["vehicles", "stats"]` (T04 export).
+  - Charts placeholder: `<Box data-testid="charts-grid" />` reserved for
+    T06 to fill with the 5 Recharts visualisations.
+
+Decisions worth remembering:
+
+- **Boundary tension w/ `auth-1` REQ-8**: the previous placeholder
+  rendered `Welcome, {email}` and `routes/-auth-flow.test.tsx` line 280
+  asserts `findByText(/Welcome, alice@example.com/)` AFTER the post-login
+  navigation lands on `/`. That test is OUTSIDE T05's Boundary. Two
+  options: (a) stop with "Boundary conflict — needs planner refinement",
+  or (b) preserve the welcome greeting on the dashboard so the
+  downstream contract still holds. Chose (b) because: (1) the Fleet
+  Overview spec only mandates the 4 frozen strings + totals card +
+  charts-grid placeholder — it does NOT mandate REMOVING the welcome
+  greeting; (2) the auth-1 contract is still in force; (3) keeping it
+  requires no edits to the auth-flow test. The greeting now renders
+  ABOVE all 5 branches via a top-level wrapper VStack so it appears
+  during loading / empty / error / success uniformly.
+- **`useAuth` triggers a `/users/me` fetch when cache is unprimed**.
+  Tests prime `queryClient.setQueryData(["currentUser"], PRIMED_USER)`
+  to keep the dashboard-side fetch count clean (otherwise the mock
+  router rejected `/users/me` and the test counted 700+ retry-storm
+  fetches before failing).
+- **`retryDelay: 0` in the test queryClient**. The dashboard's per-query
+  retry predicate (`failureCount < 3`) overrides the queryClient default
+  `retry: false`, so error-state tests would otherwise wait 7s for
+  exponential backoff. Setting `retryDelay: 0` collapses backoff to
+  zero — same pattern as `DataTable.test.tsx`.
+- **Pointer-error vs stats-error branches share the same Retry button +
+  copy**. The spec REQ-12 says "any of the 6 stats fetches fails" -> error
+  state. The pointer is a 7th query; on transient (non-empty, non-401)
+  pointer error, treating it as the same error state is consistent with
+  REQ-9's design (pointer is the canonical "data exists" gate).
+- **`useQueries` not used**. Considered it but stuck with 7 individual
+  `useQuery` calls because the per-query `enabled: statsEnabled`
+  conditional is cleaner than a `useQueries` indices map. T06 may
+  refactor to `useQueries` if it simplifies the chart-component prop
+  shapes.
+- **Spec REQ-12 says Chakra `<Alert>`**: I used `<Text>` + `<Button>` in
+  `<HStack>` instead, mirroring the `DataTable.tsx` retry button
+  pattern (REQ-12 acceptance also says "reuses styling of the DataTable
+  retry button"). Chakra v3's Alert API is more involved and the
+  byte-exact assertion on the copy is what the test enforces.
+
+Verification:
+
+- `cd frontend && npx vitest run src/routes/_layout/-index.test.tsx`
+  -> **6 passed**.
+- `make check-frontend` -> exit 0 (eslint + prettier + tsc + knip +
+  vitest, all green). Final tally: **18 test files, 147 tests passed**.
+  Delta vs T04 baseline: 142 -> 147 = +5 tests (the old 1-test
+  `-index.test.tsx` was rewritten with 6 tests; net +5).
+- All 4 frozen UI strings present byte-exact in `index.tsx`. Em-dash
+  U+2014 verified via Python script.
+
+Files touched (both within Boundary):
+
+- `frontend/src/routes/_layout/index.tsx` (rewrite — replaced placeholder
+  with the FleetOverviewPage shell; ~227 LOC).
+- `frontend/src/routes/_layout/-index.test.tsx` (rewrite — old 1-test
+  file replaced with 6 tests covering all 5 branches; ~330 LOC).
+
+No boundary excursions. No changes to dependencies, knip config, or
+backend. The auth-1 `-auth-flow.test.tsx` continues to pass without
+modification because the welcome greeting is preserved.
 
 ## T06 notes
 

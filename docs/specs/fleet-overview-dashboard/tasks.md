@@ -153,7 +153,7 @@
 
 ## T05 — Frontend: dashboard route shell — header + totals + 4 frozen UI strings
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/routes/_layout/index.tsx` (rewrite)
   - `frontend/src/routes/_layout/-index.test.tsx` (new — `-` prefix
