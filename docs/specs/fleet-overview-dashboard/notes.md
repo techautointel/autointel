@@ -86,7 +86,97 @@ directive.
 
 ## T02 notes
 
-- (empty — to be filled by implementer after first attempt)
+**Attempt 1 — green.**
+
+What I did:
+
+- Wrote 6 failing tests FIRST in
+  `backend/tests/modules/vehicles/test_stats.py` (TDD RED): 3 populated +
+  3 empty-DB-404, one pair per endpoint. All 6 reused the existing
+  `_build_client` / `_login` / `_seed_user` helpers + the
+  `sample-stats.csv` fixture from T01. Confirmed they failed with
+  `404 Not Found {"detail":"Not Found"}` (FastAPI's default for
+  unmatched routes) — i.e. the failure was the routes-don't-exist-yet
+  reason we expected, NOT an import / fixture error.
+- Added 3 `*StatItem` row schemas + 3 envelope schemas to
+  `schemas.py` (`CategoryStatItem`, `FuelStatItem`, `OwnerTypeStatItem`,
+  `StatsByCategory`, `StatsByFuel`, `StatsByOwnerType`). All declare
+  `model_config = ConfigDict(from_attributes=True)` to match the existing
+  `StatsTotal` / `LookupRow` style. The owner-type row schema literally
+  has no `description_en` field, so REQ-4's "OMIT description_en"
+  contract is enforced at serialisation time, not just by helper logic.
+- Added 3 helpers to `stats.py` (`stats_by_category`, `stats_by_fuel`,
+  `stats_by_owner_type`) plus a private `_grouped_stats_with_lookup`
+  generic that captures the shared `LEFT JOIN <lookup> ... GROUP BY ...
+  ORDER BY count DESC` shape. Each public helper is a one-line delegate
+  over the generic; the owner-type helper additionally strips
+  `description_en` from each item (cheap — it's a tiny 2-row lookup
+  already in the join).
+- Mounted 3 routes on the existing `/vehicles` router. Each handler
+  follows T01's pattern verbatim: optional `?snapshot_date=` query param
+  → `resolve_snapshot_date` → empty-DB-404 with the byte-exact
+  `"no snapshots ingested yet"` body → delegate to the helper → wrap
+  in the envelope schema.
+
+Decisions worth remembering:
+
+- **Label collision**: I initially labeled the count column `"count"` and
+  mypy correctly flagged `row.count` as the row's built-in `.count()`
+  method (truthy-function warning + `int(...)` overload error). Fixed
+  by labeling as `"row_count"` and accessing via `row.row_count` —
+  the JSON output key remains `"count"` per the schema.
+- **Type signature for the helpers**: chose `list[dict[str, Any]]`
+  matching `services.get_latest_snapshot`'s precedent. Tried tightening
+  to `list[dict[str, str | int | None]]` but mypy rejected the
+  `**dict` unpacking into the Pydantic constructors (each field has a
+  different type). `Any` is the path of least resistance and matches
+  the module's existing convention.
+- **Imported `_LookupBase` from models** (private name) for typing the
+  generic helper's `lookup_model` parameter. Justified because:
+  (a) all 13 lookup tables inherit from it and we want a single
+  type-safe generic over them, (b) the import discipline rule in
+  stats.py's docstring explicitly allows importing from `models`,
+  (c) the alternative is `type[Any]` which loses all type information.
+- **NULL-FK collapse in Python (not SQL)**: chose to handle the
+  `code IS NULL → "Unknown"` rewrite in Python after the GROUP BY
+  rather than in a SQL `COALESCE(code, 'Unknown')`. The Python rewrite
+  is more readable and the GROUP BY produces at most 1 such row
+  (NULL groups together in standard SQL), so there's no extra
+  aggregation cost. Confirmed the fixture has no NULL FKs in any of
+  the 3 dimensions, so the populated tests assert ABSENCE of an
+  Unknown bucket — the collapse path is exercised by the design but
+  not by the current tests. T03's broader fixture or an explicit
+  NULL-FK test could exercise it later.
+- **Tied counts** (REQ-3 fixture has Dyzelinas = Benzinas = 5): the
+  spec says "sorted by count desc" but doesn't specify tie-breakers.
+  Postgres' `ORDER BY count DESC` leaves tie ordering unspecified
+  (engine-dependent). The test asserts on a `dict` keyed by code, NOT
+  on list-position-1-vs-2, so tie ordering doesn't matter.
+
+Verification:
+
+- `cd backend && uv run pytest tests/modules/vehicles/test_stats.py -v`
+  → 10 passed (T01's 4 + T02's 6) in 7.71s.
+- `make check-backend` → exit 0. Final tally:
+  **673 passed, 1 skipped, 2 xfailed, 1 xpassed** (baseline 667 → 673,
+  delta +6 tests). Coverage on `stats.py` is 67% — the missing branches
+  are the empty-DB-404 path inside the helper which the route layer
+  short-circuits via `resolve_snapshot_date`. Total project coverage
+  is 92%.
+
+Files touched (all within Boundary):
+
+- `backend/app/modules/vehicles/stats.py` (extended — added 3 public
+  helpers + 1 private generic; ~140 LOC delta).
+- `backend/app/modules/vehicles/routes.py` (extended — added 3 route
+  handlers + imports; ~95 LOC delta).
+- `backend/app/modules/vehicles/schemas.py` (extended — added 6 schemas
+  + section docstring; ~95 LOC delta).
+- `backend/tests/modules/vehicles/test_stats.py` (extended — added 6
+  tests + 3 URL constants; ~165 LOC delta).
+
+No boundary excursions. No fixture changes (reused T01's
+`sample-stats.csv` verbatim).
 
 ## T03 notes
 

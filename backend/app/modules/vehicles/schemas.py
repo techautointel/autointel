@@ -132,4 +132,116 @@ class StatsTotal(BaseModel):
     total: int
 
 
-__all__ = ["LatestSnapshotPointer", "LookupRow", "SnapshotSummary", "StatsTotal"]
+# ---------------------------------------------------------------------------
+# T02 — by-category / by-fuel / by-owner-type aggregate-stats schemas
+# (fleet-overview-dashboard REQ-2 / REQ-3 / REQ-4).
+# ---------------------------------------------------------------------------
+#
+# All three endpoints share the same envelope shape:
+#
+#   {"snapshot_date": "YYYY-MM-DD",
+#    "items": [{"<dim>_code": str, "<dim>_description_en": str | null,
+#               "count": int}, ...]}
+#
+# sorted by ``count`` desc. ``StatsByOwnerType`` is the lone outlier — per
+# REQ-4 acceptance the items OMIT ``description_en`` (only
+# ``vald_tipas_code`` + ``count``). Rows whose lookup-FK column is NULL
+# collapse into a single ``{"<dim>_code": "Unknown", "<dim>_description_en":
+# null, "count": N}`` entry — only included when N > 0.
+#
+# Each ``*StatItem`` schema declares the exact field set so Pydantic's
+# response-model serialisation enforces the contract (e.g. the
+# owner-type row schema literally has no ``description_en`` field, so
+# the JSON envelope cannot accidentally leak one).
+
+
+class CategoryStatItem(BaseModel):
+    """One row in ``StatsByCategory.items`` (REQ-2)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    kategorija_klase_code: str
+    kategorija_klase_description_en: str | None
+    count: int
+
+
+class StatsByCategory(BaseModel):
+    """Response body of ``GET /vehicles/stats/by-category`` (REQ-2).
+
+    Per-``KATEGORIJA_KLASE`` counts for the resolved snapshot, sorted desc
+    by ``count``. Empty fixtures return ``items: []``; rows with NULL
+    ``kategorija_klase_id`` collapse into a single ``"Unknown"`` bucket
+    (only included when its count > 0).
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    items: list[CategoryStatItem]
+
+
+class FuelStatItem(BaseModel):
+    """One row in ``StatsByFuel.items`` (REQ-3)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    degalai_code: str
+    degalai_description_en: str | None
+    count: int
+
+
+class StatsByFuel(BaseModel):
+    """Response body of ``GET /vehicles/stats/by-fuel`` (REQ-3).
+
+    Per-``DEGALAI`` counts for the resolved snapshot, sorted desc by
+    ``count``. Same ``Unknown``-bucket rule as :class:`StatsByCategory`.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    items: list[FuelStatItem]
+
+
+class OwnerTypeStatItem(BaseModel):
+    """One row in ``StatsByOwnerType.items`` (REQ-4).
+
+    Note: per REQ-4 acceptance, this row OMITS ``description_en`` — only
+    ``vald_tipas_code`` + ``count``. The omission is intentional and
+    enforced by Pydantic at serialisation time (no ``description_en``
+    field is declared, so the response envelope cannot leak one even if
+    the SQL helper accidentally fetches it).
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    vald_tipas_code: str
+    count: int
+
+
+class StatsByOwnerType(BaseModel):
+    """Response body of ``GET /vehicles/stats/by-owner-type`` (REQ-4).
+
+    Per-``VALD_TIPAS`` counts for the resolved snapshot, sorted desc by
+    ``count``. Returns at most 2 items in normal data (``Fizinis``,
+    ``Juridinis``) plus an ``Unknown`` bucket only when present.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    items: list[OwnerTypeStatItem]
+
+
+__all__ = [
+    "CategoryStatItem",
+    "FuelStatItem",
+    "LatestSnapshotPointer",
+    "LookupRow",
+    "OwnerTypeStatItem",
+    "SnapshotSummary",
+    "StatsByCategory",
+    "StatsByFuel",
+    "StatsByOwnerType",
+    "StatsTotal",
+]

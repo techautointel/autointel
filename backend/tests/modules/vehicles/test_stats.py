@@ -62,6 +62,9 @@ if TYPE_CHECKING:
 
 _API = "/api/v1"
 _STATS_TOTAL = f"{_API}/vehicles/stats/total"
+_STATS_BY_CATEGORY = f"{_API}/vehicles/stats/by-category"
+_STATS_BY_FUEL = f"{_API}/vehicles/stats/by-fuel"
+_STATS_BY_OWNER_TYPE = f"{_API}/vehicles/stats/by-owner-type"
 _LOGIN = f"{_API}/auth/login"
 
 _TEST_EMAIL = "vehicles-stats-user@example.com"
@@ -248,3 +251,215 @@ async def test_stats_total_explicit_nonexistent_snapshot_date_returns_zeros(
     assert body["total_active"] == 0
     assert body["total_deregistered"] == 0
     assert body["total"] == 0
+
+
+# ---------------------------------------------------------------------------
+# T02 — REQ-2 / REQ-3 / REQ-4: by-category / by-fuel / by-owner-type endpoints.
+#
+# All three follow the same shape:
+#   {"snapshot_date": "YYYY-MM-DD",
+#    "items": [{"<dim>_code": str, "<dim>_description_en": str | null,
+#               "count": int}, ...]}
+# sorted by ``count`` desc. ``by-owner-type`` OMITS ``description_en`` per
+# REQ-4 acceptance — only ``vald_tipas_code`` + ``count``.
+#
+# NULL-FK collapse rule (REQ-2 acceptance): rows whose lookup-FK column is
+# NULL aggregate into a single ``{"<dim>_code": "Unknown",
+# "<dim>_description_en": null, "count": N}`` entry — only included when
+# N > 0. The fixture has no NULL FKs in any of the three dimensions, so
+# the populated tests assert the absence of an "Unknown" bucket.
+#
+# Empty-DB tests reuse the ``/snapshots/latest``-byte-exact 404 contract
+# established in T01 (REQ-7).
+# ---------------------------------------------------------------------------
+
+
+# REQ-2: populated → 200 with per-KATEGORIJA_KLASE counts sorted desc.
+
+
+@pytest.mark.asyncio
+async def test_stats_by_category_returns_per_category_counts_after_ingest(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """Populated fixture → 200 with per-category counts sorted desc.
+
+    Fixture split: M1 = 9 rows, N1 = 1 row. Items are returned sorted
+    desc by ``count``, so M1 must come first. No NULL ``kategorija_klase_id``
+    rows in the fixture → NO ``Unknown`` bucket appears.
+    """
+    from app.modules.vehicles.services import stream_ingest
+
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await stream_ingest(
+        async_db_session, csv_path=_FIXTURE_PATH, snapshot_date=date(2026, 1, 1)
+    )
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_BY_CATEGORY)
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    assert set(body.keys()) == {"snapshot_date", "items"}
+    assert body["snapshot_date"] == "2026-01-01"
+
+    items = body["items"]
+    # 2 categories present in the fixture (M1, N1) — no Unknown bucket.
+    assert len(items) == 2
+    # Each item shape: code + description_en + count.
+    for item in items:
+        assert set(item.keys()) == {
+            "kategorija_klase_code",
+            "kategorija_klase_description_en",
+            "count",
+        }
+    # Sort order: count desc.
+    assert items[0]["kategorija_klase_code"] == "M1"
+    assert items[0]["count"] == 9
+    assert items[1]["kategorija_klase_code"] == "N1"
+    assert items[1]["count"] == 1
+    # Counts sum to fixture size (REQ-2 acceptance).
+    assert sum(item["count"] for item in items) == 10
+    # No Unknown bucket since fixture has no NULL FKs.
+    assert all(item["kategorija_klase_code"] != "Unknown" for item in items)
+
+
+# REQ-7: empty DB → 404 + byte-exact body for /stats/by-category.
+
+
+@pytest.mark.asyncio
+async def test_stats_by_category_returns_404_when_no_snapshots(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """Empty DB → 404 + ``{"detail": "no snapshots ingested yet"}`` (byte-exact)."""
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_BY_CATEGORY)
+    assert response.status_code == 404, response.text
+    assert response.json() == {"detail": "no snapshots ingested yet"}
+
+
+# REQ-3: populated → 200 with per-DEGALAI counts sorted desc.
+
+
+@pytest.mark.asyncio
+async def test_stats_by_fuel_returns_per_fuel_counts_after_ingest(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """Populated fixture → 200 with per-fuel counts sorted desc.
+
+    Fixture split: Dyzelinas = 5, Benzinas = 5 — tie. The endpoint MUST
+    still return both items with count 5; tie-breakers are unspecified by
+    the spec so we assert membership + counts, not strict order between
+    the two tied items.
+    """
+    from app.modules.vehicles.services import stream_ingest
+
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await stream_ingest(
+        async_db_session, csv_path=_FIXTURE_PATH, snapshot_date=date(2026, 1, 1)
+    )
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_BY_FUEL)
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    assert set(body.keys()) == {"snapshot_date", "items"}
+    assert body["snapshot_date"] == "2026-01-01"
+
+    items = body["items"]
+    assert len(items) == 2
+    for item in items:
+        assert set(item.keys()) == {
+            "degalai_code",
+            "degalai_description_en",
+            "count",
+        }
+    by_code = {item["degalai_code"]: item["count"] for item in items}
+    assert by_code == {"Dyzelinas": 5, "Benzinas": 5}
+    # Counts sum to fixture size.
+    assert sum(item["count"] for item in items) == 10
+    # No Unknown bucket since fixture has no NULL FKs.
+    assert all(item["degalai_code"] != "Unknown" for item in items)
+
+
+# REQ-7: empty DB → 404 + byte-exact body for /stats/by-fuel.
+
+
+@pytest.mark.asyncio
+async def test_stats_by_fuel_returns_404_when_no_snapshots(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """Empty DB → 404 + ``{"detail": "no snapshots ingested yet"}`` (byte-exact)."""
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_BY_FUEL)
+    assert response.status_code == 404, response.text
+    assert response.json() == {"detail": "no snapshots ingested yet"}
+
+
+# REQ-4: populated → 200 with per-VALD_TIPAS counts; description_en OMITTED.
+
+
+@pytest.mark.asyncio
+async def test_stats_by_owner_type_returns_per_owner_type_counts_after_ingest(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """Populated fixture → 200 with per-owner-type counts sorted desc.
+
+    Fixture split: Fizinis = 6, Juridinis = 4. Items sorted by count desc.
+    Per REQ-4 the response items OMIT ``description_en`` — only
+    ``vald_tipas_code`` + ``count``. No NULL FK rows → no Unknown bucket.
+    """
+    from app.modules.vehicles.services import stream_ingest
+
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await stream_ingest(
+        async_db_session, csv_path=_FIXTURE_PATH, snapshot_date=date(2026, 1, 1)
+    )
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_BY_OWNER_TYPE)
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    assert set(body.keys()) == {"snapshot_date", "items"}
+    assert body["snapshot_date"] == "2026-01-01"
+
+    items = body["items"]
+    assert len(items) == 2
+    # Each item is exactly {vald_tipas_code, count} — NO description_en.
+    for item in items:
+        assert set(item.keys()) == {"vald_tipas_code", "count"}
+    # Sort order: count desc → Fizinis (6) before Juridinis (4).
+    assert items[0]["vald_tipas_code"] == "Fizinis"
+    assert items[0]["count"] == 6
+    assert items[1]["vald_tipas_code"] == "Juridinis"
+    assert items[1]["count"] == 4
+    # Counts sum to fixture size.
+    assert sum(item["count"] for item in items) == 10
+    assert all(item["vald_tipas_code"] != "Unknown" for item in items)
+
+
+# REQ-7: empty DB → 404 + byte-exact body for /stats/by-owner-type.
+
+
+@pytest.mark.asyncio
+async def test_stats_by_owner_type_returns_404_when_no_snapshots(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """Empty DB → 404 + ``{"detail": "no snapshots ingested yet"}`` (byte-exact)."""
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_BY_OWNER_TYPE)
+    assert response.status_code == 404, response.text
+    assert response.json() == {"detail": "no snapshots ingested yet"}

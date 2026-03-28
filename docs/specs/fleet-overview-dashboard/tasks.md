@@ -63,7 +63,7 @@
 
 ## T02 — Backend: `/stats/by-category` + `/stats/by-fuel` + `/stats/by-owner-type`
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/stats.py`
   - `backend/app/modules/vehicles/routes.py`

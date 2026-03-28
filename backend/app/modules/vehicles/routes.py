@@ -42,9 +42,15 @@ from app.core.pagination import Page, TableQuery, table_query
 from app.modules.auth.deps import current_active_user
 from app.modules.vehicles import services, stats
 from app.modules.vehicles.schemas import (
+    CategoryStatItem,
+    FuelStatItem,
     LatestSnapshotPointer,
     LookupRow,
+    OwnerTypeStatItem,
     SnapshotSummary,
+    StatsByCategory,
+    StatsByFuel,
+    StatsByOwnerType,
     StatsTotal,
 )
 
@@ -221,6 +227,113 @@ async def get_stats_total(
         total_active=counts["total_active"],
         total_deregistered=counts["total_deregistered"],
         total=counts["total"],
+    )
+
+
+# ---------------------------------------------------------------------------
+# T02 — by-category / by-fuel / by-owner-type aggregate-stats endpoints
+# (fleet-overview-dashboard REQ-2 / REQ-3 / REQ-4).
+# ---------------------------------------------------------------------------
+#
+# All three routes follow the same shape:
+#
+#   * Optional ``?snapshot_date=YYYY-MM-DD`` query param (date | None).
+#   * ``current_active_user`` auth guard.
+#   * Empty-DB-404 contract (REQ-7) with byte-exact body
+#     ``{"detail": "no snapshots ingested yet"}`` — fires only when no
+#     ``snapshot_date`` was pinned AND ``resolve_snapshot_date`` returned
+#     ``None``.
+#   * Explicit pin to a non-existent date → 200 with ``items: []``.
+#
+# The handlers delegate the SQL to :mod:`stats` and the response shape
+# to :mod:`schemas`. Each handler is ~10 LOC; the only branching is the
+# empty-DB-404 check which is identical to ``/stats/total``.
+
+
+@router.get("/stats/by-category", response_model=StatsByCategory)
+async def get_stats_by_category(
+    snapshot_date: date | None = None,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsByCategory:
+    """REQ-2: per-``KATEGORIJA_KLASE`` counts for the resolved snapshot.
+
+    Returns ``{snapshot_date, items: [{kategorija_klase_code,
+    kategorija_klase_description_en, count}, ...]}`` sorted by ``count``
+    desc. Rows with NULL ``kategorija_klase_id`` collapse into a single
+    ``"Unknown"`` bucket (only included when its count > 0).
+
+    Empty-DB-404 contract: returns 404 with body ``{"detail": "no
+    snapshots ingested yet"}`` only when no successful import exists yet
+    AND no explicit ``snapshot_date`` was supplied (REQ-7). An explicit
+    pin to a non-existent date returns 200 with ``items: []``.
+    """
+
+    resolved = await services.resolve_snapshot_date(session, snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+
+    rows = await stats.stats_by_category(session, resolved)
+    return StatsByCategory(
+        snapshot_date=resolved,
+        items=[CategoryStatItem(**row) for row in rows],
+    )
+
+
+@router.get("/stats/by-fuel", response_model=StatsByFuel)
+async def get_stats_by_fuel(
+    snapshot_date: date | None = None,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsByFuel:
+    """REQ-3: per-``DEGALAI`` counts for the resolved snapshot.
+
+    Same envelope shape and empty-DB-404 contract as
+    :func:`get_stats_by_category` — see its docstring for the contract
+    details.
+    """
+
+    resolved = await services.resolve_snapshot_date(session, snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+
+    rows = await stats.stats_by_fuel(session, resolved)
+    return StatsByFuel(
+        snapshot_date=resolved,
+        items=[FuelStatItem(**row) for row in rows],
+    )
+
+
+@router.get("/stats/by-owner-type", response_model=StatsByOwnerType)
+async def get_stats_by_owner_type(
+    snapshot_date: date | None = None,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsByOwnerType:
+    """REQ-4: per-``VALD_TIPAS`` counts for the resolved snapshot.
+
+    Per REQ-4 acceptance the response items OMIT ``description_en`` —
+    only ``vald_tipas_code`` + ``count``. Same empty-DB-404 contract as
+    :func:`get_stats_by_category`.
+    """
+
+    resolved = await services.resolve_snapshot_date(session, snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+
+    rows = await stats.stats_by_owner_type(session, resolved)
+    return StatsByOwnerType(
+        snapshot_date=resolved,
+        items=[OwnerTypeStatItem(**row) for row in rows],
     )
 
 

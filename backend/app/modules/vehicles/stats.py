@@ -31,11 +31,18 @@ matching :mod:`stats` helper.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import case, func, select
+from sqlalchemy import case, desc, func, select
 
-from app.modules.vehicles.models import DaeStatusas, VehicleSnapshot
+from app.modules.vehicles.models import (
+    DaeStatusas,
+    Degalai,
+    KategorijaKlase,
+    ValdTipas,
+    VehicleSnapshot,
+    _LookupBase,
+)
 
 if TYPE_CHECKING:
     from datetime import date
@@ -102,4 +109,186 @@ async def stats_total(
     }
 
 
-__all__ = ["stats_total"]
+# ---------------------------------------------------------------------------
+# T02 — by-category / by-fuel / by-owner-type helpers (REQ-2 / REQ-3 / REQ-4).
+# ---------------------------------------------------------------------------
+#
+# All three follow the same SELECT ... GROUP BY shape:
+#
+#   SELECT lookup.code, lookup.description_en, COUNT(*)
+#     FROM vehicle_snapshots
+#     LEFT JOIN <lookup> ON vehicle_snapshots.<fk> = <lookup>.id
+#    WHERE vehicle_snapshots.snapshot_date = :snapshot_date
+#    GROUP BY lookup.code, lookup.description_en
+#    ORDER BY COUNT(*) DESC
+#
+# The LEFT JOIN preserves rows whose FK is NULL (so the helper can
+# collapse them into the ``"Unknown"`` bucket per REQ-2 / REQ-3 / REQ-4
+# acceptance). Each helper post-processes the result rows in Python:
+#
+#   * Rows with a non-NULL ``code`` pass through verbatim.
+#   * Rows with NULL ``code`` (i.e. NULL FK on ``vehicle_snapshots``)
+#     aggregate into a single ``"Unknown"`` entry — only emitted when
+#     ``count > 0`` (always true for a NULL row, since GROUP BY never
+#     produces zero-count buckets).
+#
+# Round-trip count: 1 query per helper. The ``ORDER BY count DESC`` runs
+# in Postgres so the round-trip returns rows in final order; tie-breakers
+# between equal counts are unspecified by the spec — DB-engine-dependent.
+#
+# ``by-owner-type`` is the lone outlier: per REQ-4 acceptance the response
+# items OMIT ``description_en``. The helper still SELECTs the raw rows
+# from the join (cheap; same shape) but the route layer assembles the
+# items from ``vald_tipas_code`` + ``count`` only.
+
+
+async def stats_by_category(
+    session: AsyncSession,
+    snapshot_date: date,
+) -> list[dict[str, Any]]:
+    """Per-``KATEGORIJA_KLASE`` counts for ``snapshot_date`` (REQ-2).
+
+    Returns a list of dicts ``{"kategorija_klase_code": str,
+    "kategorija_klase_description_en": str | None, "count": int}`` sorted
+    by ``count`` desc. Rows with NULL ``kategorija_klase_id`` aggregate
+    into a single ``{"kategorija_klase_code": "Unknown",
+    "kategorija_klase_description_en": None, "count": N}`` entry — only
+    included when N > 0 (the LEFT JOIN preserves NULL-FK rows so they
+    bucket together under a single NULL ``code``).
+    """
+
+    return await _grouped_stats_with_lookup(
+        session,
+        snapshot_date,
+        lookup_model=KategorijaKlase,
+        fk_column=VehicleSnapshot.kategorija_klase_id,
+        code_key="kategorija_klase_code",
+        description_key="kategorija_klase_description_en",
+    )
+
+
+async def stats_by_fuel(
+    session: AsyncSession,
+    snapshot_date: date,
+) -> list[dict[str, Any]]:
+    """Per-``DEGALAI`` counts for ``snapshot_date`` (REQ-3).
+
+    Same shape as :func:`stats_by_category` — see its docstring for the
+    NULL-FK ``"Unknown"`` collapse rule.
+    """
+
+    return await _grouped_stats_with_lookup(
+        session,
+        snapshot_date,
+        lookup_model=Degalai,
+        fk_column=VehicleSnapshot.degalai_id,
+        code_key="degalai_code",
+        description_key="degalai_description_en",
+    )
+
+
+async def stats_by_owner_type(
+    session: AsyncSession,
+    snapshot_date: date,
+) -> list[dict[str, Any]]:
+    """Per-``VALD_TIPAS`` counts for ``snapshot_date`` (REQ-4).
+
+    Per REQ-4 acceptance, the response items OMIT ``description_en`` —
+    only ``vald_tipas_code`` + ``count``. The helper itself returns dicts
+    with ONLY those two keys (the route layer wraps them in
+    :class:`app.modules.vehicles.schemas.OwnerTypeStatItem`, which also
+    declares no ``description_en`` field).
+
+    Same NULL-FK ``"Unknown"`` collapse rule as :func:`stats_by_category`.
+    """
+
+    rows = await _grouped_stats_with_lookup(
+        session,
+        snapshot_date,
+        lookup_model=ValdTipas,
+        fk_column=VehicleSnapshot.vald_tipas_id,
+        code_key="vald_tipas_code",
+        description_key="vald_tipas_description_en",
+    )
+    # Strip description_en from each item per REQ-4. Keeping the helper's
+    # internal projection consistent (always selects description_en) is
+    # cheaper than carving out a separate non-description SELECT path —
+    # ``description_en`` is a single nullable VARCHAR column on a tiny
+    # lookup table (~2 rows) that's already in the join.
+    return [
+        {"vald_tipas_code": row["vald_tipas_code"], "count": row["count"]} for row in rows
+    ]
+
+
+async def _grouped_stats_with_lookup(
+    session: AsyncSession,
+    snapshot_date: date,
+    *,
+    lookup_model: type[_LookupBase],
+    fk_column: object,
+    code_key: str,
+    description_key: str,
+) -> list[dict[str, Any]]:
+    """Shared LEFT-JOIN ``GROUP BY`` for the three lookup-keyed dimensions.
+
+    Used by :func:`stats_by_category` / :func:`stats_by_fuel` /
+    :func:`stats_by_owner_type`. Returns a list of dicts keyed by
+    ``code_key`` / ``description_key`` / ``"count"``, with NULL-FK rows
+    collapsed into a single ``"Unknown"`` entry.
+
+    The function is intentionally module-private (leading underscore):
+    it's a thin generic over the three public helpers and is NOT part
+    of the module's public API. Tests cover it transitively via the
+    three public callers.
+    """
+
+    # Label as ``row_count`` (NOT ``count``) so the named-tuple attribute
+    # access doesn't collide with the row's built-in ``.count()`` method —
+    # mypy correctly flags ``row.count`` as the method, not the column.
+    row_count_col = func.count().label("row_count")
+    stmt = (
+        select(
+            lookup_model.code.label("code"),
+            lookup_model.description_en.label("description_en"),
+            row_count_col,
+        )
+        .select_from(VehicleSnapshot)
+        .outerjoin(lookup_model, fk_column == lookup_model.id)
+        .where(VehicleSnapshot.snapshot_date == snapshot_date)
+        .group_by(lookup_model.code, lookup_model.description_en)
+        .order_by(desc(row_count_col))
+    )
+
+    result = await session.execute(stmt)
+    items: list[dict[str, Any]] = []
+    for row in result.all():
+        # NULL ``code`` (i.e. the LEFT-JOIN-preserved NULL-FK rows) →
+        # collapse into the ``"Unknown"`` bucket. The GROUP BY produces
+        # at most one such row (NULL groups together in SQL), so we can
+        # rewrite it in place without further aggregation.
+        bucket_count = int(row.row_count or 0)
+        if row.code is None:
+            items.append(
+                {
+                    code_key: "Unknown",
+                    description_key: None,
+                    "count": bucket_count,
+                }
+            )
+        else:
+            items.append(
+                {
+                    code_key: row.code,
+                    description_key: row.description_en,
+                    "count": bucket_count,
+                }
+            )
+    return items
+
+
+__all__ = [
+    "stats_by_category",
+    "stats_by_fuel",
+    "stats_by_owner_type",
+    "stats_total",
+]
