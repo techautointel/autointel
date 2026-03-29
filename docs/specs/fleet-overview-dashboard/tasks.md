@@ -201,7 +201,7 @@
 
 ## T06 — Frontend: 5 Recharts visualizations + wire into dashboard
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/components/FleetOverview/CategoryChart.tsx` (new)
   - `frontend/src/components/FleetOverview/FuelChart.tsx` (new)

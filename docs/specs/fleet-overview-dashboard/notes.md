@@ -455,7 +455,121 @@ modification because the welcome greeting is preserved.
 
 ## T06 notes
 
-- (empty)
+**Attempt 1 — green.**
+
+What I did:
+
+- Wrote 8 failing tests FIRST across 5 chart-test files (TDD RED) under
+  `frontend/src/components/FleetOverview/`:
+  - `CategoryChart.test.tsx` — 3 tests (3-row baseline, 15-row top-10
+    slice assertion per REQ-10, empty-array safe-rendering).
+  - `FuelChart.test.tsx` — 1 test (5-row → 5 bars).
+  - `OwnerTypeChart.test.tsx` — 1 test (Fizinis vs Juridinis → 2 pie
+    sectors).
+  - `CountyChart.test.tsx` — 1 test (10-county input → 10 bars).
+  - `AgeChart.test.tsx` — 2 tests (7-bucket fixture → 7 bars; REQ-6
+    fixed `<3 yrs → unknown` order preserved left-to-right).
+  - Confirmed RED with `Failed to resolve import` errors before writing
+    the source files.
+- Implemented 5 chart components, each ~30-50 LOC: `<Card.Root>` chrome
+  with a `<Card.Header><Card.Title>` chart title, `<Card.Body>` housing
+  a `<ResponsiveContainer width="100%" height={300}>` wrapping the
+  Recharts primitive (`<BarChart>` × 4 + `<PieChart>` × 1). Each chart
+  maps its API shape (`{<dim>_code, <dim>_description_en, count}`) to
+  Recharts' `{name, value}` shape via a single `.map(...)` call.
+  CategoryChart additionally `.slice(0, 10)`s for the REQ-10 top-10
+  contract. OwnerTypeChart uses `<Cell>` per slice to assign distinct
+  Fizinis/Juridinis colours.
+- Wired the 5 charts into `routes/_layout/index.tsx` by replacing the
+  `<Box data-testid="charts-grid" />` placeholder with a Chakra
+  `<SimpleGrid columns={{base: 1, md: 2, lg: 3}} gap={4}>` containing
+  all 5 components. Each chart pulls its data from the existing
+  `useQuery(...)` results from T05 (`statsByCategoryQuery.data?.items
+  ?? []` etc.). No new fetches, no new queries.
+- Added `data-testid="chart-{category|fuel|owner-type|county|age}"` to
+  each chart's `Card.Root` for T08's integration test to query.
+
+Decisions worth remembering:
+
+- **jsdom + Recharts ResponsiveContainer**: jsdom returns 0×0 for both
+  `getBoundingClientRect()` and the `ResizeObserver` API, which causes
+  Recharts' `isAcceptableSize` check to short-circuit to `null` and the
+  chart never renders. Each chart-test file installs a minimal
+  `ResizeObserverPolyfill` (synchronously fires the callback with a
+  400×300 contentRect) and stubs `Element.prototype.getBoundingClientRect`
+  in `beforeEach` / restores in `afterEach`. The `src/test/setup.ts`
+  global polyfill option was OUT of T06's Boundary so each chart test
+  file owns its own polyfill — small ~30 LOC duplication is the price
+  for staying inside the boundary.
+- **`isAnimationActive={false}` on every `<Bar>` and `<Pie>`**: Recharts'
+  default animation wraps bar/pie nodes in `JavascriptAnimate`, which
+  defers rendering of the `<rect>` / `<path>` content via
+  `requestAnimationFrame`. In jsdom RAF doesn't fire synchronously, so
+  the bar/pie geometry never lands in the DOM during the test's render
+  call — the `recharts-bar-rectangle` `<g>` exists but is empty, and
+  `recharts-pie-sector` count is 0. Disabling animation is the
+  documented Recharts test pattern — verified by direct inspection of
+  `node_modules/recharts/es6/polar/Pie.js` (line 497: `isActive:
+  isAnimationActive`).
+- **AgeChart bucket-order assertion via `<Bar>`'s `name` attribute, NOT
+  XAxis tick text**: Recharts wraps multi-token tick labels into
+  multiple `<tspan>`s (e.g. `<3 yrs` → `<tspan>&lt;3</tspan><tspan>yrs</tspan>`,
+  whose `textContent` is `<3yrs` — space dropped). The `<Bar>`'s
+  underlying `<path>` element carries a `name="<3 yrs"` attribute that
+  preserves the original label verbatim, and `recharts-bar-rectangle`
+  nodes are rendered in input-array order (left-to-right on a vertical
+  bar chart). Asserting on `name` is robust against tick-text mangling.
+- **knip "Configuration hints (1) recharts ... Remove from
+  ignoreDependencies"**: knip now sees recharts has consumers and
+  suggests removing it from `knip.config.ts`'s ignoreDependencies. This
+  is a *hint*, not an error — knip exits 0 and `make check-frontend`
+  passes. Editing `knip.config.ts` is OUT of Boundary, so left as-is.
+  Future task can clean this up.
+- **Dashboard `Box` import dropped**: T05's placeholder used
+  `<Box data-testid="charts-grid" />`; T06's replacement is
+  `<SimpleGrid data-testid="charts-grid" ...>`. `Box` is no longer
+  imported in `index.tsx` but `SimpleGrid` is. ESLint enforces
+  no-unused-imports, so the import diff is forced.
+- **`-index.test.tsx` (T05) untouched**: T05's tests do NOT assert
+  absence/presence of charts inside `data-testid="charts-grid"` — they
+  only assert byte-exact text content (header / totals card / error
+  copy / loading aria-label / empty-state copy). All 6 T05 tests still
+  pass under T06's wired-in charts. Left the test file alone per the
+  task brief's "Otherwise leave the test alone" guidance.
+
+Verification:
+
+- `cd frontend && npx vitest run src/components/FleetOverview/` →
+  **8 passed** (5 files, 8 tests).
+- `cd frontend && npx vitest run src/routes/_layout/-index.test.tsx
+  src/components/FleetOverview/` → **14 passed** (T05's 6 + T06's 8).
+- `make check-frontend` → exit 0 (eslint + prettier + tsc + knip +
+  vitest, all green). Final tally: **23 test files, 155 tests passed**
+  (baseline 18 / 147 → +5 files / +8 tests). Coverage on the new files
+  isn't surfaced individually but `routes/_layout/index.tsx` is at
+  92.1% / 78.12% / 85.71% / 91.42% (was 100% pre-T06; the dip is the
+  defensive `if (!pointer || !total)` early return on line 189 plus
+  the unused `Box` import branch — both untestable without contriving
+  a race).
+
+Files touched (all within Boundary):
+
+- `frontend/src/components/FleetOverview/CategoryChart.tsx` (new — 56 LOC).
+- `frontend/src/components/FleetOverview/FuelChart.tsx` (new — 47 LOC).
+- `frontend/src/components/FleetOverview/OwnerTypeChart.tsx` (new — 56 LOC).
+- `frontend/src/components/FleetOverview/CountyChart.tsx` (new — 47 LOC).
+- `frontend/src/components/FleetOverview/AgeChart.tsx` (new — 49 LOC).
+- `frontend/src/components/FleetOverview/CategoryChart.test.tsx` (new — 141 LOC).
+- `frontend/src/components/FleetOverview/FuelChart.test.tsx` (new — 91 LOC).
+- `frontend/src/components/FleetOverview/OwnerTypeChart.test.tsx` (new — 76 LOC).
+- `frontend/src/components/FleetOverview/CountyChart.test.tsx` (new — 81 LOC).
+- `frontend/src/components/FleetOverview/AgeChart.test.tsx` (new — 99 LOC).
+- `frontend/src/routes/_layout/index.tsx` (extended — +6 imports / -1
+  import, replaced `<Box data-testid="charts-grid" />` with
+  `<SimpleGrid>` containing all 5 charts).
+
+No boundary excursions. No changes to `knip.config.ts` /
+`package.json` / `src/test/setup.ts`. No backend changes.
 
 ## T07 notes
 

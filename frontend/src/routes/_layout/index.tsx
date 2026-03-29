@@ -29,10 +29,24 @@
 // is the gate for the whole tree; refetching it would race with the stats
 // refetch.
 
-import { Box, Button, Card, Container, HStack, Spinner, Text, VStack } from "@chakra-ui/react"
+import {
+  Button,
+  Card,
+  Container,
+  HStack,
+  SimpleGrid,
+  Spinner,
+  Text,
+  VStack,
+} from "@chakra-ui/react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { createFileRoute } from "@tanstack/react-router"
 
+import { AgeChart } from "@/components/FleetOverview/AgeChart"
+import { CategoryChart } from "@/components/FleetOverview/CategoryChart"
+import { CountyChart } from "@/components/FleetOverview/CountyChart"
+import { FuelChart } from "@/components/FleetOverview/FuelChart"
+import { OwnerTypeChart } from "@/components/FleetOverview/OwnerTypeChart"
 import { useAuth } from "@/hooks/useAuth"
 import {
   DashboardEmptyError,
@@ -200,7 +214,13 @@ export function FleetOverviewPage() {
           </Card.Body>
         </Card.Root>
 
-        <Box data-testid="charts-grid" />
+        <SimpleGrid data-testid="charts-grid" columns={{ base: 1, md: 2, lg: 3 }} gap={4}>
+          <CategoryChart data={statsByCategoryQuery.data?.items ?? []} />
+          <FuelChart data={statsByFuelQuery.data?.items ?? []} />
+          <OwnerTypeChart data={statsByOwnerTypeQuery.data?.items ?? []} />
+          <CountyChart data={statsByCountyQuery.data?.items ?? []} />
+          <AgeChart data={statsByAgeQuery.data?.items ?? []} />
+        </SimpleGrid>
       </VStack>
     )
   })()
