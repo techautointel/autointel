@@ -120,6 +120,32 @@ function buildRouter({ initialPath }: { initialPath: string }) {
 // This mirrors the same convention `Navbar.test.tsx` uses (REQ-5).
 const ROLE_OPTS = { hidden: true } as const
 
+describe("Sidebar — Fleet Overview entry (REQ-8)", () => {
+  it("renders a 'Fleet Overview' link whose href resolves to /", async () => {
+    const { router, queryClient } = buildRouter({ initialPath: "/" })
+
+    renderWithProviders(<RouterProvider router={router} />, { queryClient })
+
+    const link = await screen.findByRole("link", {
+      name: "Fleet Overview",
+      ...ROLE_OPTS,
+    })
+    expect(link).toBeInTheDocument()
+    expect(link.getAttribute("href")).toBe("/")
+  })
+
+  it("does NOT render a link labeled 'Overview' (renamed in T07)", async () => {
+    const { router, queryClient } = buildRouter({ initialPath: "/" })
+
+    renderWithProviders(<RouterProvider router={router} />, { queryClient })
+
+    // Wait for the sidebar to render before asserting absence.
+    await screen.findByRole("link", { name: "Fleet Overview", ...ROLE_OPTS })
+
+    expect(screen.queryByRole("link", { name: "Overview", ...ROLE_OPTS })).toBeNull()
+  })
+})
+
 describe("Sidebar — Settings entry (REQ-9)", () => {
   it("renders a 'Settings' link whose href resolves to /settings", async () => {
     const { router, queryClient } = buildRouter({ initialPath: "/" })

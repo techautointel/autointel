@@ -244,7 +244,7 @@
 
 ## T07 — Frontend: sidebar label rename (`Overview` → `Fleet Overview`)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/components/Common/Sidebar.tsx`
   - `frontend/src/components/Common/Sidebar.test.tsx` (if it exists; else

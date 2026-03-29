@@ -18,7 +18,7 @@ interface NavItem {
 }
 
 const navItems: NavItem[] = [
-  { label: "Overview", icon: FiHome, to: "/" },
+  { label: "Fleet Overview", icon: FiHome, to: "/" },
   { label: "Brands & Models", icon: FiTruck, to: "/brands" },
   { label: "Regions", icon: FiMap, to: "/regions" },
   { label: "Fuel & Emissions", icon: FiZap, to: "/fuel" },

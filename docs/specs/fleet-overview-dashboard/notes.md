@@ -573,7 +573,58 @@ No boundary excursions. No changes to `knip.config.ts` /
 
 ## T07 notes
 
-- (empty)
+**Attempt 1 — green.**
+
+What I did:
+
+- Wrote 2 failing tests FIRST in
+  `frontend/src/components/Common/Sidebar.test.tsx` under a new
+  `describe("Sidebar — Fleet Overview entry (REQ-8)", ...)` block. Tests
+  assert (a) a link with accessible name `"Fleet Overview"` resolves to
+  `href="/"`, and (b) NO link labeled `"Overview"` exists (regression
+  guard against the old label). Reused the existing `buildRouter()` /
+  `ROLE_OPTS` harness verbatim (same hidden-role pattern the Settings
+  REQ-9 tests use).
+- Confirmed RED: 2 failed (`findByRole({name: "Fleet Overview"})` timed
+  out because the source still rendered `"Overview"`). The 3 existing
+  Settings tests stayed green during RED, confirming I didn't break
+  REQ-9.
+- Changed the single nav-item label in
+  `frontend/src/components/Common/Sidebar.tsx` line 21 from `"Overview"`
+  to `"Fleet Overview"`. Link target `to: "/"` unchanged. Icon
+  (`FiHome`) unchanged. No other nav entry touched.
+
+Decisions worth remembering:
+
+- **Pre-task scan**: `grep -rn 'Overview' frontend/src` showed only
+  ONE source location (`Sidebar.tsx:21`) with the literal label. Other
+  matches were all in comments / docstrings / chart-component identifiers
+  (`FleetOverviewPage`, `components/FleetOverview/`) — unaffected by the
+  rename.
+- **Test file already existed but did NOT assert "Overview"** (it tested
+  the "Settings" entry only, per REQ-9). Per the task brief I added a
+  new describe block alongside the existing one rather than creating a
+  separate file. Kept REQ-9's tests untouched.
+- **Prettier reformatted the 145-line `expect(...).toBeNull()` call** to
+  collapse the `screen.queryByRole(...)` wrap onto one line. Re-ran
+  `npx prettier --write` once and re-ran the gate.
+
+Verification:
+
+- `cd frontend && npx vitest run src/components/Common/` → **5 tests
+  passed** (Sidebar 5: 2 new + 3 existing, plus Navbar's 2 in same dir
+  → 7 total across 2 files).
+- `make check-frontend` → exit 0 (eslint + prettier + tsc + knip +
+  vitest, all green). Final tally: **23 test files, 157 tests passed**
+  (baseline 155 → 157, delta +2 tests).
+
+Files touched (both within Boundary):
+
+- `frontend/src/components/Common/Sidebar.tsx` (1-line label change).
+- `frontend/src/components/Common/Sidebar.test.tsx` (added 2-test
+  describe block; ~25 LOC delta).
+
+No boundary excursions. No backend changes. No dependency changes.
 
 ## T08 notes
 
