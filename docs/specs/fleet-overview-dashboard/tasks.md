@@ -300,7 +300,7 @@
 
 ## T09 — qa-engineer browser-probe (two-pass: empty + populated)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `docs/specs/fleet-overview-dashboard/notes.md` (append findings)
   - `backend/tests/fixtures/sample-50.csv` (create if absent — ~50 rows

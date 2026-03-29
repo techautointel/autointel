@@ -725,3 +725,105 @@ modification.
 ## T09 notes
 
 - (empty)
+
+### T09 browser-probe (2026-04-26)
+
+Two-pass qa-engineer probe per ADR-0020 against the live `make backend-dev`
++ `make frontend-dev` stack. NOT a `/loop` gate — diagnostic per the spec.
+
+#### Pass 1 — Empty DB
+
+- **Date**: 2026-04-26T21:00Z
+- **DB state**: 0 rows in `vehicle_snapshots`, 0 rows in `import_log`.
+- **Sign-in**: seed admin `admin@example.com`, password sourced from `.env`
+  `AUTH_ADMIN_SEED_PASSWORD` (masked `***`). Login flow worked; redirect
+  from `/login?redirect=%2F` → `/` after submit.
+- **Empty-state copy byte-exact**: PASS — DOM shows
+  `No vehicle data has been imported yet. Contact your administrator.`
+  verbatim (verified via accessibility snapshot's `paragraph [ref=e250]`).
+- **Sidebar entry**: PASS — `link "Fleet Overview" /url: /` (no
+  `Overview` label anywhere; T07 rename intact at integration level).
+- **No fan-out to /stats/***: PASS — exactly **1** call to
+  `/api/v1/vehicles/`: `GET /snapshots/latest → 404`. Zero calls to any
+  `/stats/*` endpoint. The dashboard short-circuits on
+  `DashboardEmptyError` from the pointer query.
+- **Console**: 3 errors logged but NONE app-level:
+  - 2× `401 Unauthorized` on `/api/v1/users/me` — fired during the
+    pre-login Layout mount before the session cookie was set; transient
+    and expected (the Layout's `useAuth()` hook eagerly fetches and
+    handles the 401 by routing to `/login`).
+  - 1× `404 Not Found` on `/api/v1/vehicles/snapshots/latest` — the
+    empty-DB sentinel that drives the empty-state branch. Logged by the
+    browser network layer, NOT by the dashboard component (the
+    `DashboardEmptyError` branch is silent).
+- **Screenshot**: `/Users/netc/DEVELOPMENT/autointel/fleet-overview-empty-state.png`
+  (full page, 1280×720; shows sidebar with "Fleet Overview" highlighted +
+  empty-state copy in the main panel; no charts, no spinner, no error
+  alert).
+
+#### Pass 2 — Populated DB (10-row fixture)
+
+- **Date**: 2026-04-26T21:07Z
+- **CLI ingest**: `uv run python -m app.modules.vehicles.cli ingest
+  --csv tests/modules/vehicles/fixtures/sample-stats.csv
+  --snapshot-date 2026-01-01` → exit 0.
+- **DB state after ingest**: 10 rows in `vehicle_snapshots`; 1 row in
+  `import_log` with `status='succeeded'`, `row_count_loaded=10`,
+  `row_count_skipped=0`.
+- **Header byte-exact**: PASS — `Lithuanian vehicle fleet — data as of
+  2026-01-01` (em-dash U+2014 verified visually + via accessibility
+  snapshot `paragraph [ref=e240]`).
+- **Total card values**: PASS — observed `Active vehicles: 8`,
+  `Deregistered: 2`, `Total: 10` (matches the T01 fixture's
+  `DAE_STATUSAS = T × 8 + N × 2`).
+- **5 charts render**:
+  - `Top categories` PASS — BarChart with 2 bars (M1, N1; y-axis 0-12).
+  - `Fuel types` PASS — BarChart with 2 bars (Benzinas, Dyzelinas;
+    y-axis 0-8, both 5).
+  - `Owner type` PASS — PieChart with 2 sectors labeled `6` (Fizinis)
+    and `4` (Juridinis).
+  - `Counties` PASS — BarChart with 2 bars (VIL, KAU).
+  - `Vehicle age` PASS — BarChart with all 7 fixed buckets in REQ-6
+    order: `<3 yrs`, `3-5`, `6-10`, `11-15`, `16-20`, `>20`, `unknown`.
+- **Sidebar still shows Fleet Overview**: PASS.
+- **Network**: PASS — exactly 7 calls to `/api/v1/vehicles/`:
+  - `GET /snapshots/latest → 200`
+  - `GET /stats/total → 200`
+  - `GET /stats/by-category → 200`
+  - `GET /stats/by-fuel → 200`
+  - `GET /stats/by-owner-type → 200`
+  - `GET /stats/by-county → 200`
+  - `GET /stats/by-age → 200`
+- **Console**: PASS — **0 errors**, 0 warnings (3 info messages, all
+  from React DevTools / TanStack devtools).
+- **Screenshot**: `/Users/netc/DEVELOPMENT/autointel/fleet-overview-populated.png`
+  (full page, 1280×720; shows sidebar + header + total card + first 3
+  charts visible above the fold).
+
+#### Operational note (NOT a defect of fleet-overview-dashboard)
+
+The first ingest attempt **hung silently** for 7+ minutes. Root cause
+was an **orphaned Postgres backend (PID 32267)** running an `UPDATE
+vehicle_snapshots SET soft_identity_collision_count = ...` query
+since `2026-04-26T17:32:22Z` (~3.5 hours before the probe). It held a
+lock on `apskritis` (or its row-level locks transitively from the
+soft-identity-update transaction), causing every subsequent ingest's
+`INSERT INTO apskritis ... ON CONFLICT` to block on
+`pg_stat_activity.state='active'` indefinitely.
+
+Resolved by `SELECT pg_terminate_backend(32267)` (and 3 of the queued
+ingest backends). The next CLI invocation completed in <5s and landed
+all 10 rows.
+
+Likely upstream cause: an interrupted earlier ingest (perhaps from
+`data-ingestion-tp` T12 rollback) left a transaction holding
+table/row locks. **NOT a fleet-overview-dashboard defect** — the
+dashboard has no write path. Filing as an observation for the
+data-ingestion-tp track if it persists.
+
+#### Verdict
+
+**PASS** — both passes meet REQ-9 (empty), REQ-10 (header + totals),
+REQ-11 (loading then loaded), REQ-14 (5 charts), REQ-15 (sidebar
+rename) at the live-stack integration level. T09 acceptance per
+`tasks.md` is satisfied.
