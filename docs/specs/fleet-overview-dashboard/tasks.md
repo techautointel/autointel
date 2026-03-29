@@ -268,7 +268,7 @@
 
 ## T08 — Frontend: integration flow test
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/routes/_layout/-fleet-overview-flow.test.tsx` (new —
     `-` prefix mandatory)

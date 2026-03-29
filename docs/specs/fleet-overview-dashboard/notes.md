@@ -628,7 +628,99 @@ No boundary excursions. No backend changes. No dependency changes.
 
 ## T08 notes
 
-- (empty)
+**Attempt 1 — green.**
+
+What I did:
+
+- Wrote 3 integration tests in
+  `frontend/src/routes/_layout/-fleet-overview-flow.test.tsx` (the `-`
+  prefix is mandatory inside `routes/_layout/` per TanStack Router's
+  default `routeFileIgnorePrefix`). Mounted the production
+  `FleetOverviewPage` inside a synthetic memory-history TanStack Router
+  harness re-parenting `_layout` + `_layout/index` + `/login`, mirroring
+  the `-settings-flow.test.tsx` pattern.
+- Test 1 — happy-path render (REQ-9 / REQ-10 / REQ-11 / REQ-14): pointer
+  200 + 6 stats 200 → asserts byte-exact header
+  `Lithuanian vehicle fleet — data as of 2026-01-01`, totals card with
+  `total_active=42`, all 5 chart `data-testid` containers present
+  (`chart-category` / `chart-fuel` / `chart-owner-type` / `chart-county`
+  / `chart-age`), no spinner, no error alert, AND the sidebar's
+  `Fleet Overview` link with `href="/"` (T07 rename verified at
+  integration level).
+- Test 2 — empty-DB end-to-end (REQ-9): pointer 404 → byte-exact
+  empty-state copy `No vehicle data has been imported yet. Contact your
+  administrator.` AND assertion that NO `/stats/*` request was issued
+  (the pointer is the canonical "data exists" gate).
+- Test 3 — loading-to-loaded transition (REQ-11): pointer fetch is
+  deferred via an externally-resolvable Promise; the dashboard sits in
+  the spinner branch with `aria-label="Loading dashboard data"` until
+  we release the resolver, then transitions to the success branch
+  (header + dashboard rendered, spinner gone).
+
+Decisions worth remembering:
+
+- **Optional 4th test (error-to-recovery via Retry) intentionally
+  omitted**. The dashboard's per-query retry predicate (`failureCount <
+  3`) needs ~3 retries × 6 endpoints to settle before the error branch
+  can render; with `retryDelay: 0` from the test queryClient defaults
+  this STILL took >3s in jsdom and pushed the file wall-time over the
+  < 5s budget. `setQueryDefaults(["vehicles", "stats"], { retry: false
+  })` doesn't override per-query `retry: dashboardRetry` (per-query
+  options win in react-query's merge order). The cleanest workaround
+  would be `vi.mock("@/lib/dashboard")` to override `dashboardRetry`,
+  but that's heavy for what REQ-12 already asserts at the unit level.
+  T05's `-index.test.tsx` exercise the error branch + Retry-invalidates-
+  prefix contract end-to-end against the same component.
+- **`resolverHolder: { current: ... }` ref-cell pattern instead of a
+  bare `let resolvePointer`**. TS 5.x's strict-narrowing trips on the
+  optional-chain call (`resolvePointer?.(response)` → "Type 'never'
+  has no call signatures") because the variable is assigned inside an
+  async closure and TS's flow analysis doesn't widen the union after
+  `expect(...).not.toBeNull()`. Wrapping in a mutable ref object
+  side-steps the narrowing entirely without an `as` cast.
+- **Stream-reuse caveat**: used
+  `mockImplementation(async () => buildResponse(...))` so every fetch
+  call gets a FRESH `Response` object — `Response` bodies are
+  stream-backed and can only be read once, so reusing the same
+  instance across multiple fetches would surface as "body has already
+  been consumed" → react-query treats it as a network error → the
+  dashboard flips to its error state mid-flow. Same gotcha as
+  `DataTable.flow.test.tsx`.
+- **Recharts polyfills duplicated locally** (ResizeObserver +
+  getBoundingClientRect stub installed in `beforeEach`/`afterEach`).
+  The `src/test/setup.ts` global polyfill option was OUT of T08's
+  Boundary so the file owns its own polyfill — same ~30 LOC
+  duplication T06 accepted; small price for staying inside boundary.
+- **Fan-out flush via the synchronous spinner observation**: the
+  loading test uses an external `resolverHolder.current` that the
+  fetch mock populates only after the dashboard fires the pointer
+  fetch. `await waitFor(() => expect(resolverHolder.current).not
+  .toBeNull())` ensures we don't call the resolver before it's
+  installed (race condition). Without this guard, the test sometimes
+  released `null?.()` before the dashboard mounted, leaving the
+  spinner stuck.
+
+Verification:
+
+- `cd frontend && npx vitest run src/routes/_layout/-fleet-overview-flow.test.tsx`
+  → **3 passed in 1.54s** (target: < 5s; comfortably inside budget).
+- `make check-frontend` → exit 0 (eslint + prettier + tsc + knip +
+  vitest, all green). Final tally: **24 test files, 160 tests passed**
+  (baseline 23 / 157 → +1 file / +3 tests).
+- T05 `-index.test.tsx` and T06 `components/FleetOverview/*.test.tsx`
+  unchanged; the integration test does not regress any unit-level
+  contract.
+
+Files touched (one file, within Boundary):
+
+- `frontend/src/routes/_layout/-fleet-overview-flow.test.tsx` (new —
+  ~518 LOC: 3 tests + Recharts polyfills + memory-router harness +
+  fixture data + mock-fetch routing helper).
+
+No production-code changes. No backend changes. No dependency changes.
+No knip-config changes. T08 is a TEST-ONLY task per the spec; the
+existing T01-T07 implementation supports the integration flow without
+modification.
 
 ## T09 notes
 
