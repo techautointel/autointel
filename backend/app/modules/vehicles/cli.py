@@ -2,10 +2,14 @@
 
 Exposes a Typer ``ingest`` command that streams the publisher's TP CSV
 into ``vehicle_snapshots`` via
-:func:`app.modules.vehicles.services.stream_ingest_legacy`. T02 of
+:func:`app.modules.vehicles.services.stream_ingest`. T02 of
 ``data-ingestion-tp-perf`` renamed the original loader to
-``stream_ingest_legacy``; T03 introduces a new ``stream_ingest`` and
-re-wires the CLI to dispatch to it.
+``stream_ingest_legacy``; T03 introduces the new ``stream_ingest``
+skeleton (T04..T07 fill in the COPY pipeline) and re-wires the CLI
+to dispatch through it. A ``--legacy`` flag dispatches to the legacy
+loader instead — this realizes REQ-ROLLBACK as a runtime flag (faster
+than the import-rename rollback recipe documented in the spec; both
+remain valid).
 
 Behaviour mirrors :mod:`app.modules.auth.cli`:
 
@@ -44,7 +48,15 @@ from pathlib import Path  # noqa: TC003 — runtime-resolved by Typer Option typ
 import typer
 
 from app.core.db import async_session as _default_session_factory
-from app.modules.vehicles.services import stream_ingest_legacy
+
+# Imports are referenced lazily via module attribute lookup in
+# ``_ingest_async`` so ``unittest.mock.patch.object(cli_module, ...)``
+# can swap them at test time. The ``noqa`` keeps ruff happy without
+# papering over genuinely unused names elsewhere.
+from app.modules.vehicles.services import (  # noqa: F401
+    stream_ingest,
+    stream_ingest_legacy,
+)
 
 # Test seam: tests may set this to an async-context-manager factory
 # yielding the testcontainer-backed ``AsyncSession``. Production uses
@@ -69,20 +81,34 @@ def _parse_snapshot_date(raw: str) -> date:
     return datetime.strptime(raw, "%Y-%m-%d").date()
 
 
-async def _ingest_async(csv_path: Path, snapshot_date: date) -> None:
-    """Open a session and invoke :func:`stream_ingest_legacy`.
+async def _ingest_async(
+    csv_path: Path,
+    snapshot_date: date,
+    *,
+    legacy: bool = False,
+) -> None:
+    """Open a session and invoke the selected loader.
 
     Wraps the service call to keep the Typer command body free of
     ``async with`` plumbing — the same separation the auth CLI uses
     between ``_create_user_async`` and the ``create_user`` command.
 
-    T02 of ``data-ingestion-tp-perf`` keeps the CLI dispatching through
-    the legacy loader; T03 swaps in the new ``stream_ingest``.
+    Default dispatch (``legacy=False``) routes to :func:`stream_ingest`
+    (the T03 COPY-pipeline skeleton; raises ``NotImplementedError`` until
+    T04..T07 fill in the body). With ``legacy=True`` (CLI ``--legacy``
+    flag), routes to :func:`stream_ingest_legacy` — REQ-ROLLBACK as a
+    runtime flag.
     """
+    # Resolve via attribute access on the CLI module so test patches
+    # (``patch.object(cli_module, "stream_ingest", ...)``) take effect:
+    # a bare ``stream_ingest(...)`` call would bind to the import-time
+    # name and bypass monkey-patching.
+    import sys as _sys
+
+    cli_module = _sys.modules[__name__]
+    loader = cli_module.stream_ingest_legacy if legacy else cli_module.stream_ingest
     async with _SESSION_FACTORY() as session:
-        await stream_ingest_legacy(
-            session, csv_path=csv_path, snapshot_date=snapshot_date
-        )
+        await loader(session, csv_path=csv_path, snapshot_date=snapshot_date)
 
 
 @app.command("ingest")
@@ -91,7 +117,7 @@ def ingest(
         ...,
         "--csv",
         help="Path to the publisher's TP CSV (e.g. Atviri_TP_parko_duomenys.csv).",
-        exists=False,  # let stream_ingest_legacy emit the FileNotFoundError + import_log
+        exists=False,  # let the loader emit the FileNotFoundError + import_log
         file_okay=True,
         dir_okay=False,
         resolve_path=True,
@@ -101,8 +127,21 @@ def ingest(
         "--snapshot-date",
         help="Snapshot date in YYYY-MM-DD format (e.g. 2026-01-01).",
     ),
+    legacy: bool = typer.Option(
+        False,
+        "--legacy",
+        help=(
+            "Dispatch to the legacy row-by-row INSERT loader "
+            "(stream_ingest_legacy) instead of the new COPY pipeline. "
+            "REQ-ROLLBACK runtime escape hatch."
+        ),
+    ),
 ) -> None:
     """Stream-ingest a TP CSV into ``vehicle_snapshots``.
+
+    Default path runs the new COPY-pipeline loader
+    (:func:`stream_ingest`); pass ``--legacy`` to dispatch through the
+    pre-perf-fix row-by-row loader (:func:`stream_ingest_legacy`).
 
     REQ-3: rows stream row-by-row through ``csv.DictReader``, batched in
     groups of 5 000 per ``INSERT ... ON CONFLICT (snapshot_date, row_hash)
@@ -119,7 +158,7 @@ def ingest(
     ``error_summary`` and a non-zero CLI exit code.
     """
     parsed_date = _parse_snapshot_date(snapshot_date)
-    coro = _ingest_async(csv_path=csv_path, snapshot_date=parsed_date)
+    coro = _ingest_async(csv_path=csv_path, snapshot_date=parsed_date, legacy=legacy)
     _run_async(coro)
 
 

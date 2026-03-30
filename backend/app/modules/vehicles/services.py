@@ -1305,6 +1305,64 @@ async def list_lookup(
     )
 
 
+async def stream_ingest(
+    session: AsyncSession,
+    *,
+    csv_path: Path,
+    snapshot_date: date,
+    batch_size: int = _DEFAULT_BATCH_SIZE,
+    verify: bool = False,
+) -> ImportLogResult:
+    """COPY-pipeline TP CSV ingest — T03 skeleton (T04..T08 fill in body).
+
+    Same public signature as :func:`stream_ingest_legacy` plus a new
+    ``verify`` kwarg (REQ-VERIFY-OPT). T04..T07 layer in the staging
+    table, the binary-COPY phase, the GROUP BY collision-count pass,
+    and the index drop+recreate around the staging→target INSERT. T08
+    assembles the orchestrator that ties them together.
+
+    Parameters mirror the legacy loader so call sites can swap between
+    the two by name only:
+
+    * ``session``: SQLAlchemy ``AsyncSession``. Used for the
+      ``import_log`` lifecycle, lookup-FK upserts (committed before the
+      psycopg COPY phase), and the optional ``--verify`` re-run of
+      :func:`apply_collision_count_pass`.
+    * ``csv_path``: path to the publisher's TP CSV.
+    * ``snapshot_date``: snapshot identifier for this ingest run.
+    * ``batch_size``: tunable knob retained for symmetry with the
+      legacy loader (the new pipeline streams one row at a time through
+      ``copy.write_row(...)`` so the value is unused for chunking but
+      kept on the API to avoid signature drift; future tasks may use it
+      for progress-logging cadence).
+    * ``verify``: when ``True``, re-run the legacy
+      :func:`apply_collision_count_pass` after the new pipeline commits
+      and indexes are recreated; raise ``RuntimeError`` if the verifier
+      reports any rows changed (REQ-VERIFY-OPT).
+
+    Returns the same :class:`ImportLogResult` shape as the legacy loader.
+
+    .. note::
+       This is a T03 stub. Calling it raises ``NotImplementedError``.
+       For a working ingest path use ``stream_ingest_legacy`` directly,
+       or invoke the CLI with ``--legacy`` to dispatch through the
+       legacy loader at runtime (REQ-ROLLBACK).
+    """
+
+    # The signature is locked at T03 even though the behaviour lands in
+    # T04..T08; bind the kwargs to ``_`` so vulture doesn't flag them
+    # as unused (the real body in T04+ will consume each one).
+    _ = (session, csv_path, snapshot_date, batch_size, verify)
+    raise NotImplementedError(
+        "stream_ingest is the COPY-pipeline loader skeleton from T03 of "
+        "data-ingestion-tp-perf. The body is filled in across T04..T08. "
+        "For a working ingest path, use stream_ingest_legacy directly via "
+        "`from app.modules.vehicles.services import stream_ingest_legacy`, "
+        "or invoke the CLI with `--legacy` to dispatch through the legacy "
+        "loader at runtime (REQ-ROLLBACK)."
+    )
+
+
 __all__ = [
     "LOOKUP_FIELD_MAP",
     "LOOKUP_TABLE_MAP",
@@ -1321,8 +1379,6 @@ __all__ = [
     "parse_float",
     "parse_int",
     "resolve_snapshot_date",
-    # Placeholder: the new ``stream_ingest`` (perf-fix loader) is added
-    # in T03 of ``data-ingestion-tp-perf`` and will sit alongside
-    # ``stream_ingest_legacy`` in this list.
+    "stream_ingest",
     "stream_ingest_legacy",
 ]

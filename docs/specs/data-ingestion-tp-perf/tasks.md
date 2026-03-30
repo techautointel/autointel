@@ -91,7 +91,7 @@
 
 ## T03 — `stream_ingest` (new) skeleton + signature + CLI wiring
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `backend/app/modules/vehicles/services.py`,
   `backend/app/modules/vehicles/cli.py`,
   `backend/tests/vehicles/test_stream_ingest_perf.py`

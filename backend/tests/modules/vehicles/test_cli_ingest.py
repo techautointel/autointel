@@ -561,7 +561,15 @@ async def test_cli_ingest_via_runner_succeeds(
     async_db_session: AsyncSession,
     tp_fixture_csv: Callable[..., tuple[Path, int]],
 ) -> None:
-    """``CliRunner.invoke(["ingest", ...])`` exits 0 + writes data."""
+    """``CliRunner.invoke(["ingest", ...])`` exits 0 + writes data.
+
+    This test exercises the CLI's legacy-loader path end-to-end (the
+    new CLI default routes through the T03 ``stream_ingest`` stub which
+    raises ``NotImplementedError`` until T04..T07 fill in the body, so
+    until T08 lands the only working CLI path is ``--legacy``).
+
+    After T08, drop ``--legacy`` and the CLI default will work again.
+    """
     from app.modules.vehicles import cli as cli_module
 
     csv_path, n_rows = tp_fixture_csv()
@@ -570,7 +578,14 @@ async def test_cli_ingest_via_runner_succeeds(
     runner = CliRunner()
     result = runner.invoke(
         cli_module.app,
-        ["ingest", "--csv", str(csv_path), "--snapshot-date", "2026-01-01"],
+        [
+            "ingest",
+            "--csv",
+            str(csv_path),
+            "--snapshot-date",
+            "2026-01-01",
+            "--legacy",
+        ],
     )
     if result.exception and not isinstance(result.exception, SystemExit):
         raise result.exception

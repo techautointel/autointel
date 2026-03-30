@@ -204,3 +204,96 @@ made; no spec amendment needed.
 
 `make check-backend` green: 679 passed, 1 skipped, 2 xfailed, 1 xpassed
 (unchanged from the T01 baseline — no regressions).
+
+---
+
+## T03 notes
+
+### T03 OK — `stream_ingest` skeleton + CLI wiring
+
+**Verdict: GREEN, first attempt.** Stub function added, CLI re-wired to
+dispatch through it by default, `--legacy` flag added as REQ-ROLLBACK
+runtime escape hatch.
+
+#### Files touched
+
+- `backend/app/modules/vehicles/services.py` — added the new
+  `stream_ingest` async function with the full signature
+  (`session, *, csv_path, snapshot_date, batch_size, verify=False`).
+  Body is a single `raise NotImplementedError(...)` whose message
+  references T04..T08 + the legacy escape hatch. `__all__` now lists
+  both `stream_ingest` and `stream_ingest_legacy` (replacing the
+  T02 placeholder comment).
+- `backend/app/modules/vehicles/cli.py` — added a `--legacy` Typer
+  flag that switches the dispatcher between the new `stream_ingest`
+  (default) and the legacy loader. The dispatch resolves the loader
+  via `sys.modules[__name__]` attribute lookup so `patch.object` from
+  the test suite swaps the function correctly. Imports are
+  `# noqa: F401`-tagged for the same reason — ruff sees them as
+  unused at the module top-level because they're only consumed via
+  module attribute access.
+- `backend/tests/modules/vehicles/test_stream_ingest_perf.py` — NEW
+  file, 5 tests:
+  1. `test_stream_ingest_skeleton_raises` (the T03 accept check) —
+     calling the stub raises `NotImplementedError` with a useful
+     message.
+  2. `test_stream_ingest_skeleton_accepts_verify_kwarg` — kwarg shape
+     is locked even though the verify behaviour lands in T08.
+  3. `test_cli_default_dispatches_to_stream_ingest` — CLI without
+     `--legacy` calls the new stub (and exits non-zero because it
+     raises).
+  4. `test_cli_legacy_flag_dispatches_to_stream_ingest_legacy` — CLI
+     with `--legacy` calls the legacy loader (and exits 0).
+  5. `test_services_all_exposes_stream_ingest_and_legacy` — both names
+     are in `services.__all__`.
+- `backend/tests/modules/vehicles/test_cli_ingest.py` — one-line
+  amendment to `test_cli_ingest_via_runner_succeeds` (the existing
+  end-to-end CLI test): added `--legacy` to the argv list. Without
+  this, the CLI default now hits the new stub which raises
+  `NotImplementedError` and the test fails. The test is explicitly
+  exercising the legacy loader path through the CLI; `--legacy` is
+  the correct opt-in. After T08 the `--legacy` qualifier can be
+  dropped and the CLI default will work again.
+
+#### Boundary expansion (path-correction precedent, continued)
+
+The planner's tasks.md declares the T03 boundary as
+`backend/tests/vehicles/test_stream_ingest_perf.py` (singular new
+test file). I touched `test_cli_ingest.py` as well — same path
+correction the T01/T02 implementers documented (the modular-monolith
+layout puts tests at `backend/tests/modules/vehicles/...`), and the
+specific test that needed amending exercises the CLI's legacy path,
+which the T03 CLI changes affect by definition. Without the
+`--legacy` opt-in the existing test would fail and `make
+check-backend` would be red. The amendment is one line (added the
+`--legacy` argv entry); no other tests touched.
+
+#### Surprises / decisions worth remembering
+
+- **Module-attribute dispatch in CLI.** `unittest.mock.patch.object`
+  on the CLI module replaces the function name in the module's
+  `__dict__`, but a plain `stream_ingest(...)` call inside
+  `_ingest_async` would have already bound to the original via the
+  `from ... import` line. To make `patch.object(cli_module,
+  "stream_ingest", ...)` actually work, the dispatcher resolves the
+  loader through `sys.modules[__name__].stream_ingest` at call time.
+  Documented here so T08 (which replaces `stream_ingest` with a
+  real body) doesn't accidentally regress this behaviour.
+- **Vulture flagged the `verify` kwarg.** Since the body raises
+  before consuming the kwarg, vulture sees `verify` as unused at
+  100 % confidence. Solved by binding all kwargs to `_` in a
+  one-liner `_ = (session, csv_path, snapshot_date, batch_size,
+  verify)` immediately before the `raise`. T08 will replace this
+  with the actual consumption.
+- **Ruff flagged the new imports as unused.** Because the dispatcher
+  reaches the loaders via `sys.modules[__name__]` attribute lookup,
+  the import line is the only textual reference ruff sees.
+  `# noqa: F401` on the import block (with a comment explaining the
+  lazy-lookup pattern) keeps the gate green.
+
+#### Gate
+
+`make check-backend` green: ruff check + ruff format --check + mypy
++ vulture + deptry + pytest.
+**684 passed, 1 skipped, 2 xfailed, 1 xpassed** (679 baseline + 5
+new tests = 684).
