@@ -819,7 +819,7 @@ async def apply_collision_count_pass(
     return int(rowcount or 0)
 
 
-async def stream_ingest(
+async def stream_ingest_legacy(
     session: AsyncSession,
     *,
     csv_path: Path,
@@ -827,6 +827,13 @@ async def stream_ingest(
     batch_size: int = _DEFAULT_BATCH_SIZE,
 ) -> ImportLogResult:
     """Stream a CSV into ``vehicle_snapshots`` (REQ-3, REQ-4, REQ-5).
+
+    .. note::
+       Preserved for the REQ-EQ parallel-load equivalence test in
+       ``data-ingestion-tp-perf`` and as the REQ-ROLLBACK escape hatch;
+       eventual removal is a separate post-validation cleanup task,
+       NOT in this spec's scope. The new performant loader lives at
+       :func:`stream_ingest` (added in T03 of ``data-ingestion-tp-perf``).
 
     Behaviour:
 
@@ -1314,5 +1321,8 @@ __all__ = [
     "parse_float",
     "parse_int",
     "resolve_snapshot_date",
-    "stream_ingest",
+    # Placeholder: the new ``stream_ingest`` (perf-fix loader) is added
+    # in T03 of ``data-ingestion-tp-perf`` and will sit alongside
+    # ``stream_ingest_legacy`` in this list.
+    "stream_ingest_legacy",
 ]

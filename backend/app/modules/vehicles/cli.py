@@ -1,7 +1,11 @@
 """Vehicles bounded-context CLI (T05 — REQ-3, REQ-4, REQ-5).
 
 Exposes a Typer ``ingest`` command that streams the publisher's TP CSV
-into ``vehicle_snapshots`` via :func:`app.modules.vehicles.services.stream_ingest`.
+into ``vehicle_snapshots`` via
+:func:`app.modules.vehicles.services.stream_ingest_legacy`. T02 of
+``data-ingestion-tp-perf`` renamed the original loader to
+``stream_ingest_legacy``; T03 introduces a new ``stream_ingest`` and
+re-wires the CLI to dispatch to it.
 
 Behaviour mirrors :mod:`app.modules.auth.cli`:
 
@@ -40,7 +44,7 @@ from pathlib import Path  # noqa: TC003 — runtime-resolved by Typer Option typ
 import typer
 
 from app.core.db import async_session as _default_session_factory
-from app.modules.vehicles.services import stream_ingest
+from app.modules.vehicles.services import stream_ingest_legacy
 
 # Test seam: tests may set this to an async-context-manager factory
 # yielding the testcontainer-backed ``AsyncSession``. Production uses
@@ -66,14 +70,19 @@ def _parse_snapshot_date(raw: str) -> date:
 
 
 async def _ingest_async(csv_path: Path, snapshot_date: date) -> None:
-    """Open a session and invoke :func:`stream_ingest`.
+    """Open a session and invoke :func:`stream_ingest_legacy`.
 
     Wraps the service call to keep the Typer command body free of
     ``async with`` plumbing — the same separation the auth CLI uses
     between ``_create_user_async`` and the ``create_user`` command.
+
+    T02 of ``data-ingestion-tp-perf`` keeps the CLI dispatching through
+    the legacy loader; T03 swaps in the new ``stream_ingest``.
     """
     async with _SESSION_FACTORY() as session:
-        await stream_ingest(session, csv_path=csv_path, snapshot_date=snapshot_date)
+        await stream_ingest_legacy(
+            session, csv_path=csv_path, snapshot_date=snapshot_date
+        )
 
 
 @app.command("ingest")
@@ -82,7 +91,7 @@ def ingest(
         ...,
         "--csv",
         help="Path to the publisher's TP CSV (e.g. Atviri_TP_parko_duomenys.csv).",
-        exists=False,  # let stream_ingest emit the FileNotFoundError + import_log
+        exists=False,  # let stream_ingest_legacy emit the FileNotFoundError + import_log
         file_okay=True,
         dir_okay=False,
         resolve_path=True,

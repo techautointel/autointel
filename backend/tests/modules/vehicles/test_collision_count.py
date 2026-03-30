@@ -25,7 +25,7 @@ Coverage matrix:
   hash composition (REQ-13) and verified separately in T04.
 
 Test seam: tests run inside the function-scoped ``async_db_session``
-fixture. The CSV-to-DB ingest goes through ``stream_ingest`` (which calls
+fixture. The CSV-to-DB ingest goes through ``stream_ingest_legacy`` (which calls
 the real ``apply_collision_count_pass`` per the T05-locked CLI flow);
 some tests also invoke ``apply_collision_count_pass`` directly to verify
 re-running it is idempotent.
@@ -102,11 +102,13 @@ async def test_collision_count_three_rows_share_hash(
     so the 69-column ``row_hash`` differs (PK uniqueness preserved).
     After the second-pass UPDATE all 3 carry ``soft_identity_collision_count = 3``.
     """
-    from app.modules.vehicles.services import stream_ingest
+    from app.modules.vehicles.services import stream_ingest_legacy
 
     csv_path, _ = tp_fixture_csv()
     snapshot_date = date(2026, 1, 1)
-    await stream_ingest(async_db_session, csv_path=csv_path, snapshot_date=snapshot_date)
+    await stream_ingest_legacy(
+        async_db_session, csv_path=csv_path, snapshot_date=snapshot_date
+    )
 
     stmt = select(VehicleSnapshot.soft_identity_collision_count).where(
         VehicleSnapshot.snapshot_date == snapshot_date,
@@ -134,11 +136,13 @@ async def test_collision_count_unique_rows_end_at_one(
     each have a unique 9-tuple — none of them should be in a collision
     group, so they all end at count=1.
     """
-    from app.modules.vehicles.services import stream_ingest
+    from app.modules.vehicles.services import stream_ingest_legacy
 
     csv_path, _ = tp_fixture_csv()
     snapshot_date = date(2026, 1, 1)
-    await stream_ingest(async_db_session, csv_path=csv_path, snapshot_date=snapshot_date)
+    await stream_ingest_legacy(
+        async_db_session, csv_path=csv_path, snapshot_date=snapshot_date
+    )
 
     # The YAMAHA motorcycle is a unique 9-tuple (no other YAMAHA rows).
     stmt = select(VehicleSnapshot.soft_identity_collision_count).where(
@@ -252,13 +256,15 @@ async def test_collision_count_mixed_cardinality(
     tmp_path: Path,
 ) -> None:
     """Three groups of sizes 1 / 2 / 4 land at counts 1 / 2 / 4 respectively."""
-    from app.modules.vehicles.services import stream_ingest
+    from app.modules.vehicles.services import stream_ingest_legacy
 
     csv_path = tmp_path / "mixed.csv"
     _write_mixed_cardinality_csv(csv_path)
 
     snapshot_date = date(2026, 1, 1)
-    await stream_ingest(async_db_session, csv_path=csv_path, snapshot_date=snapshot_date)
+    await stream_ingest_legacy(
+        async_db_session, csv_path=csv_path, snapshot_date=snapshot_date
+    )
 
     # Group A — singleton.
     stmt = select(VehicleSnapshot.soft_identity_collision_count).where(
@@ -335,12 +341,12 @@ async def test_collision_count_is_per_snapshot_scoped(
     """REQ-13: running the UPDATE for snapshot=Jan does not affect Apr.
 
     Loads two snapshots — Jan with 5 collision rows, Apr with 2 collision
-    rows. The CLI's stream_ingest already applies the second pass per
+    rows. The CLI's stream_ingest_legacy already applies the second pass per
     snapshot (locked in T05's flow). We assert each snapshot ends with
     its own group cardinality (5 vs 2), proving the WHERE
     snapshot_date = :snapshot_date scope is in place.
     """
-    from app.modules.vehicles.services import stream_ingest
+    from app.modules.vehicles.services import stream_ingest_legacy
 
     jan_path = tmp_path / "jan.csv"
     apr_path = tmp_path / "apr.csv"
@@ -353,8 +359,12 @@ async def test_collision_count_is_per_snapshot_scoped(
     jan_date = date(2026, 1, 1)
     apr_date = date(2026, 4, 1)
 
-    await stream_ingest(async_db_session, csv_path=jan_path, snapshot_date=jan_date)
-    await stream_ingest(async_db_session, csv_path=apr_path, snapshot_date=apr_date)
+    await stream_ingest_legacy(
+        async_db_session, csv_path=jan_path, snapshot_date=jan_date
+    )
+    await stream_ingest_legacy(
+        async_db_session, csv_path=apr_path, snapshot_date=apr_date
+    )
 
     # Jan's 5 rows all carry collision_count = 5.
     stmt = select(VehicleSnapshot.soft_identity_collision_count).where(
@@ -385,11 +395,16 @@ async def test_apply_collision_count_pass_is_idempotent(
     This protects against a future regression where the UPDATE accidentally
     relies on the prior column value (e.g. an additive ``+= count`` bug).
     """
-    from app.modules.vehicles.services import apply_collision_count_pass, stream_ingest
+    from app.modules.vehicles.services import (
+        apply_collision_count_pass,
+        stream_ingest_legacy,
+    )
 
     csv_path, _ = tp_fixture_csv()
     snapshot_date = date(2026, 1, 1)
-    await stream_ingest(async_db_session, csv_path=csv_path, snapshot_date=snapshot_date)
+    await stream_ingest_legacy(
+        async_db_session, csv_path=csv_path, snapshot_date=snapshot_date
+    )
 
     # Capture counts after the stream's built-in pass.
     stmt = select(
@@ -416,13 +431,18 @@ async def test_apply_collision_count_pass_does_not_commit(
     The CLI's outer transaction owns commit timing. We verify by checking
     that ``in_transaction()`` is still true after the call.
     """
-    from app.modules.vehicles.services import apply_collision_count_pass, stream_ingest
+    from app.modules.vehicles.services import (
+        apply_collision_count_pass,
+        stream_ingest_legacy,
+    )
 
     csv_path, _ = tp_fixture_csv()
     snapshot_date = date(2026, 1, 1)
-    await stream_ingest(async_db_session, csv_path=csv_path, snapshot_date=snapshot_date)
+    await stream_ingest_legacy(
+        async_db_session, csv_path=csv_path, snapshot_date=snapshot_date
+    )
 
-    # Open a fresh transaction (stream_ingest committed at its end).
+    # Open a fresh transaction (stream_ingest_legacy committed at its end).
     # Insert nothing — just call the pass and confirm no auto-commit.
     async with async_db_session.begin():
         await apply_collision_count_pass(async_db_session, snapshot_date)
@@ -442,11 +462,16 @@ async def test_collision_count_row_total_unchanged_by_pass(
     tp_fixture_csv: Callable[..., tuple[Path, int]],
 ) -> None:
     """The pass is an UPDATE — it does NOT delete or add rows."""
-    from app.modules.vehicles.services import apply_collision_count_pass, stream_ingest
+    from app.modules.vehicles.services import (
+        apply_collision_count_pass,
+        stream_ingest_legacy,
+    )
 
     csv_path, n_rows = tp_fixture_csv()
     snapshot_date = date(2026, 1, 1)
-    await stream_ingest(async_db_session, csv_path=csv_path, snapshot_date=snapshot_date)
+    await stream_ingest_legacy(
+        async_db_session, csv_path=csv_path, snapshot_date=snapshot_date
+    )
 
     count_before = (
         await async_db_session.execute(

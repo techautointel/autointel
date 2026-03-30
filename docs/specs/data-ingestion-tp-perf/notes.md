@@ -146,3 +146,61 @@ implementers used. No spec amendment needed — the boundary intent
 
 `make check-backend` green: ruff check + ruff format --check + mypy +
 vulture + deptry + pytest. 679 passed, 1 skipped, 2 xfailed, 1 xpassed.
+
+---
+
+## T02 notes
+
+### T02 OK — `stream_ingest` renamed to `stream_ingest_legacy`
+
+**Verdict: GREEN, first attempt.** Pure mechanical rename; no behaviour
+changes. The CLI continues to dispatch through the legacy loader. T03
+will introduce the new `stream_ingest` symbol and re-wire the CLI to
+dispatch to the new function.
+
+#### Files touched
+
+- `backend/app/modules/vehicles/services.py` — function definition
+  renamed; docstring extended with the REQ-EQ / REQ-ROLLBACK rationale
+  paragraph; `__all__` updated (legacy entry only — adding a bare
+  `"stream_ingest"` to `__all__` now would cause `from x import *` to
+  raise NameError, so the placeholder is a comment that T03 replaces).
+- `backend/app/modules/vehicles/cli.py` — `stream_ingest` import call
+  flipped to `stream_ingest_legacy`; module docstring + helper docstring
+  updated to reflect the T02 → T03 transition.
+- `backend/tests/modules/vehicles/test_cli_ingest.py` (39 occurrences)
+- `backend/tests/modules/vehicles/test_collision_count.py` (18)
+- `backend/tests/modules/vehicles/test_routes.py` (25)
+- `backend/tests/modules/vehicles/test_stats.py` (13)
+- `backend/tests/modules/vehicles/test_final_gate.py` (6)
+
+Test function names like `test_stream_ingest_happy_path_loads_all_rows`
+flipped to `test_stream_ingest_legacy_happy_path_loads_all_rows` — they
+now describe legacy-loader behaviour. `ruff format` re-wrapped the few
+call sites that crossed the 90-col limit.
+
+#### Docstring/comment references LEFT unchanged
+
+- `services.py` lines 20, 474, 606, 795 (docstring/comment refs to
+  `stream_ingest` as the orchestrator concept).
+- `models.py` line 410 (out of boundary; `ImportLog` lifecycle prose).
+- `test_migration_file.py` line 154 (`stream_ingest` REQ-4 idempotency
+  reference).
+- `test_perf_prototype.py` line 86 ("the production loader uses this
+  pattern in `stream_ingest`").
+
+These all refer conceptually to the post-T03 production loader, which
+will own the same docstring contracts. Renaming them now would create
+forward-pointer bugs that T03 would have to revert.
+
+#### Test-path correction (continued from T01)
+
+tasks.md declares the T02 boundary as `backend/tests/vehicles/**/*.py`
+but the modular-monolith layout (per ADR-0003) puts the tests at
+`backend/tests/modules/vehicles/`. Same correction the T01 implementer
+made; no spec amendment needed.
+
+#### Gate
+
+`make check-backend` green: 679 passed, 1 skipped, 2 xfailed, 1 xpassed
+(unchanged from the T01 baseline — no regressions).

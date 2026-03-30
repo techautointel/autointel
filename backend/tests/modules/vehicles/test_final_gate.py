@@ -43,7 +43,7 @@ from spec § Background are EXPLAINed against the live schema to
 confirm they parse + plan cleanly (zero rows is fine; the goal is
 schema-level executability).
 
-Test seam: same harness as ``test_routes.py`` — ``stream_ingest``
+Test seam: same harness as ``test_routes.py`` — ``stream_ingest_legacy``
 direct calls bypass the CLI, ``http_client`` fixture overrides
 ``get_db`` so the request-scoped session matches the assertions.
 """
@@ -270,11 +270,11 @@ async def test_final_gate_cross_req_integration(
 ) -> None:
     """The spec's executable contract — exercise every REQ end-to-end.
 
-    Loads two snapshots (Jan + Apr) via ``stream_ingest``, re-ingests Jan
+    Loads two snapshots (Jan + Apr) via ``stream_ingest_legacy``, re-ingests Jan
     to verify idempotency, and then asserts every observable behaviour
     declared by the spec.
     """
-    from app.modules.vehicles.services import stream_ingest
+    from app.modules.vehicles.services import stream_ingest_legacy
 
     # --- Setup: seed a user + ingest Jan and Apr fixtures. ---
     await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
@@ -282,10 +282,10 @@ async def test_final_gate_cross_req_integration(
     jan_csv, _jan_n_rows = tp_fixture_csv(name="final_gate_jan.csv")
     apr_csv, _apr_n_rows = tp_fixture_csv(name="final_gate_apr.csv")
 
-    jan_result = await stream_ingest(
+    jan_result = await stream_ingest_legacy(
         async_db_session, csv_path=jan_csv, snapshot_date=date(2026, 1, 1)
     )
-    apr_result = await stream_ingest(
+    apr_result = await stream_ingest_legacy(
         async_db_session, csv_path=apr_csv, snapshot_date=date(2026, 4, 1)
     )
 
@@ -312,7 +312,7 @@ async def test_final_gate_cross_req_integration(
         )
 
     # --- REQ-4: re-ingesting Jan is idempotent. ---
-    jan_redo = await stream_ingest(
+    jan_redo = await stream_ingest_legacy(
         async_db_session, csv_path=jan_csv, snapshot_date=date(2026, 1, 1)
     )
     assert jan_redo.row_count_loaded == 0, (

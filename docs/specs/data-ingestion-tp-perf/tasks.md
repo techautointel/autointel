@@ -61,7 +61,7 @@
 
 ## T02 — Rename `stream_ingest` → `stream_ingest_legacy`
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `backend/app/modules/vehicles/services.py`,
   `backend/app/modules/vehicles/cli.py`,
   `backend/tests/vehicles/**/*.py`
@@ -538,7 +538,37 @@ verdict) since it locks the rest of the design.
 
 ### T02 notes
 
-- (empty)
+- GREEN on first attempt. Pure mechanical rename: function definition
+  in ``services.py`` flipped to ``stream_ingest_legacy``; ``__all__``
+  updated (legacy entry only, with a placeholder comment for the new
+  ``stream_ingest`` to be added in T03 — adding the bare name now would
+  give ``from x import *`` a NameError, so the placeholder is a comment
+  rather than a string entry); ``cli.py`` import + call site + docstring
+  updated to dispatch through the legacy function; existing tests in
+  ``backend/tests/modules/vehicles/`` (5 test files: ``test_cli_ingest``,
+  ``test_collision_count``, ``test_routes``, ``test_stats``,
+  ``test_final_gate``) had their ``stream_ingest`` import + call sites
+  renamed wholesale. Test function names like
+  ``test_stream_ingest_happy_path_loads_all_rows`` flipped to
+  ``test_stream_ingest_legacy_happy_path_loads_all_rows`` — they
+  describe legacy-loader behaviour going forward.
+- Boundary surprise: tasks.md declares boundary
+  ``backend/tests/vehicles/**/*.py`` but the actual modular-monolith
+  layout (per ADR-0003) puts the tests at
+  ``backend/tests/modules/vehicles/``. Treated as a stale-glob typo;
+  edited the real file paths. T01 notes already use the
+  ``backend/tests/modules/vehicles/`` form so this is the canonical
+  location.
+- Docstring/comment references to ``stream_ingest`` LEFT unchanged in
+  ``services.py`` (lines 20, 474, 606, 795), ``models.py`` (line 410),
+  ``test_migration_file.py`` (line 154), ``test_perf_prototype.py``
+  (line 86) — these refer conceptually to the post-T03 production
+  loader (which will own the same docstring contracts), so renaming
+  them now would create a forward-pointer bug to be reverted in T03.
+- ``ruff format`` wrapped the longer ``stream_ingest_legacy(...)`` call
+  sites that crossed the 90-col line limit; no semantic change.
+- Final check: ``make check-backend`` → 679 passed, 1 skipped,
+  2 xfailed, 1 xpassed (matches baseline exactly — no regressions).
 
 ### T03 notes
 

@@ -73,7 +73,7 @@ _TEST_EMAIL = "vehicles-stats-user@example.com"
 _TEST_PASSWORD = "Vehicles-Stats-T01-Secret"
 
 # The ~10-row hand-crafted CSV fixture lives next to this test module so
-# it can be ingested via :func:`stream_ingest` against the testcontainer.
+# it can be ingested via :func:`stream_ingest_legacy` against the testcontainer.
 # Spread across the 6 dimensions per REQ-13: 2 categories (M1+N1), 2 fuels
 # (Dyzelinas+Benzinas), both owner types, 2 counties (VIL+KAU), 4 distinct
 # GAMYBOS_METAI values, 8 active (DAE_STATUSAS=T) + 2 deregistered (=N).
@@ -160,10 +160,10 @@ async def test_stats_total_returns_active_deregistered_total_after_ingest(
     The fixture has 8 rows with ``DAE_STATUSAS = "T"`` (active) and 2 with
     ``DAE_STATUSAS = "N"`` (deregistered) for a total of 10 rows.
     """
-    from app.modules.vehicles.services import stream_ingest
+    from app.modules.vehicles.services import stream_ingest_legacy
 
     await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
-    await stream_ingest(
+    await stream_ingest_legacy(
         async_db_session, csv_path=_FIXTURE_PATH, snapshot_date=date(2026, 1, 1)
     )
     await _login(http_client)
@@ -290,10 +290,10 @@ async def test_stats_by_category_returns_per_category_counts_after_ingest(
     desc by ``count``, so M1 must come first. No NULL ``kategorija_klase_id``
     rows in the fixture → NO ``Unknown`` bucket appears.
     """
-    from app.modules.vehicles.services import stream_ingest
+    from app.modules.vehicles.services import stream_ingest_legacy
 
     await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
-    await stream_ingest(
+    await stream_ingest_legacy(
         async_db_session, csv_path=_FIXTURE_PATH, snapshot_date=date(2026, 1, 1)
     )
     await _login(http_client)
@@ -358,10 +358,10 @@ async def test_stats_by_fuel_returns_per_fuel_counts_after_ingest(
     the spec so we assert membership + counts, not strict order between
     the two tied items.
     """
-    from app.modules.vehicles.services import stream_ingest
+    from app.modules.vehicles.services import stream_ingest_legacy
 
     await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
-    await stream_ingest(
+    await stream_ingest_legacy(
         async_db_session, csv_path=_FIXTURE_PATH, snapshot_date=date(2026, 1, 1)
     )
     await _login(http_client)
@@ -420,10 +420,10 @@ async def test_stats_by_owner_type_returns_per_owner_type_counts_after_ingest(
     Per REQ-4 the response items OMIT ``description_en`` — only
     ``vald_tipas_code`` + ``count``. No NULL FK rows → no Unknown bucket.
     """
-    from app.modules.vehicles.services import stream_ingest
+    from app.modules.vehicles.services import stream_ingest_legacy
 
     await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
-    await stream_ingest(
+    await stream_ingest_legacy(
         async_db_session, csv_path=_FIXTURE_PATH, snapshot_date=date(2026, 1, 1)
     )
     await _login(http_client)
@@ -505,10 +505,10 @@ async def test_stats_by_county_returns_per_county_counts_after_ingest(
     ingest with ``description_en=NULL``; the test asserts they pass
     through as ``None`` (not omitted, not stringified).
     """
-    from app.modules.vehicles.services import stream_ingest
+    from app.modules.vehicles.services import stream_ingest_legacy
 
     await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
-    await stream_ingest(
+    await stream_ingest_legacy(
         async_db_session, csv_path=_FIXTURE_PATH, snapshot_date=date(2026, 1, 1)
     )
     await _login(http_client)
@@ -584,10 +584,10 @@ async def test_stats_by_age_returns_7_fixed_buckets_in_order_after_ingest(
     in this fixed order — zero-count buckets are INCLUDED. Asserted via
     byte-exact list comparison.
     """
-    from app.modules.vehicles.services import stream_ingest
+    from app.modules.vehicles.services import stream_ingest_legacy
 
     await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
-    await stream_ingest(
+    await stream_ingest_legacy(
         async_db_session, csv_path=_FIXTURE_PATH, snapshot_date=date(2026, 1, 1)
     )
     await _login(http_client)

@@ -8,10 +8,10 @@ the harness used by ``backend/tests/modules/settings/test_routes.py``:
   resolve a real user behind a session cookie.
 * Overrides ``app.core.db.get_db`` so request-scoped sessions yield the
   test session (the same one the assertions inspect AND the same one
-  ``stream_ingest`` writes through).
+  ``stream_ingest_legacy`` writes through).
 * Overrides ``login_rate_limiter`` to a no-op (in-memory bucket would
   otherwise persist across parametrized runs).
-* Loads fixtures via ``stream_ingest`` directly (NOT the CLI) — bypasses
+* Loads fixtures via ``stream_ingest_legacy`` directly (NOT the CLI) — bypasses
   ``CliRunner`` thread-pool / event-loop issues documented in the auth
   T10 notes.
 
@@ -186,12 +186,14 @@ async def test_list_snapshots_returns_one_item_after_single_ingest(
     ``status='succeeded'``. ``row_count`` reflects the actual landed-row
     count (the fixture has one in-file duplicate so loaded == n_rows-1).
     """
-    from app.modules.vehicles.services import stream_ingest
+    from app.modules.vehicles.services import stream_ingest_legacy
 
     await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
     csv_path, n_rows = tp_fixture_csv()
     snapshot_date = date(2026, 1, 1)
-    await stream_ingest(async_db_session, csv_path=csv_path, snapshot_date=snapshot_date)
+    await stream_ingest_legacy(
+        async_db_session, csv_path=csv_path, snapshot_date=snapshot_date
+    )
     await _login(http_client)
 
     response = await http_client.get(_SNAPSHOTS)
@@ -227,15 +229,15 @@ async def test_list_snapshots_returns_two_items_sorted_newest_first(
     tp_fixture_csv: Callable[..., tuple[Path, int]],
 ) -> None:
     """Two snapshots → 200 with two items in descending ``snapshot_date`` order."""
-    from app.modules.vehicles.services import stream_ingest
+    from app.modules.vehicles.services import stream_ingest_legacy
 
     await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
     jan_csv, _ = tp_fixture_csv(name="jan.csv")
     apr_csv, _ = tp_fixture_csv(name="apr.csv")
-    await stream_ingest(
+    await stream_ingest_legacy(
         async_db_session, csv_path=jan_csv, snapshot_date=date(2026, 1, 1)
     )
-    await stream_ingest(
+    await stream_ingest_legacy(
         async_db_session, csv_path=apr_csv, snapshot_date=date(2026, 4, 1)
     )
     await _login(http_client)
@@ -300,15 +302,15 @@ async def test_list_snapshots_explicit_ascending_sort_oldest_first(
     tp_fixture_csv: Callable[..., tuple[Path, int]],
 ) -> None:
     """``sort=snapshot_date`` (no leading dash) → oldest-first ordering."""
-    from app.modules.vehicles.services import stream_ingest
+    from app.modules.vehicles.services import stream_ingest_legacy
 
     await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
     jan_csv, _ = tp_fixture_csv(name="jan.csv")
     apr_csv, _ = tp_fixture_csv(name="apr.csv")
-    await stream_ingest(
+    await stream_ingest_legacy(
         async_db_session, csv_path=jan_csv, snapshot_date=date(2026, 1, 1)
     )
-    await stream_ingest(
+    await stream_ingest_legacy(
         async_db_session, csv_path=apr_csv, snapshot_date=date(2026, 4, 1)
     )
     await _login(http_client)
@@ -408,11 +410,11 @@ async def test_latest_snapshot_returns_pointer_after_single_ingest(
     tp_fixture_csv: Callable[..., tuple[Path, int]],
 ) -> None:
     """Single succeeded snapshot → 200 with the LatestSnapshotPointer body shape."""
-    from app.modules.vehicles.services import stream_ingest
+    from app.modules.vehicles.services import stream_ingest_legacy
 
     await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
     csv_path, n_rows = tp_fixture_csv()
-    await stream_ingest(
+    await stream_ingest_legacy(
         async_db_session, csv_path=csv_path, snapshot_date=date(2026, 1, 1)
     )
     await _login(http_client)
@@ -441,15 +443,15 @@ async def test_latest_snapshot_returns_max_date_with_two_snapshots(
     tp_fixture_csv: Callable[..., tuple[Path, int]],
 ) -> None:
     """Two succeeded snapshots → returns the one with the maximum ``snapshot_date``."""
-    from app.modules.vehicles.services import stream_ingest
+    from app.modules.vehicles.services import stream_ingest_legacy
 
     await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
     jan_csv, _ = tp_fixture_csv(name="jan.csv")
     apr_csv, _ = tp_fixture_csv(name="apr.csv")
-    await stream_ingest(
+    await stream_ingest_legacy(
         async_db_session, csv_path=jan_csv, snapshot_date=date(2026, 1, 1)
     )
-    await stream_ingest(
+    await stream_ingest_legacy(
         async_db_session, csv_path=apr_csv, snapshot_date=date(2026, 4, 1)
     )
     await _login(http_client)
@@ -478,13 +480,13 @@ async def test_latest_snapshot_skips_failed_imports(
     """
     from datetime import UTC, datetime
 
-    from app.modules.vehicles.services import stream_ingest
+    from app.modules.vehicles.services import stream_ingest_legacy
 
     await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
 
     # Successful Jan snapshot — should win.
     jan_csv, _ = tp_fixture_csv(name="jan.csv")
-    await stream_ingest(
+    await stream_ingest_legacy(
         async_db_session, csv_path=jan_csv, snapshot_date=date(2026, 1, 1)
     )
 
@@ -579,11 +581,11 @@ async def test_lookup_returns_auto_discovered_codes_after_ingest(
     tp_fixture_csv: Callable[..., tuple[Path, int]],
 ) -> None:
     """Known table after ingest → 200 with auto-discovered codes (REQ-9 / REQ-3)."""
-    from app.modules.vehicles.services import stream_ingest
+    from app.modules.vehicles.services import stream_ingest_legacy
 
     await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
     csv_path, _ = tp_fixture_csv()
-    await stream_ingest(
+    await stream_ingest_legacy(
         async_db_session, csv_path=csv_path, snapshot_date=date(2026, 1, 1)
     )
     await _login(http_client)
@@ -616,11 +618,11 @@ async def test_lookup_kategorija_klase_returns_vehicle_categories(
     tp_fixture_csv: Callable[..., tuple[Path, int]],
 ) -> None:
     """``GET /lookups/kategorija_klase`` returns vehicle-category codes."""
-    from app.modules.vehicles.services import stream_ingest
+    from app.modules.vehicles.services import stream_ingest_legacy
 
     await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
     csv_path, _ = tp_fixture_csv()
-    await stream_ingest(
+    await stream_ingest_legacy(
         async_db_session, csv_path=csv_path, snapshot_date=date(2026, 1, 1)
     )
     await _login(http_client)
@@ -640,11 +642,11 @@ async def test_lookup_default_sort_is_alphabetical_by_code(
     tp_fixture_csv: Callable[..., tuple[Path, int]],
 ) -> None:
     """Default ordering is alphabetical by ``code`` (per task description)."""
-    from app.modules.vehicles.services import stream_ingest
+    from app.modules.vehicles.services import stream_ingest_legacy
 
     await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
     csv_path, _ = tp_fixture_csv()
-    await stream_ingest(
+    await stream_ingest_legacy(
         async_db_session, csv_path=csv_path, snapshot_date=date(2026, 1, 1)
     )
     await _login(http_client)
@@ -665,11 +667,11 @@ async def test_lookup_explicit_sort_by_code_is_alphabetical(
     tp_fixture_csv: Callable[..., tuple[Path, int]],
 ) -> None:
     """``?sort=code`` → alphabetical ascending order."""
-    from app.modules.vehicles.services import stream_ingest
+    from app.modules.vehicles.services import stream_ingest_legacy
 
     await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
     csv_path, _ = tp_fixture_csv()
-    await stream_ingest(
+    await stream_ingest_legacy(
         async_db_session, csv_path=csv_path, snapshot_date=date(2026, 1, 1)
     )
     await _login(http_client)

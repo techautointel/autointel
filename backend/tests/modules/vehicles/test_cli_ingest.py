@@ -137,19 +137,19 @@ def test_cli_ingest_help_lists_options() -> None:
 
 
 @pytest.mark.asyncio
-async def test_stream_ingest_happy_path_loads_all_rows(
+async def test_stream_ingest_legacy_happy_path_loads_all_rows(
     async_db_session: AsyncSession,
     tp_fixture_csv: Callable[..., tuple[Path, int]],
 ) -> None:
     """REQ-3 / REQ-7: ingest the fixture and assert the snapshot is loaded."""
     from app.modules.vehicles import cli as cli_module
-    from app.modules.vehicles.services import stream_ingest
+    from app.modules.vehicles.services import stream_ingest_legacy
 
     csv_path, n_rows = tp_fixture_csv()
     cli_module._SESSION_FACTORY = _session_factory_for(async_db_session)
 
     snapshot_date = date(2026, 1, 1)
-    result = await stream_ingest(
+    result = await stream_ingest_legacy(
         async_db_session, csv_path=csv_path, snapshot_date=snapshot_date
     )
 
@@ -171,17 +171,19 @@ async def test_stream_ingest_happy_path_loads_all_rows(
 
 
 @pytest.mark.asyncio
-async def test_stream_ingest_writes_succeeded_import_log(
+async def test_stream_ingest_legacy_writes_succeeded_import_log(
     async_db_session: AsyncSession,
     tp_fixture_csv: Callable[..., tuple[Path, int]],
 ) -> None:
     """REQ-5: import_log row exists with status='succeeded' and counters."""
-    from app.modules.vehicles.services import stream_ingest
+    from app.modules.vehicles.services import stream_ingest_legacy
 
     csv_path, n_rows = tp_fixture_csv()
     snapshot_date = date(2026, 1, 1)
 
-    await stream_ingest(async_db_session, csv_path=csv_path, snapshot_date=snapshot_date)
+    await stream_ingest_legacy(
+        async_db_session, csv_path=csv_path, snapshot_date=snapshot_date
+    )
 
     log_rows = (
         (
@@ -205,20 +207,20 @@ async def test_stream_ingest_writes_succeeded_import_log(
 
 
 @pytest.mark.asyncio
-async def test_stream_ingest_idempotent_on_second_run(
+async def test_stream_ingest_legacy_idempotent_on_second_run(
     async_db_session: AsyncSession,
     tp_fixture_csv: Callable[..., tuple[Path, int]],
 ) -> None:
     """REQ-4: a second ingest reports row_count_skipped == row_count_in."""
-    from app.modules.vehicles.services import stream_ingest
+    from app.modules.vehicles.services import stream_ingest_legacy
 
     csv_path, n_rows = tp_fixture_csv()
     snapshot_date = date(2026, 1, 1)
 
-    first = await stream_ingest(
+    first = await stream_ingest_legacy(
         async_db_session, csv_path=csv_path, snapshot_date=snapshot_date
     )
-    second = await stream_ingest(
+    second = await stream_ingest_legacy(
         async_db_session, csv_path=csv_path, snapshot_date=snapshot_date
     )
 
@@ -240,15 +242,15 @@ async def test_stream_ingest_idempotent_on_second_run(
 
 
 @pytest.mark.asyncio
-async def test_stream_ingest_populates_all_lookup_tables(
+async def test_stream_ingest_legacy_populates_all_lookup_tables(
     async_db_session: AsyncSession,
     tp_fixture_csv: Callable[..., tuple[Path, int]],
 ) -> None:
     """REQ-3: each of the 13 lookup tables has rows after the run."""
-    from app.modules.vehicles.services import stream_ingest
+    from app.modules.vehicles.services import stream_ingest_legacy
 
     csv_path, _ = tp_fixture_csv()
-    await stream_ingest(
+    await stream_ingest_legacy(
         async_db_session, csv_path=csv_path, snapshot_date=date(2026, 1, 1)
     )
 
@@ -259,17 +261,19 @@ async def test_stream_ingest_populates_all_lookup_tables(
 
 
 @pytest.mark.asyncio
-async def test_stream_ingest_does_not_duplicate_lookup_rows_on_rerun(
+async def test_stream_ingest_legacy_does_not_duplicate_lookup_rows_on_rerun(
     async_db_session: AsyncSession,
     tp_fixture_csv: Callable[..., tuple[Path, int]],
 ) -> None:
     """A second ingest does NOT duplicate lookup rows (REQ-3 cache + ON CONFLICT)."""
-    from app.modules.vehicles.services import stream_ingest
+    from app.modules.vehicles.services import stream_ingest_legacy
 
     csv_path, _ = tp_fixture_csv()
     snapshot_date = date(2026, 1, 1)
 
-    await stream_ingest(async_db_session, csv_path=csv_path, snapshot_date=snapshot_date)
+    await stream_ingest_legacy(
+        async_db_session, csv_path=csv_path, snapshot_date=snapshot_date
+    )
     counts_after_first = {}
     for model in _ALL_LOOKUP_MODELS:
         stmt = select(func.count()).select_from(model)
@@ -277,7 +281,9 @@ async def test_stream_ingest_does_not_duplicate_lookup_rows_on_rerun(
             await async_db_session.execute(stmt)
         ).scalar_one()
 
-    await stream_ingest(async_db_session, csv_path=csv_path, snapshot_date=snapshot_date)
+    await stream_ingest_legacy(
+        async_db_session, csv_path=csv_path, snapshot_date=snapshot_date
+    )
 
     for model in _ALL_LOOKUP_MODELS:
         stmt = select(func.count()).select_from(model)
@@ -289,15 +295,15 @@ async def test_stream_ingest_does_not_duplicate_lookup_rows_on_rerun(
 
 
 @pytest.mark.asyncio
-async def test_stream_ingest_apskritis_has_expected_codes(
+async def test_stream_ingest_legacy_apskritis_has_expected_codes(
     async_db_session: AsyncSession,
     tp_fixture_csv: Callable[..., tuple[Path, int]],
 ) -> None:
     """REQ-3 lookup auto-discover: ``apskritis`` has the codes from the fixture."""
-    from app.modules.vehicles.services import stream_ingest
+    from app.modules.vehicles.services import stream_ingest_legacy
 
     csv_path, _ = tp_fixture_csv()
-    await stream_ingest(
+    await stream_ingest_legacy(
         async_db_session, csv_path=csv_path, snapshot_date=date(2026, 1, 1)
     )
 
@@ -315,16 +321,18 @@ async def test_stream_ingest_apskritis_has_expected_codes(
 
 
 @pytest.mark.asyncio
-async def test_stream_ingest_nullifies_unparseable_columns(
+async def test_stream_ingest_legacy_nullifies_unparseable_columns(
     async_db_session: AsyncSession,
     tp_fixture_csv: Callable[..., tuple[Path, int]],
 ) -> None:
     """REQ-6: un-parseable int/date land as NULL; row is still inserted."""
-    from app.modules.vehicles.services import stream_ingest
+    from app.modules.vehicles.services import stream_ingest_legacy
 
     csv_path, _ = tp_fixture_csv()
     snapshot_date = date(2026, 1, 1)
-    await stream_ingest(async_db_session, csv_path=csv_path, snapshot_date=snapshot_date)
+    await stream_ingest_legacy(
+        async_db_session, csv_path=csv_path, snapshot_date=snapshot_date
+    )
 
     # The bad-data fixture row has MARKE=FORD with the un-parseable values.
     stmt = select(VehicleSnapshot).where(
@@ -356,17 +364,19 @@ async def test_stream_ingest_nullifies_unparseable_columns(
 
 
 @pytest.mark.asyncio
-async def test_stream_ingest_marks_anonymized_rows(
+async def test_stream_ingest_legacy_marks_anonymized_rows(
     async_db_session: AsyncSession,
     tp_fixture_csv: Callable[..., tuple[Path, int]],
 ) -> None:
     """REQ-7 + REQ-13: ``MARKE = 'Nuasmeninta'`` rows have is_anonymized=True
     and the literal string is stored verbatim."""
-    from app.modules.vehicles.services import stream_ingest
+    from app.modules.vehicles.services import stream_ingest_legacy
 
     csv_path, _ = tp_fixture_csv()
     snapshot_date = date(2026, 1, 1)
-    await stream_ingest(async_db_session, csv_path=csv_path, snapshot_date=snapshot_date)
+    await stream_ingest_legacy(
+        async_db_session, csv_path=csv_path, snapshot_date=snapshot_date
+    )
 
     # Anonymized row.
     stmt = select(VehicleSnapshot).where(
@@ -394,16 +404,18 @@ async def test_stream_ingest_marks_anonymized_rows(
 
 
 @pytest.mark.asyncio
-async def test_stream_ingest_computes_derived_columns(
+async def test_stream_ingest_legacy_computes_derived_columns(
     async_db_session: AsyncSession,
     tp_fixture_csv: Callable[..., tuple[Path, int]],
 ) -> None:
     """REQ-3 / REQ-1: the 3 derived columns are populated per row."""
-    from app.modules.vehicles.services import stream_ingest
+    from app.modules.vehicles.services import stream_ingest_legacy
 
     csv_path, _ = tp_fixture_csv()
     snapshot_date = date(2026, 1, 1)
-    await stream_ingest(async_db_session, csv_path=csv_path, snapshot_date=snapshot_date)
+    await stream_ingest_legacy(
+        async_db_session, csv_path=csv_path, snapshot_date=snapshot_date
+    )
 
     # The Passat: GAMYBOS_METAI=2016, snapshot 2026-01-01, PIRM_REG_DATA
     # 2016-01-18, PIRM_REG_DATA_LT 2024-11-18 → vehicle_age_years=10,
@@ -426,17 +438,19 @@ async def test_stream_ingest_computes_derived_columns(
 
 
 @pytest.mark.asyncio
-async def test_stream_ingest_populates_identity_columns(
+async def test_stream_ingest_legacy_populates_identity_columns(
     async_db_session: AsyncSession,
     tp_fixture_csv: Callable[..., tuple[Path, int]],
 ) -> None:
     """REQ-13: every row has soft_identity_hash + is_anonymized set; the
     collision_count is initialised (T06 corrects it)."""
-    from app.modules.vehicles.services import stream_ingest
+    from app.modules.vehicles.services import stream_ingest_legacy
 
     csv_path, _ = tp_fixture_csv()
     snapshot_date = date(2026, 1, 1)
-    await stream_ingest(async_db_session, csv_path=csv_path, snapshot_date=snapshot_date)
+    await stream_ingest_legacy(
+        async_db_session, csv_path=csv_path, snapshot_date=snapshot_date
+    )
 
     rows = (
         (
@@ -463,16 +477,18 @@ async def test_stream_ingest_populates_identity_columns(
 
 
 @pytest.mark.asyncio
-async def test_stream_ingest_lc_motorcycle_loads_correctly(
+async def test_stream_ingest_legacy_lc_motorcycle_loads_correctly(
     async_db_session: AsyncSession,
     tp_fixture_csv: Callable[..., tuple[Path, int]],
 ) -> None:
     """The L3e motorcycle fixture row loads with the right kategorija_klase FK."""
-    from app.modules.vehicles.services import stream_ingest
+    from app.modules.vehicles.services import stream_ingest_legacy
 
     csv_path, _ = tp_fixture_csv()
     snapshot_date = date(2026, 1, 1)
-    await stream_ingest(async_db_session, csv_path=csv_path, snapshot_date=snapshot_date)
+    await stream_ingest_legacy(
+        async_db_session, csv_path=csv_path, snapshot_date=snapshot_date
+    )
 
     stmt = (
         select(VehicleSnapshot, KategorijaKlase.code)
@@ -498,20 +514,20 @@ async def test_stream_ingest_lc_motorcycle_loads_correctly(
 
 
 @pytest.mark.asyncio
-async def test_stream_ingest_failure_writes_failed_import_log(
+async def test_stream_ingest_legacy_failure_writes_failed_import_log(
     async_db_session: AsyncSession,
     tmp_path: Path,
 ) -> None:
     """REQ-5: an exception mid-stream lands the log row at status='failed'
     with error_summary populated."""
-    from app.modules.vehicles.services import stream_ingest
+    from app.modules.vehicles.services import stream_ingest_legacy
 
-    # Point at a non-existent CSV path so stream_ingest fails fast on open().
+    # Point at a non-existent CSV path so stream_ingest_legacy fails fast on open().
     bogus_path = tmp_path / "does-not-exist.csv"
     snapshot_date = date(2026, 1, 1)
 
     with pytest.raises(FileNotFoundError):
-        await stream_ingest(
+        await stream_ingest_legacy(
             async_db_session,
             csv_path=bogus_path,
             snapshot_date=snapshot_date,
