@@ -544,3 +544,108 @@ files touched; no migrations, no dependency changes.
 vulture + deptry + pytest.
 **694 passed, 1 skipped, 2 xfailed, 1 xpassed** (689 baseline + 5
 new tests = 694).
+
+---
+
+## T06 notes
+
+### T06 OK — `_apply_collision_count_to_staging` GROUP BY UPDATE
+
+**Verdict: GREEN, first attempt.** RED → GREEN cycle observed (the
+six new tests `ImportError`-ed against the missing
+`_apply_collision_count_to_staging` symbol, then went green after the
+helper landed with the spec-locked GROUP BY UPDATE shape).
+
+#### Files touched
+
+- `backend/app/modules/vehicles/services.py` — added
+  `_apply_collision_count_to_staging(psy_conn, staging_table) -> int`
+  immediately after `_copy_rows_to_staging`. Single async helper that
+  issues the spec-locked SQL:
+
+  ```sql
+  UPDATE <staging_table> AS s
+  SET soft_identity_collision_count = sub.cnt
+  FROM (
+      SELECT soft_identity_hash, count(*) AS cnt
+      FROM <staging_table>
+      GROUP BY soft_identity_hash
+  ) AS sub
+  WHERE s.soft_identity_hash = sub.soft_identity_hash;
+  ```
+
+  Returns `cur.rowcount` (the rowcount Postgres reports for the
+  UPDATE — touches every row whose `soft_identity_hash` joins a
+  sub-row, which is every row in non-empty staging). Operates inside
+  the caller's psycopg transaction; no `commit()`. Uses an `S608`
+  noqa on the SQL f-string assembly because the staging-table
+  identifier comes from `_create_staging_table`'s sanitized return
+  value (`temp_vehicle_staging_YYYY_MM_DD`), not from user input.
+- `backend/tests/modules/vehicles/test_stream_ingest_perf.py` — 6 new
+  tests covering the GROUP BY semantic across cardinality + edge
+  cases:
+  1. `test_apply_collision_count_to_staging` — tasks.md's canonical
+     accept fixture: 3+2+1=6 rows producing counts (3,3,3,2,2,1).
+     This name matches the tasks.md T06 accept node-id literally.
+  2. `test_apply_collision_count_to_staging_no_collisions` — 5
+     distinct hashes all get count=1; baseline.
+  3. `test_apply_collision_count_to_staging_collision_group` — 3-row
+     group + 2 unique rows; counts (3,3,3,1,1).
+  4. `test_apply_collision_count_to_staging_mixed_cardinality` —
+     1+2+4=7 rows across three groups; counts (1,2,2,4,4,4,4).
+  5. `test_apply_collision_count_to_staging_empty` — empty staging
+     returns 0, no error.
+  6. `test_apply_collision_count_to_staging_idempotent` — running
+     twice produces identical post-state (matches
+     `apply_collision_count_pass`'s documented idempotency).
+
+#### Surprises / decisions worth remembering
+
+- **Naming alignment.** The user prompt called the helper
+  `_apply_staging_collision_counts(...)`, but design.md +
+  tasks.md + the canonical `test_apply_collision_count_to_staging`
+  accept node-id all use `_apply_collision_count_to_staging(...)`.
+  Went with the canonical spec name; signature is otherwise
+  identical (positional `psy_conn`, positional `staging_table`,
+  returns `int`).
+- **Why `cur.rowcount` returns N (every row) on non-empty staging.**
+  The UPDATE's WHERE clause matches every row whose
+  `soft_identity_hash` is present in the GROUP BY subquery — which
+  is every row in staging (the subquery groups *over* staging). So
+  on a non-empty staging table, `rowcount == row_count_in`. Tests
+  assert the exact rowcount per fixture (5, 5, 7, 6, 4, 0) to pin
+  this contract — a future regression where the UPDATE WHERE drifts
+  (e.g. `WHERE s.soft_identity_collision_count IS NULL` would
+  short-circuit on the second pass and break idempotency) would
+  surface as a rowcount mismatch.
+- **Idempotency works because the UPDATE recomputes from the source
+  table on each call.** The subquery counts directly from the
+  current rows; the UPDATE assigns derived values. Re-running it
+  produces the exact same post-state — same property the legacy
+  `apply_collision_count_pass` relies on for REQ-VERIFY-OPT. The
+  T08 orchestrator can therefore safely call this helper inside a
+  retry loop without poisoning the staging table.
+- **S608 placement.** Per the T05 finding, the noqa goes on the
+  FIRST line of the multi-line f-string (`UPDATE {staging_table}`)
+  because that's the first line ruff sees the f-string token on.
+- **Ruff RUF002 surprise.** The first draft of the docstring used
+  `9× write amplification` (Unicode multiplication sign) — ruff's
+  RUF002 catches Unicode lookalikes in docstrings. Replaced with
+  plain ASCII `9x`. Worth remembering for future docstring writes
+  in this repo.
+
+#### Boundary
+
+Stayed inside the declared T06 boundary
+(`backend/app/modules/vehicles/services.py` and
+`backend/tests/modules/vehicles/test_stream_ingest_perf.py`). No
+other files touched; no migrations, no dependency changes. The
+legacy `apply_collision_count_pass` is preserved unchanged for
+REQ-VERIFY-OPT (T09's verifier wrapper).
+
+#### Gate
+
+`make check-backend` green: ruff check + ruff format --check + mypy
++ vulture + deptry + pytest.
+**700 passed, 1 skipped, 2 xfailed, 1 xpassed** (694 baseline + 6
+new tests = 700).

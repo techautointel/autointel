@@ -1114,6 +1114,83 @@ async def _copy_rows_to_staging(
     return count
 
 
+async def _apply_collision_count_to_staging(
+    psy_conn: psycopg.AsyncConnection,
+    staging_table: str,
+) -> int:
+    """REQ-COPY (part 3): set ``soft_identity_collision_count`` on every
+    staging row to the count of rows sharing its ``soft_identity_hash``.
+
+    Runs a single SQL ``UPDATE`` that derives the collision count via a
+    ``GROUP BY soft_identity_hash`` subquery over the staging table itself.
+    Returns the rowcount Postgres reports for the UPDATE — the number of
+    rows the statement touched.
+
+    SQL shape (per spec REQ-COPY's authoritative form)::
+
+        UPDATE <staging_table> AS s
+        SET soft_identity_collision_count = sub.cnt
+        FROM (
+            SELECT soft_identity_hash, count(*) AS cnt
+            FROM <staging_table>
+            GROUP BY soft_identity_hash
+        ) AS sub
+        WHERE s.soft_identity_hash = sub.soft_identity_hash;
+
+    Why this is dramatically faster than the legacy
+    :func:`apply_collision_count_pass` (which it REPLACES on the write
+    path; the legacy pass survives as the REQ-VERIFY-OPT verifier):
+
+    * The legacy pass UPDATEs the LIVE ``vehicle_snapshots`` table with
+      8 secondary indexes — every row UPDATE rewrites the heap PLUS each
+      index, ~9x write amplification on 2.4M rows (the 52+ minute step).
+    * This pass UPDATEs the STAGING table which has NO indexes — single
+      heap rewrite per row, no index maintenance. The collision counts
+      then flow into ``vehicle_snapshots`` via the T07 INSERT-from-
+      staging in a single bulk insert (index maintenance done in batch
+      on a fresh-loaded slice).
+
+    The function operates inside the caller's psycopg transaction (same
+    txn as the COPY phase per REQ-COPY) and does NOT call ``commit()`` —
+    the T08 orchestrator owns commit timing so a failure mid-pipeline
+    rolls the whole ingest back cleanly.
+
+    Idempotent: re-running the pass on the same staging contents
+    reproduces the same counts (the UPDATE recomputes from the
+    underlying row set, NOT from the prior column value). On an empty
+    staging table the UPDATE is a no-op and returns 0.
+
+    Caller responsibilities (T08 orchestrator owns these):
+
+    * ``psy_conn`` is in an open transaction with the staging table
+      visible (created by :func:`_create_staging_table` and populated
+      by :func:`_copy_rows_to_staging` in the same txn).
+    * ``staging_table`` is the sanitized identifier returned by
+      :func:`_create_staging_table` (e.g. ``temp_vehicle_staging_2026_04_01``).
+      It is spliced into the SQL verbatim — no quoting — so callers
+      MUST use the helper's return value, never user-supplied input.
+    """
+    # The staging table identifier comes from ``_create_staging_table``'s
+    # sanitized return value, which only emits ASCII identifiers
+    # (``temp_vehicle_staging_YYYY_MM_DD``). The CSV's ``snapshot_date``
+    # is a typed ``datetime.date`` upstream, so no user-supplied string
+    # reaches this f-string. S608 is therefore a false positive here.
+    sql = (
+        f"UPDATE {staging_table} AS s "  # noqa: S608
+        f"SET soft_identity_collision_count = sub.cnt "
+        f"FROM ("
+        f"  SELECT soft_identity_hash, count(*) AS cnt "
+        f"  FROM {staging_table} "
+        f"  GROUP BY soft_identity_hash"
+        f") AS sub "
+        f"WHERE s.soft_identity_hash = sub.soft_identity_hash"
+    )
+    async with psy_conn.cursor() as cur:
+        await cur.execute(sql)
+        rowcount: int | None = getattr(cur, "rowcount", None)
+    return int(rowcount or 0)
+
+
 async def stream_ingest_legacy(
     session: AsyncSession,
     *,

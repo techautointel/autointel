@@ -197,7 +197,7 @@
 
 ## T06 — Collision-count via SQL `GROUP BY` on staging
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `backend/app/modules/vehicles/services.py`,
   `backend/tests/vehicles/test_stream_ingest_perf.py`
 - **Depends**: T05

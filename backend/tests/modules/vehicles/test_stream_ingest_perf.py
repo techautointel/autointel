@@ -979,3 +979,487 @@ async def test_copy_rows_to_staging_empty_stream(
             assert count_row[0] == 0
 
         await psy_conn.rollback()
+
+
+# ---------------------------------------------------------------------------
+# 6. ``_apply_collision_count_to_staging`` — GROUP BY UPDATE pass on staging.
+# ---------------------------------------------------------------------------
+#
+# Per ``data-ingestion-tp-perf`` tasks.md T06 + design.md §"Architecture", the
+# new pipeline replaces the legacy ``apply_collision_count_pass`` (which ran
+# an O(N) UPDATE on the live ``vehicle_snapshots`` table — the 52+ minute
+# step the perf spec eliminates) with a single SQL UPDATE that derives
+# ``soft_identity_collision_count`` from a GROUP BY over the staging table
+# itself. The staging table has NO indexes, so each row UPDATE rewrites only
+# the heap (no index maintenance) — orders of magnitude faster than the
+# legacy in-place UPDATE on the live table with 8 indexes.
+#
+# The helper runs INSIDE the same psycopg transaction as the COPY phase
+# (REQ-COPY) so the caller (T08 orchestrator) controls the commit boundary.
+
+
+@pytest.mark.asyncio
+async def test_apply_collision_count_to_staging(
+    async_test_engine,
+    async_test_db_url: str,
+) -> None:
+    """T06 acceptance — tasks.md's canonical 3+2+1 fixture.
+
+    Mirrors the tasks.md T06 accept criterion verbatim: 3 rows share one
+    ``soft_identity_hash`` (group A), 2 share another (group B), 1 unique
+    (group C); calling ``_apply_collision_count_to_staging`` produces
+    counts ``(3, 3, 3, 2, 2, 1)`` over the 6 rows.
+
+    The remaining tests below (``..._no_collisions``,
+    ``..._collision_group``, ``..._mixed_cardinality``, ``..._empty``,
+    ``..._idempotent``) extend the coverage to additional cardinalities
+    and edge cases per the user-prompt's TDD plan.
+    """
+    _ = async_test_engine
+
+    from app.modules.vehicles.services import (
+        _apply_collision_count_to_staging,
+        _copy_rows_to_staging,
+        _create_staging_table,
+    )
+
+    psycopg_dsn = _psycopg_dsn_from_sqlalchemy_url(async_test_db_url)
+    column_order, column_types = _vs_column_order_and_types()
+    snapshot_date = date(2026, 4, 1)
+
+    group_a = bytes([0xAA] * 32)  # 3 rows
+    group_b = bytes([0xBB] * 32)  # 2 rows
+    group_c = bytes([0xCC] * 32)  # 1 row
+
+    rows: list[dict[str, Any]] = []
+    for i in range(3):
+        rows.append(
+            _make_row(
+                snapshot_date=snapshot_date,
+                row_hash=bytes([i] * 32),
+                soft_identity_hash=group_a,
+            )
+        )
+    for i in range(3, 5):
+        rows.append(
+            _make_row(
+                snapshot_date=snapshot_date,
+                row_hash=bytes([i] * 32),
+                soft_identity_hash=group_b,
+            )
+        )
+    rows.append(
+        _make_row(
+            snapshot_date=snapshot_date,
+            row_hash=bytes([5] * 32),
+            soft_identity_hash=group_c,
+        )
+    )
+    assert len(rows) == 6
+
+    async with await psycopg.AsyncConnection.connect(psycopg_dsn) as psy_conn:
+        async with psy_conn.cursor() as cur:
+            await cur.execute("BEGIN")
+
+        table_name = await _create_staging_table(psy_conn, snapshot_date)
+
+        await _copy_rows_to_staging(
+            psy_conn,
+            table_name,
+            _aiter_from_list(rows),
+            column_order=column_order,
+            column_types=column_types,
+        )
+
+        rowcount = await _apply_collision_count_to_staging(psy_conn, table_name)
+        assert rowcount == 6, f"expected 6 rows updated; got {rowcount}"
+
+        async with psy_conn.cursor() as cur:
+            await cur.execute(
+                f"SELECT soft_identity_hash, soft_identity_collision_count "  # noqa: S608
+                f"FROM {table_name}"
+            )
+            results = [(bytes(r[0]), r[1]) for r in await cur.fetchall()]
+
+        # Sorted by descending count: 3,3,3,2,2,1.
+        counts_desc = sorted((c for _, c in results), reverse=True)
+        assert counts_desc == [3, 3, 3, 2, 2, 1], (
+            f"expected counts (3,3,3,2,2,1); got {counts_desc}"
+        )
+
+        # Per-group cross-check.
+        a_counts = [c for h, c in results if h == group_a]
+        b_counts = [c for h, c in results if h == group_b]
+        c_counts = [c for h, c in results if h == group_c]
+        assert a_counts == [3, 3, 3]
+        assert b_counts == [2, 2]
+        assert c_counts == [1]
+
+        await psy_conn.rollback()
+
+
+@pytest.mark.asyncio
+async def test_apply_collision_count_to_staging_no_collisions(
+    async_test_engine,
+    async_test_db_url: str,
+) -> None:
+    """T06 — 5 distinct soft_identity_hash values all get count=1.
+
+    Establishes the baseline: when every row has a unique
+    ``soft_identity_hash``, the GROUP BY UPDATE assigns
+    ``soft_identity_collision_count = 1`` to every row.
+    """
+    _ = async_test_engine
+
+    from app.modules.vehicles.services import (
+        _apply_collision_count_to_staging,
+        _copy_rows_to_staging,
+        _create_staging_table,
+    )
+
+    psycopg_dsn = _psycopg_dsn_from_sqlalchemy_url(async_test_db_url)
+    column_order, column_types = _vs_column_order_and_types()
+    snapshot_date = date(2026, 4, 1)
+
+    rows = [
+        _make_row(
+            snapshot_date=snapshot_date,
+            row_hash=bytes([i] * 32),
+            soft_identity_hash=bytes([i + 50] * 32),  # all distinct
+        )
+        for i in range(5)
+    ]
+
+    async with await psycopg.AsyncConnection.connect(psycopg_dsn) as psy_conn:
+        async with psy_conn.cursor() as cur:
+            await cur.execute("BEGIN")
+
+        table_name = await _create_staging_table(psy_conn, snapshot_date)
+
+        await _copy_rows_to_staging(
+            psy_conn,
+            table_name,
+            _aiter_from_list(rows),
+            column_order=column_order,
+            column_types=column_types,
+        )
+
+        rowcount = await _apply_collision_count_to_staging(psy_conn, table_name)
+        # All 5 rows updated (each gets count=1 — UPDATE still touches them
+        # because the WHERE join matches every row).
+        assert rowcount == 5, f"expected 5 rows updated; got {rowcount}"
+
+        async with psy_conn.cursor() as cur:
+            await cur.execute(
+                f"SELECT soft_identity_collision_count FROM {table_name} "  # noqa: S608
+                f"ORDER BY soft_identity_hash"
+            )
+            counts = [row[0] for row in await cur.fetchall()]
+
+        assert counts == [1, 1, 1, 1, 1], (
+            f"all 5 distinct rows should have count=1; got {counts}"
+        )
+
+        await psy_conn.rollback()
+
+
+@pytest.mark.asyncio
+async def test_apply_collision_count_to_staging_collision_group(
+    async_test_engine,
+    async_test_db_url: str,
+) -> None:
+    """T06 — 3 rows sharing one hash get count=3; 2 distinct rows get count=1.
+
+    The canonical test case: a 3-row collision group + 2 unique rows.
+    Asserts the count distribution matches the cardinality of each hash's
+    group exactly (the legacy semantic the GROUP BY pass replaces).
+    """
+    _ = async_test_engine
+
+    from app.modules.vehicles.services import (
+        _apply_collision_count_to_staging,
+        _copy_rows_to_staging,
+        _create_staging_table,
+    )
+
+    psycopg_dsn = _psycopg_dsn_from_sqlalchemy_url(async_test_db_url)
+    column_order, column_types = _vs_column_order_and_types()
+    snapshot_date = date(2026, 4, 1)
+
+    shared_soft = bytes([42] * 32)
+    rows = [
+        # 3-row collision group on the same soft_identity_hash.
+        _make_row(
+            snapshot_date=snapshot_date,
+            row_hash=bytes([i] * 32),
+            soft_identity_hash=shared_soft,
+        )
+        for i in range(3)
+    ] + [
+        # Two distinct unique rows.
+        _make_row(
+            snapshot_date=snapshot_date,
+            row_hash=bytes([100] * 32),
+            soft_identity_hash=bytes([200] * 32),
+        ),
+        _make_row(
+            snapshot_date=snapshot_date,
+            row_hash=bytes([101] * 32),
+            soft_identity_hash=bytes([201] * 32),
+        ),
+    ]
+
+    async with await psycopg.AsyncConnection.connect(psycopg_dsn) as psy_conn:
+        async with psy_conn.cursor() as cur:
+            await cur.execute("BEGIN")
+
+        table_name = await _create_staging_table(psy_conn, snapshot_date)
+
+        await _copy_rows_to_staging(
+            psy_conn,
+            table_name,
+            _aiter_from_list(rows),
+            column_order=column_order,
+            column_types=column_types,
+        )
+
+        rowcount = await _apply_collision_count_to_staging(psy_conn, table_name)
+        assert rowcount == 5, f"expected 5 rows updated; got {rowcount}"
+
+        async with psy_conn.cursor() as cur:
+            await cur.execute(
+                f"SELECT soft_identity_hash, soft_identity_collision_count "  # noqa: S608
+                f"FROM {table_name} ORDER BY row_hash"
+            )
+            results = [(bytes(r[0]), r[1]) for r in await cur.fetchall()]
+
+        # Verify the 3-row group has count=3 each.
+        group_counts = [c for h, c in results if h == shared_soft]
+        assert group_counts == [3, 3, 3], (
+            f"3-row collision group should each have count=3; got {group_counts}"
+        )
+
+        # Verify the 2 distinct rows have count=1 each.
+        unique_counts = [c for h, c in results if h != shared_soft]
+        assert unique_counts == [1, 1], (
+            f"2 distinct rows should each have count=1; got {unique_counts}"
+        )
+
+        await psy_conn.rollback()
+
+
+@pytest.mark.asyncio
+async def test_apply_collision_count_to_staging_mixed_cardinality(
+    async_test_engine,
+    async_test_db_url: str,
+) -> None:
+    """T06 — mixed cardinality: 1 unique + 1 pair (count=2) + 1 quad (count=4).
+
+    Seven rows total spread across three groups of cardinality 1, 2, 4.
+    Pins the GROUP BY semantic across multiple groups simultaneously —
+    the multiset of counts must be ``{1, 2, 2, 4, 4, 4, 4}`` regardless
+    of physical row order.
+    """
+    _ = async_test_engine
+
+    from app.modules.vehicles.services import (
+        _apply_collision_count_to_staging,
+        _copy_rows_to_staging,
+        _create_staging_table,
+    )
+
+    psycopg_dsn = _psycopg_dsn_from_sqlalchemy_url(async_test_db_url)
+    column_order, column_types = _vs_column_order_and_types()
+    snapshot_date = date(2026, 4, 1)
+
+    unique_soft = bytes([10] * 32)
+    pair_soft = bytes([20] * 32)
+    quad_soft = bytes([30] * 32)
+
+    rows: list[dict[str, Any]] = []
+    # 1 unique
+    rows.append(
+        _make_row(
+            snapshot_date=snapshot_date,
+            row_hash=bytes([1] * 32),
+            soft_identity_hash=unique_soft,
+        )
+    )
+    # 1 pair (count=2)
+    for i in range(2, 4):
+        rows.append(
+            _make_row(
+                snapshot_date=snapshot_date,
+                row_hash=bytes([i] * 32),
+                soft_identity_hash=pair_soft,
+            )
+        )
+    # 1 quad (count=4)
+    for i in range(4, 8):
+        rows.append(
+            _make_row(
+                snapshot_date=snapshot_date,
+                row_hash=bytes([i] * 32),
+                soft_identity_hash=quad_soft,
+            )
+        )
+
+    assert len(rows) == 7
+
+    async with await psycopg.AsyncConnection.connect(psycopg_dsn) as psy_conn:
+        async with psy_conn.cursor() as cur:
+            await cur.execute("BEGIN")
+
+        table_name = await _create_staging_table(psy_conn, snapshot_date)
+
+        await _copy_rows_to_staging(
+            psy_conn,
+            table_name,
+            _aiter_from_list(rows),
+            column_order=column_order,
+            column_types=column_types,
+        )
+
+        rowcount = await _apply_collision_count_to_staging(psy_conn, table_name)
+        assert rowcount == 7, f"expected 7 rows updated; got {rowcount}"
+
+        async with psy_conn.cursor() as cur:
+            await cur.execute(
+                f"SELECT soft_identity_hash, soft_identity_collision_count "  # noqa: S608
+                f"FROM {table_name}"
+            )
+            results = [(bytes(r[0]), r[1]) for r in await cur.fetchall()]
+
+        # Sorted multiset of counts: 1, 2, 2, 4, 4, 4, 4.
+        counts_sorted = sorted(c for _, c in results)
+        assert counts_sorted == [1, 2, 2, 4, 4, 4, 4], (
+            f"expected counts multiset [1,2,2,4,4,4,4]; got {counts_sorted}"
+        )
+
+        # Per-group assertions, regardless of physical row order.
+        unique_counts = [c for h, c in results if h == unique_soft]
+        pair_counts = [c for h, c in results if h == pair_soft]
+        quad_counts = [c for h, c in results if h == quad_soft]
+        assert unique_counts == [1]
+        assert pair_counts == [2, 2]
+        assert quad_counts == [4, 4, 4, 4]
+
+        await psy_conn.rollback()
+
+
+@pytest.mark.asyncio
+async def test_apply_collision_count_to_staging_empty(
+    async_test_engine,
+    async_test_db_url: str,
+) -> None:
+    """T06 — running the helper on an empty staging table returns 0, no error.
+
+    Edge case: an empty staging table (e.g. CSV with all-skipped rows)
+    must not crash the GROUP BY pass. The UPDATE simply touches no rows.
+    """
+    _ = async_test_engine
+
+    from app.modules.vehicles.services import (
+        _apply_collision_count_to_staging,
+        _create_staging_table,
+    )
+
+    psycopg_dsn = _psycopg_dsn_from_sqlalchemy_url(async_test_db_url)
+    snapshot_date = date(2026, 4, 1)
+
+    async with await psycopg.AsyncConnection.connect(psycopg_dsn) as psy_conn:
+        async with psy_conn.cursor() as cur:
+            await cur.execute("BEGIN")
+
+        table_name = await _create_staging_table(psy_conn, snapshot_date)
+
+        rowcount = await _apply_collision_count_to_staging(psy_conn, table_name)
+        assert rowcount == 0, f"empty staging should produce 0 updates; got {rowcount}"
+
+        await psy_conn.rollback()
+
+
+@pytest.mark.asyncio
+async def test_apply_collision_count_to_staging_idempotent(
+    async_test_engine,
+    async_test_db_url: str,
+) -> None:
+    """T06 — calling the helper twice on the same staging produces the same counts.
+
+    The UPDATE recomputes counts from the underlying ``soft_identity_hash``
+    distribution each time, never from the existing column value. Running
+    it twice MUST produce identical post-state — important for retry
+    semantics inside the COPY transaction. Same idempotency property the
+    legacy ``apply_collision_count_pass`` documents.
+    """
+    _ = async_test_engine
+
+    from app.modules.vehicles.services import (
+        _apply_collision_count_to_staging,
+        _copy_rows_to_staging,
+        _create_staging_table,
+    )
+
+    psycopg_dsn = _psycopg_dsn_from_sqlalchemy_url(async_test_db_url)
+    column_order, column_types = _vs_column_order_and_types()
+    snapshot_date = date(2026, 4, 1)
+
+    shared = bytes([99] * 32)
+    rows = [
+        _make_row(
+            snapshot_date=snapshot_date,
+            row_hash=bytes([i] * 32),
+            soft_identity_hash=shared,
+        )
+        for i in range(3)
+    ] + [
+        _make_row(
+            snapshot_date=snapshot_date,
+            row_hash=bytes([10] * 32),
+            soft_identity_hash=bytes([11] * 32),
+        )
+    ]
+
+    async with await psycopg.AsyncConnection.connect(psycopg_dsn) as psy_conn:
+        async with psy_conn.cursor() as cur:
+            await cur.execute("BEGIN")
+
+        table_name = await _create_staging_table(psy_conn, snapshot_date)
+
+        await _copy_rows_to_staging(
+            psy_conn,
+            table_name,
+            _aiter_from_list(rows),
+            column_order=column_order,
+            column_types=column_types,
+        )
+
+        # First pass.
+        first_rowcount = await _apply_collision_count_to_staging(psy_conn, table_name)
+        async with psy_conn.cursor() as cur:
+            await cur.execute(
+                f"SELECT row_hash, soft_identity_collision_count "  # noqa: S608
+                f"FROM {table_name} ORDER BY row_hash"
+            )
+            first_state = [(bytes(r[0]), r[1]) for r in await cur.fetchall()]
+
+        # Second pass.
+        second_rowcount = await _apply_collision_count_to_staging(psy_conn, table_name)
+        async with psy_conn.cursor() as cur:
+            await cur.execute(
+                f"SELECT row_hash, soft_identity_collision_count "  # noqa: S608
+                f"FROM {table_name} ORDER BY row_hash"
+            )
+            second_state = [(bytes(r[0]), r[1]) for r in await cur.fetchall()]
+
+        # Same number of rows updated each time (UPDATE touches all rows
+        # whose join finds a sub-row, which is every row).
+        assert first_rowcount == 4
+        assert second_rowcount == 4
+        # Identical post-state — confirms idempotency.
+        assert first_state == second_state, (
+            f"second pass must produce same state as first; "
+            f"first={first_state}, second={second_state}"
+        )
+
+        await psy_conn.rollback()
