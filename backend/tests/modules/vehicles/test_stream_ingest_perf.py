@@ -31,7 +31,7 @@ same correction T01 + T02 made.
 from __future__ import annotations
 
 from datetime import date
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, patch
 
 import psycopg
@@ -572,3 +572,410 @@ def test_index_ddl_constant() -> None:
             f"DDL for {name!r} must reference vehicle_snapshots; got {ddl!r}"
         )
         assert name in ddl, f"DDL for {name!r} must include the index name; got {ddl!r}"
+
+
+# ---------------------------------------------------------------------------
+# T05 — psycopg async binary COPY into staging.
+# ---------------------------------------------------------------------------
+#
+# Per ``data-ingestion-tp-perf`` tasks.md T05 + design.md §"Architecture",
+# ``_copy_rows_to_staging`` streams already-resolved row dicts into the
+# staging table created by ``_create_staging_table`` (T04) via psycopg's
+# binary COPY API. The helper is intentionally low-level — its caller (T08
+# orchestrator) does CSV parsing, hash computation, and lookup-FK resolution
+# UPSTREAM and feeds rows in as plain dicts. T05's job is the wire-protocol
+# layer only.
+#
+# The T01 prototype proved a load-bearing finding: ``copy.set_types([...])``
+# MUST be called BEFORE ``copy.write_row(...)`` on a binary COPY. Without
+# it, psycopg raises ``ProtocolViolation: insufficient data left in
+# message`` on the very first row. The helper takes ``column_types`` as a
+# kwarg in the same order as ``column_order`` so the orchestrator can
+# derive both lists from ``VehicleSnapshot.__table__.columns`` in one pass.
+
+
+def _vs_column_order_and_types() -> tuple[list[str], list[str]]:
+    """Derive ``(column_order, column_types)`` from the ORM model.
+
+    The staging table column order matches
+    ``VehicleSnapshot.__table__.columns`` 1:1 (T04's
+    ``_staging_columns_ddl`` iterates the same way), so both the COPY
+    column-list and ``copy.set_types(...)`` use the same order.
+    """
+    from app.modules.vehicles.services import _sqlalchemy_to_psycopg_type
+
+    cols = list(VehicleSnapshot.__table__.columns)
+    order = [c.name for c in cols]
+    types = [_sqlalchemy_to_psycopg_type(c) for c in cols]
+    return order, types
+
+
+def _make_row(
+    *,
+    snapshot_date: date,
+    row_hash: bytes,
+    soft_identity_hash: bytes,
+    is_anonymized: bool = False,
+    apskritis_id: int | None = 1,
+    gamybos_metai: int | None = 2020,
+    pirm_reg_data_lt: date | None = None,
+    galia_elektr: float | None = None,
+    marke: str | None = "TEST",
+) -> dict[str, Any]:
+    """Build a fully-shaped row dict matching VehicleSnapshot's columns.
+
+    All columns must be present (psycopg binary COPY needs every column
+    in the COPY column list). Most are NULL by default; the test passes
+    in only the values it asserts on.
+    """
+    out: dict[str, Any] = {col.name: None for col in VehicleSnapshot.__table__.columns}
+    out["snapshot_date"] = snapshot_date
+    out["row_hash"] = row_hash
+    out["soft_identity_hash"] = soft_identity_hash
+    out["is_anonymized"] = is_anonymized
+    out["soft_identity_collision_count"] = 1
+    out["apskritis_id"] = apskritis_id
+    out["gamybos_metai"] = gamybos_metai
+    out["pirm_reg_data_lt"] = pirm_reg_data_lt
+    out["galia_elektr"] = galia_elektr
+    out["marke"] = marke
+    return out
+
+
+async def _aiter_from_list(
+    items: list[dict[str, Any]],
+):
+    """Wrap a list of row dicts as an async iterator."""
+    for item in items:
+        yield item
+
+
+def test_sqlalchemy_to_psycopg_type_mapping() -> None:
+    """T05 — the SA→psycopg type mapper produces the expected strings.
+
+    Asserts the mapping for representative columns spanning every
+    bucket in design.md § "Data model" (bigint / int / float / text /
+    date / boolean / bytea). The orchestrator calls this on every
+    ``VehicleSnapshot.__table__.columns`` entry to assemble the
+    ``column_types`` list passed to ``copy.set_types([...])``; a
+    miss-mapped column would surface as a binary-COPY
+    ``ProtocolViolation`` at runtime, so locking the table here in
+    a fast unit test is high-leverage.
+    """
+    from app.modules.vehicles.services import _sqlalchemy_to_psycopg_type
+
+    cols = {c.name: c for c in VehicleSnapshot.__table__.columns}
+
+    # BigInteger → int8
+    assert _sqlalchemy_to_psycopg_type(cols["gamybos_metai"]) == "int8"
+    assert _sqlalchemy_to_psycopg_type(cols["nuosava_mase"]) == "int8"
+
+    # Integer (lookup FKs + derived) → int4
+    assert _sqlalchemy_to_psycopg_type(cols["apskritis_id"]) == "int4"
+    assert _sqlalchemy_to_psycopg_type(cols["vehicle_age_years"]) == "int4"
+    assert _sqlalchemy_to_psycopg_type(cols["soft_identity_collision_count"]) == "int4"
+
+    # Float → float8
+    assert _sqlalchemy_to_psycopg_type(cols["galia_elektr"]) == "float8"
+
+    # String → text
+    assert _sqlalchemy_to_psycopg_type(cols["marke"]) == "text"
+
+    # Date → date
+    assert _sqlalchemy_to_psycopg_type(cols["pirm_reg_data_lt"]) == "date"
+    assert _sqlalchemy_to_psycopg_type(cols["snapshot_date"]) == "date"
+
+    # Boolean → bool
+    assert _sqlalchemy_to_psycopg_type(cols["is_anonymized"]) == "bool"
+    assert _sqlalchemy_to_psycopg_type(cols["imported_as_used"]) == "bool"
+
+    # LargeBinary → bytea
+    assert _sqlalchemy_to_psycopg_type(cols["row_hash"]) == "bytea"
+    assert _sqlalchemy_to_psycopg_type(cols["soft_identity_hash"]) == "bytea"
+
+
+@pytest.mark.asyncio
+async def test_copy_rows_to_staging_happy_path(
+    async_test_engine,
+    async_test_db_url: str,
+) -> None:
+    """T05 — ``_copy_rows_to_staging`` streams 10 rows into the staging table.
+
+    Builds 10 fake row dicts with deterministic hashes and a mix of
+    typed values (bigint, int, date, bytea, text, bool), opens a
+    psycopg connection, creates the staging table via T04's helper,
+    calls the T05 helper, and asserts:
+
+    1. The helper returns the row count (10).
+    2. SELECT COUNT(*) on staging is 10.
+    3. Spot-checks: ``row_hash`` is byte-identical to what was sent;
+       ``gamybos_metai`` is the expected int; ``apskritis_id`` is the
+       expected int FK; ``pirm_reg_data_lt`` round-trips as a
+       ``datetime.date``.
+
+    No commit — leaves the staging table alive inside the txn for the
+    SELECT (rolled back at the end).
+    """
+    _ = async_test_engine
+
+    from app.modules.vehicles.services import (
+        _copy_rows_to_staging,
+        _create_staging_table,
+    )
+
+    psycopg_dsn = _psycopg_dsn_from_sqlalchemy_url(async_test_db_url)
+    column_order, column_types = _vs_column_order_and_types()
+    snapshot_date = date(2026, 4, 1)
+
+    rows = [
+        _make_row(
+            snapshot_date=snapshot_date,
+            row_hash=bytes([i] * 32),
+            soft_identity_hash=bytes([i + 100] * 32),
+            apskritis_id=(i % 3) + 1,
+            gamybos_metai=2000 + i,
+            pirm_reg_data_lt=date(2024, 1, (i % 28) + 1),
+            galia_elektr=10.5 + i,
+            marke=f"MARKE_{i}",
+        )
+        for i in range(10)
+    ]
+
+    async with await psycopg.AsyncConnection.connect(psycopg_dsn) as psy_conn:
+        async with psy_conn.cursor() as cur:
+            await cur.execute("BEGIN")
+
+        table_name = await _create_staging_table(psy_conn, snapshot_date)
+
+        copied = await _copy_rows_to_staging(
+            psy_conn,
+            table_name,
+            _aiter_from_list(rows),
+            column_order=column_order,
+            column_types=column_types,
+        )
+
+        assert copied == 10, f"expected 10 rows copied; got {copied}"
+
+        async with psy_conn.cursor() as cur:
+            await cur.execute(f"SELECT count(*) FROM {table_name}")  # noqa: S608
+            count_row = await cur.fetchone()
+            assert count_row is not None
+            assert count_row[0] == 10
+
+            # Spot-check row 3 (deterministic hash + int + date + text).
+            sql_spot = (
+                f"SELECT row_hash, soft_identity_hash, apskritis_id, "  # noqa: S608
+                f"gamybos_metai, pirm_reg_data_lt, marke, is_anonymized, "
+                f"galia_elektr "
+                f"FROM {table_name} "
+                f"WHERE gamybos_metai = %s"
+            )
+            await cur.execute(sql_spot, (2003,))
+            sample = await cur.fetchone()
+            assert sample is not None
+            (
+                row_hash_back,
+                soft_back,
+                apsk_back,
+                year_back,
+                date_back,
+                marke_back,
+                anon_back,
+                galia_back,
+            ) = sample
+            # bytea round-trip — exact same 32 bytes.
+            assert bytes(row_hash_back) == bytes([3] * 32)
+            assert bytes(soft_back) == bytes([103] * 32)
+            assert apsk_back == (3 % 3) + 1  # = 1
+            assert year_back == 2003
+            assert date_back == date(2024, 1, 4)
+            assert marke_back == "MARKE_3"
+            assert anon_back is False
+            assert galia_back == pytest.approx(13.5)
+
+        await psy_conn.rollback()
+
+
+@pytest.mark.asyncio
+async def test_copy_rows_to_staging_bytea_roundtrip(
+    async_test_engine,
+    async_test_db_url: str,
+) -> None:
+    """T05 — bytea hash columns round-trip byte-identically through binary COPY.
+
+    REQ-COPY locks binary format for the two SHA-256 hash columns to
+    avoid the hex-encode trip. The T01 prototype proved binary COPY of
+    ``bytea`` works on a single row; this test pins the same contract
+    when the COPY is driven by ``_copy_rows_to_staging`` against the
+    real staging-table column shape.
+    """
+    _ = async_test_engine
+
+    from app.modules.vehicles.services import (
+        _copy_rows_to_staging,
+        _create_staging_table,
+    )
+
+    psycopg_dsn = _psycopg_dsn_from_sqlalchemy_url(async_test_db_url)
+    column_order, column_types = _vs_column_order_and_types()
+    snapshot_date = date(2026, 4, 1)
+
+    # Two distinct, non-trivial hash patterns spanning the full byte range.
+    row_hash_in = bytes(range(32))  # 0x00..0x1f
+    soft_in = bytes(range(255, 223, -1))  # 0xff..0xe0
+
+    row = _make_row(
+        snapshot_date=snapshot_date,
+        row_hash=row_hash_in,
+        soft_identity_hash=soft_in,
+    )
+
+    async with await psycopg.AsyncConnection.connect(psycopg_dsn) as psy_conn:
+        async with psy_conn.cursor() as cur:
+            await cur.execute("BEGIN")
+
+        table_name = await _create_staging_table(psy_conn, snapshot_date)
+
+        await _copy_rows_to_staging(
+            psy_conn,
+            table_name,
+            _aiter_from_list([row]),
+            column_order=column_order,
+            column_types=column_types,
+        )
+
+        async with psy_conn.cursor() as cur:
+            await cur.execute(
+                f"SELECT row_hash, soft_identity_hash FROM {table_name}"  # noqa: S608
+            )
+            sample = await cur.fetchone()
+            assert sample is not None
+            row_hash_back = bytes(sample[0])
+            soft_back = bytes(sample[1])
+            assert row_hash_back == row_hash_in, (
+                f"row_hash bytea round-trip failed: sent {row_hash_in!r}, "
+                f"got {row_hash_back!r}"
+            )
+            assert soft_back == soft_in, (
+                f"soft_identity_hash bytea round-trip failed: "
+                f"sent {soft_in!r}, got {soft_back!r}"
+            )
+            assert len(row_hash_back) == 32
+            assert len(soft_back) == 32
+
+        await psy_conn.rollback()
+
+
+@pytest.mark.asyncio
+async def test_copy_rows_to_staging_null_handling(
+    async_test_engine,
+    async_test_db_url: str,
+) -> None:
+    """T05 — NULL values for FK / typed columns round-trip as SQL NULL.
+
+    The staging table has NULL-able lookup-FK columns + NULL-able
+    typed columns; rows with ``None`` for those fields must come back
+    as SQL NULL (NOT zero-length string, NOT 0, NOT empty bytes).
+    Confirms psycopg's binary encoder emits the proper -1 length
+    prefix for NULL fields under each of the type buckets we use.
+    """
+    _ = async_test_engine
+
+    from app.modules.vehicles.services import (
+        _copy_rows_to_staging,
+        _create_staging_table,
+    )
+
+    psycopg_dsn = _psycopg_dsn_from_sqlalchemy_url(async_test_db_url)
+    column_order, column_types = _vs_column_order_and_types()
+    snapshot_date = date(2026, 4, 1)
+
+    row = _make_row(
+        snapshot_date=snapshot_date,
+        row_hash=bytes([1] * 32),
+        soft_identity_hash=bytes([2] * 32),
+        apskritis_id=None,
+        gamybos_metai=None,
+        pirm_reg_data_lt=None,
+        galia_elektr=None,
+        marke=None,
+    )
+
+    async with await psycopg.AsyncConnection.connect(psycopg_dsn) as psy_conn:
+        async with psy_conn.cursor() as cur:
+            await cur.execute("BEGIN")
+
+        table_name = await _create_staging_table(psy_conn, snapshot_date)
+
+        await _copy_rows_to_staging(
+            psy_conn,
+            table_name,
+            _aiter_from_list([row]),
+            column_order=column_order,
+            column_types=column_types,
+        )
+
+        async with psy_conn.cursor() as cur:
+            sql_null = (
+                f"SELECT apskritis_id, gamybos_metai, pirm_reg_data_lt, "  # noqa: S608
+                f"galia_elektr, marke FROM {table_name}"
+            )
+            await cur.execute(sql_null)
+            sample = await cur.fetchone()
+            assert sample is not None
+            apsk, year, lt_date, galia, marke = sample
+            assert apsk is None, f"FK NULL round-trip failed: got {apsk!r}"
+            assert year is None, f"bigint NULL round-trip failed: got {year!r}"
+            assert lt_date is None, f"date NULL round-trip failed: got {lt_date!r}"
+            assert galia is None, f"float NULL round-trip failed: got {galia!r}"
+            assert marke is None, f"text NULL round-trip failed: got {marke!r}"
+
+        await psy_conn.rollback()
+
+
+@pytest.mark.asyncio
+async def test_copy_rows_to_staging_empty_stream(
+    async_test_engine,
+    async_test_db_url: str,
+) -> None:
+    """T05 — passing an empty async iterator returns 0 with no error.
+
+    Edge case: an empty CSV (or a CSV where every row was skipped
+    upstream) must not crash the COPY phase. The helper opens the
+    COPY command, writes no rows, closes it cleanly, returns 0.
+    """
+    _ = async_test_engine
+
+    from app.modules.vehicles.services import (
+        _copy_rows_to_staging,
+        _create_staging_table,
+    )
+
+    psycopg_dsn = _psycopg_dsn_from_sqlalchemy_url(async_test_db_url)
+    column_order, column_types = _vs_column_order_and_types()
+    snapshot_date = date(2026, 4, 1)
+
+    async with await psycopg.AsyncConnection.connect(psycopg_dsn) as psy_conn:
+        async with psy_conn.cursor() as cur:
+            await cur.execute("BEGIN")
+
+        table_name = await _create_staging_table(psy_conn, snapshot_date)
+
+        copied = await _copy_rows_to_staging(
+            psy_conn,
+            table_name,
+            _aiter_from_list([]),
+            column_order=column_order,
+            column_types=column_types,
+        )
+
+        assert copied == 0
+
+        async with psy_conn.cursor() as cur:
+            await cur.execute(f"SELECT count(*) FROM {table_name}")  # noqa: S608
+            count_row = await cur.fetchone()
+            assert count_row is not None
+            assert count_row[0] == 0
+
+        await psy_conn.rollback()

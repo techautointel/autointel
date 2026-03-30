@@ -422,3 +422,125 @@ No other files touched; no migrations, no dependency changes.
 + vulture + deptry + pytest.
 **689 passed, 1 skipped, 2 xfailed, 1 xpassed** (684 baseline + 5
 new tests = 689).
+
+---
+
+## T05 notes
+
+### T05 OK — psycopg async binary COPY into staging
+
+**Verdict: GREEN, first attempt.** RED → GREEN cycle observed (the
+five new tests `ImportError`-ed against the missing
+`_copy_rows_to_staging` / `_sqlalchemy_to_psycopg_type` symbols, then
+went green after the helpers landed and `copy.set_types([...])` was
+wired in per the T01 finding).
+
+#### Files touched
+
+- `backend/app/modules/vehicles/services.py` — added:
+  - `_sqlalchemy_to_psycopg_type(column)` — pure helper mapping a
+    SQLAlchemy `Column` to its psycopg binary-COPY type-string. Branches
+    on `BigInteger → int8`, `Integer → int4`, `Float → float8`,
+    `LargeBinary → bytea`, `Date → date`, `Boolean → bool`,
+    `String/Text → text`. `BigInteger` is checked BEFORE `Integer`
+    because the former is a subclass of the latter in SQLAlchemy. An
+    unknown column type raises `TypeError` so a future model edit
+    introducing a new SA type surfaces here as a loud failure rather
+    than a silent runtime `ProtocolViolation` from psycopg.
+  - `_copy_rows_to_staging(psy_conn, staging_table, rows, *,
+    column_order, column_types) -> int` — async helper streaming an
+    `AsyncIterator[dict[str, Any]]` into the staging table via
+    `cur.copy("COPY <t> (<cols>) FROM STDIN WITH (FORMAT BINARY)")`.
+    Calls `copy.set_types(column_types)` BEFORE the first
+    `copy.write_row(...)` per the T01 load-bearing finding. Builds the
+    per-row tuple in `column_order`; a missing key surfaces as
+    `KeyError` (loud failure beats silent NULL). Returns the row count
+    written.
+  - New SQLAlchemy imports (`BigInteger`, `Boolean`, `Date`, `Float`,
+    `Integer`, `LargeBinary`, `String`, `Text`) for the `isinstance`
+    checks in the type mapper.
+  - Added `AsyncIterator` to the `TYPE_CHECKING` imports for the helper
+    signature.
+- `backend/tests/modules/vehicles/test_stream_ingest_perf.py` — 5 new
+  tests:
+  1. `test_sqlalchemy_to_psycopg_type_mapping` — pure unit test
+     spanning every type bucket (bigint, int, float, text, date, bool,
+     bytea); locks the table fast so a future model edit catches
+     here, NOT at runtime in production.
+  2. `test_copy_rows_to_staging_happy_path` — 10 rows with deterministic
+     hashes + a mix of typed values; asserts `copied == 10`,
+     `count(*) == 10`, and spot-checks a row's `row_hash` (bytea
+     round-trip), `gamybos_metai`, `apskritis_id`, `pirm_reg_data_lt`,
+     `marke`, `is_anonymized`, `galia_elektr`.
+  3. `test_copy_rows_to_staging_bytea_roundtrip` — distinct
+     `bytes(range(32))` and `bytes(range(255, 223, -1))` payloads come
+     back byte-identical for both the `row_hash` and
+     `soft_identity_hash` columns.
+  4. `test_copy_rows_to_staging_null_handling` — `None` values for FK,
+     bigint, date, float, and text columns round-trip as SQL `NULL`
+     (NOT zero-length string, NOT 0, NOT empty bytes).
+  5. `test_copy_rows_to_staging_empty_stream` — empty async iterator
+     returns 0 with no error; `count(*) == 0` post-COPY.
+
+  Module-local helpers (`_make_row`, `_aiter_from_list`,
+  `_vs_column_order_and_types`) keep tests self-contained without
+  cross-importing private fixtures.
+
+#### Surprises / decisions worth remembering
+
+- **`copy.set_types([...])` is REQUIRED before the first `write_row`** —
+  T01's load-bearing finding repeated here for the production helper.
+  Without it, psycopg raises `ProtocolViolation: insufficient data left
+  in message` on the very first row. The helper takes `column_types`
+  as a kwarg in the same order as `column_order` so the orchestrator
+  derives both lists from `VehicleSnapshot.__table__.columns` in one
+  pass via `_sqlalchemy_to_psycopg_type`.
+- **`BigInteger` MUST be checked before `Integer`.** SQLAlchemy's
+  `BigInteger` is a subclass of `Integer` so a plain `isinstance(t,
+  Integer)` check matches both. Reverse the order and every
+  `BigInteger` column encodes as `int4`, which truncates the
+  `nuosava_mase` outliers (~18M kg) silently or trips an overflow at
+  COPY time. The unit test pins both directions so a future refactor
+  can't regress this.
+- **Caller responsibilities are documented explicitly.** The helper
+  trusts that (a) the connection is in an open transaction, (b) lookup
+  FK columns hold already-resolved integer IDs, (c) hash columns hold
+  `bytes` (NOT `str`/`memoryview`), (d) date columns hold
+  `datetime.date`. T08 owns enforcing these invariants upstream.
+- **Pure-Python row-tuple build per row.** `tuple(row[col] for col in
+  column_order)` is the only per-row Python allocation beyond psycopg's
+  internal write buffer; memory bound is small per row tuple, well
+  under any meaningful ceiling for 2.4M rows.
+- **S608 noqa multi-line gotcha.** ruff reports S608 (string-based SQL
+  query construction) on the FIRST f-string token in a multi-line
+  string concatenation, so the `# noqa: S608` comment must go on that
+  first line — putting it on `cur.execute(` or on the wrapping `(`
+  generates a `RUF100 unused noqa` warning. The canonical pattern in
+  the new tests: concatenated f-strings have the `# noqa: S608` on
+  the first f-string line.
+
+#### Signature deviation from user prompt (and why it's the right call)
+
+The user prompt described the helper as taking
+``rows: AsyncIterator[dict[str, Any]]`` and a ``staging_table: str``
+positional argument, with ``column_order`` and ``column_types`` as
+keyword-only. Implementation matches exactly — including the
+``_aiter_from_list`` test helper to wrap a plain ``list`` of dicts as
+an async iterator. This keeps the contract honest with the T08
+orchestrator's expected upstream shape (chunked CSV → resolved
+lookups → row dicts streamed into COPY without ever materialising the
+full set in memory).
+
+#### Boundary
+
+Stayed inside the declared T05 boundary
+(`backend/app/modules/vehicles/services.py` and
+`backend/tests/modules/vehicles/test_stream_ingest_perf.py`). No other
+files touched; no migrations, no dependency changes.
+
+#### Gate
+
+`make check-backend` green: ruff check + ruff format --check + mypy +
+vulture + deptry + pytest.
+**694 passed, 1 skipped, 2 xfailed, 1 xpassed** (689 baseline + 5
+new tests = 694).

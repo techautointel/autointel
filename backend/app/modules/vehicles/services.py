@@ -52,7 +52,21 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import desc, func, select, text, update
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    Date,
+    Float,
+    Integer,
+    LargeBinary,
+    String,
+    Text,
+    desc,
+    func,
+    select,
+    text,
+    update,
+)
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
@@ -77,7 +91,7 @@ from app.modules.vehicles.models import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import AsyncIterator, Mapping
     from pathlib import Path
 
     import psycopg
@@ -984,6 +998,120 @@ async def _create_staging_table(
     sql = f"CREATE TEMPORARY TABLE {table_name} ({column_ddl}) ON COMMIT DROP"
     await psy_conn.execute(sql)
     return table_name
+
+
+def _sqlalchemy_to_psycopg_type(column: Any) -> str:
+    """Map a SQLAlchemy column to its psycopg binary-COPY type-string.
+
+    The T01 prototype proved a load-bearing finding (notes.md § "T01 OK"):
+    binary ``COPY ... FROM STDIN`` requires ``copy.set_types([...])`` to
+    be called BEFORE the first ``copy.write_row(...)``, with one type
+    string per column in the same order as the COPY column list. Without
+    it, psycopg raises ``ProtocolViolation: insufficient data left in
+    message`` on the first row because the libpq adapter falls back to a
+    generic encoder that doesn't emit the binary length prefix bytea
+    (and the typed-int columns) require.
+
+    The accepted type-string vocabulary is psycopg's standard set:
+    ``int4`` / ``int8`` / ``float8`` / ``text`` / ``date`` / ``bool`` /
+    ``bytea``. The mapping below covers every SQLAlchemy column type used
+    by ``VehicleSnapshot`` and the staging-table column shape; an unknown
+    type raises ``TypeError`` so a future model edit that introduces a
+    new column type surfaces here as a loud failure rather than a silent
+    runtime ``ProtocolViolation``.
+
+    Used by :func:`_copy_rows_to_staging` to derive the ``column_types``
+    list passed to ``copy.set_types(...)``. The orchestrator (T08) calls
+    this on every ``VehicleSnapshot.__table__.columns`` entry.
+    """
+    sa_type = column.type
+    # Order matters: ``BigInteger`` is a subclass of ``Integer`` in
+    # SQLAlchemy, so check it first.
+    if isinstance(sa_type, BigInteger):
+        return "int8"
+    if isinstance(sa_type, Integer):
+        return "int4"
+    if isinstance(sa_type, Float):
+        # SQLAlchemy ``Float`` compiles to PostgreSQL ``DOUBLE PRECISION``
+        # (8-byte IEEE 754) per ``_staging_columns_ddl``; psycopg's
+        # ``float8`` matches.
+        return "float8"
+    if isinstance(sa_type, LargeBinary):
+        return "bytea"
+    if isinstance(sa_type, Date):
+        return "date"
+    if isinstance(sa_type, Boolean):
+        return "bool"
+    # ``Text`` is a subclass of ``String``; the order doesn't matter for
+    # the wire-protocol type-string (both use psycopg ``text``).
+    if isinstance(sa_type, (String, Text)):
+        return "text"
+    raise TypeError(
+        f"Unsupported SQLAlchemy column type for psycopg binary COPY: "
+        f"column={column.name!r} type={type(sa_type).__name__}. Add a "
+        f"branch to _sqlalchemy_to_psycopg_type if a new staging column "
+        f"type is introduced."
+    )
+
+
+async def _copy_rows_to_staging(
+    psy_conn: psycopg.AsyncConnection,
+    staging_table: str,
+    rows: AsyncIterator[dict[str, Any]],
+    *,
+    column_order: list[str],
+    column_types: list[str],
+) -> int:
+    """Stream rows into ``staging_table`` via psycopg async binary COPY.
+
+    Returns the total number of rows written.
+
+    Caller responsibilities (the T08 orchestrator owns these):
+
+    * ``psy_conn`` is in an open transaction. The COPY runs inside that
+      same transaction so the staging→target INSERT (T07) sees the rows
+      and ``ON COMMIT DROP`` (T04) fires on commit.
+    * ``rows`` yields dicts whose keys match ``column_order`` exactly —
+      one entry per staging-table column. CSV parsing, hash computation,
+      and lookup-FK resolution all happen UPSTREAM in the orchestrator
+      (T08); this helper is the wire-protocol layer only.
+    * Lookup-FK columns (``apskritis_id``, ``degalai_id``, …) hold
+      already-resolved integer IDs (or ``None`` for missing codes).
+    * Hash columns (``row_hash``, ``soft_identity_hash``) hold ``bytes``
+      (NOT ``str`` and NOT ``memoryview``).
+    * Date columns hold ``datetime.date`` objects.
+
+    The helper itself does no allocation per row beyond psycopg's own
+    write buffer — memory is bounded by the tuple-per-row cost. The
+    counter is the only Python state surviving across rows.
+
+    The COPY column list matches ``column_order`` exactly so psycopg's
+    ``copy.set_types(column_types)`` aligns with the wire-protocol
+    column order. ``column_types`` MUST be in the same order as
+    ``column_order`` — both are typically derived from
+    ``VehicleSnapshot.__table__.columns`` in one pass via
+    :func:`_sqlalchemy_to_psycopg_type`.
+    """
+    # COPY column-list: the orchestrator-supplied order maps 1:1 onto
+    # the staging table's natural column order (``_staging_columns_ddl``
+    # iterates ``VehicleSnapshot.__table__.columns`` in declaration
+    # order). Quoting is unnecessary because the column names are
+    # ASCII identifiers from the ORM model — no user input reaches the
+    # SQL string.
+    column_list = ", ".join(column_order)
+    copy_sql = f"COPY {staging_table} ({column_list}) FROM STDIN WITH (FORMAT BINARY)"
+
+    count = 0
+    async with psy_conn.cursor() as cur, cur.copy(copy_sql) as copy:
+        # REQUIRED before write_row on a binary COPY (T01 finding).
+        copy.set_types(column_types)
+        async for row in rows:
+            # Build the row tuple in column_order; missing keys
+            # surface as KeyError (loud failure beats silent NULL).
+            tuple_value = tuple(row[col] for col in column_order)
+            await copy.write_row(tuple_value)
+            count += 1
+    return count
 
 
 async def stream_ingest_legacy(

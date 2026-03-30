@@ -157,7 +157,7 @@
 
 ## T05 — psycopg async binary COPY into staging
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `backend/app/modules/vehicles/services.py`,
   `backend/tests/vehicles/test_stream_ingest_perf.py`
 - **Depends**: T04
