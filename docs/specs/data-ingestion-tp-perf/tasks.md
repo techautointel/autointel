@@ -119,7 +119,7 @@
 
 ## T04 — Staging-table creation helper + `INDEX_DDL` constant
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `backend/app/modules/vehicles/services.py`,
   `backend/tests/vehicles/test_stream_ingest_perf.py`
 - **Depends**: T03
@@ -576,7 +576,23 @@ verdict) since it locks the rest of the design.
 
 ### T04 notes
 
-- (empty)
+- GREEN, first attempt. RED → GREEN cycle: 5 new tests imported
+  `_create_staging_table` / `INDEX_DDL`, got `ImportError`, then went
+  green after the helper + constant landed. Full evidence in
+  ``notes.md`` § "T04 OK".
+- **Deviation**: design.md says ``UNLOGGED ON COMMIT DROP`` but
+  Postgres rejects that combo (``ON COMMIT can only be used on
+  temporary tables``). Implementation uses
+  ``CREATE TEMPORARY TABLE``, which is already not WAL-logged —
+  same shape the T01 prototype validated. ``relpersistence='t'``,
+  not ``'u'`` (the user prompt's expected assertion was inverted;
+  notes.md documents the correction).
+- **Load-bearing finding for T07**: the 8-entry ``INDEX_DDL`` uses
+  plain ``CREATE INDEX`` (NOT ``CONCURRENTLY``) because the recreate
+  runs inside the same psycopg transaction as the staging→target
+  INSERT. CONCURRENTLY can't run inside a transaction block.
+- ``make check-backend`` green: 689 passed (684 baseline + 5 new
+  tests). No regressions.
 
 ### T05 notes
 

@@ -53,6 +53,7 @@ from datetime import date, datetime
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import desc, func, select, text, update
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.core.pagination import Page, paginate_query
@@ -79,6 +80,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
     from pathlib import Path
 
+    import psycopg
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from app.core.pagination import TableQuery
@@ -817,6 +819,171 @@ async def apply_collision_count_pass(
     # SQLAlchemy typeshed only declares it on ``CursorResult`` for DML.
     rowcount: int | None = getattr(result, "rowcount", None)
     return int(rowcount or 0)
+
+
+# --- COPY-pipeline staging helpers (data-ingestion-tp-perf T04+) ----------
+#
+# The new ``stream_ingest`` orchestrator (T08) pipes CSV rows through a
+# typed-match staging table on a dedicated ``psycopg.AsyncConnection``,
+# applies the GROUP BY collision-count UPDATE on that staging table, then
+# DROPs the 8 secondary indexes, INSERTs from staging into
+# ``vehicle_snapshots`` (``ON CONFLICT DO NOTHING``) and recreates the
+# indexes — see design.md §"Architecture" + §"Critical technical decision".
+#
+# All helpers below are private (underscore-prefixed) and operate on a
+# psycopg ``AsyncConnection`` (NOT the SQLAlchemy session) because the
+# production engine uses the asyncpg driver which doesn't expose
+# psycopg's ``cursor().copy(...)`` API. The T01 prototype validated this
+# split — see ``data-ingestion-tp-perf/notes.md`` § "T01 OK".
+
+
+# ``INDEX_DDL`` is the single source of truth for the M3 mitigation
+# (design.md §"Three mitigations"): the secondary-index drop + recreate
+# wrapping the staging→target INSERT. Each entry is ``(index_name,
+# CREATE INDEX DDL)``; the names are matched 1:1 against
+# ``VehicleSnapshot.__table_args__`` so a future schema change flagged by
+# the model triggers an automatic test failure here.
+#
+# The PK ``pk_vehicle_snapshots`` is INTENTIONALLY excluded — it underpins
+# the ``ON CONFLICT (snapshot_date, row_hash) DO NOTHING`` idempotency
+# clause in the staging→target INSERT and must stay live across the
+# index-drop window (REQ-INDEX).
+#
+# DDL strings use plain ``CREATE INDEX`` (NOT ``CREATE INDEX
+# CONCURRENTLY``) because the recreate runs inside the same transaction
+# as the staging→target INSERT — concurrent index creation cannot run
+# inside a transaction block. Per REQ-INDEX, plain ``CREATE INDEX`` is
+# acceptable; the wrapping transaction holds an exclusive table lock for
+# the brief window of the recreate, but the table is empty for the
+# current snapshot and small overall in test fixtures, so the lock
+# duration is bounded.
+INDEX_DDL: tuple[tuple[str, str], ...] = (
+    (
+        "ix_vehicle_snapshots_soft_id_snap",
+        "CREATE INDEX ix_vehicle_snapshots_soft_id_snap "
+        "ON vehicle_snapshots (soft_identity_hash, snapshot_date)",
+    ),
+    (
+        "ix_vehicle_snapshots_snapshot_date",
+        "CREATE INDEX ix_vehicle_snapshots_snapshot_date "
+        "ON vehicle_snapshots (snapshot_date)",
+    ),
+    (
+        "ix_vehicle_snapshots_snap_kategorija_klase",
+        "CREATE INDEX ix_vehicle_snapshots_snap_kategorija_klase "
+        "ON vehicle_snapshots (snapshot_date, kategorija_klase_id)",
+    ),
+    (
+        "ix_vehicle_snapshots_snap_apskritis",
+        "CREATE INDEX ix_vehicle_snapshots_snap_apskritis "
+        "ON vehicle_snapshots (snapshot_date, apskritis_id)",
+    ),
+    (
+        "ix_vehicle_snapshots_snap_degalai",
+        "CREATE INDEX ix_vehicle_snapshots_snap_degalai "
+        "ON vehicle_snapshots (snapshot_date, degalai_id)",
+    ),
+    (
+        "ix_vehicle_snapshots_snap_vald_tipas",
+        "CREATE INDEX ix_vehicle_snapshots_snap_vald_tipas "
+        "ON vehicle_snapshots (snapshot_date, vald_tipas_id)",
+    ),
+    (
+        "ix_vehicle_snapshots_gamybos_metai",
+        "CREATE INDEX ix_vehicle_snapshots_gamybos_metai "
+        "ON vehicle_snapshots (gamybos_metai)",
+    ),
+    (
+        "ix_vehicle_snapshots_pirm_reg_data_lt",
+        "CREATE INDEX ix_vehicle_snapshots_pirm_reg_data_lt "
+        "ON vehicle_snapshots (pirm_reg_data_lt)",
+    ),
+)
+
+
+def _staging_columns_ddl() -> str:
+    """Render the typed-match column-list DDL for the staging table.
+
+    Introspects ``VehicleSnapshot.__table__.columns`` so the staging
+    schema cannot drift from the production schema without an explicit
+    model change. Each column is emitted as ``<name> <SQL type>`` in the
+    declared column order (which matches ``information_schema.columns``
+    ordinal_position 1:1 — ordering matters for the staging→target
+    SELECT-INSERT in T07 since it uses positional column order).
+
+    No PK, no FK, no NOT NULL constraints are reproduced — the staging
+    table is detached:
+
+    - The lookup-FK columns stay ``integer NULL`` (no FK constraint to
+      the lookup tables); the SQLAlchemy session-side
+      ``get_or_create_lookup`` upserts run BEFORE COPY and resolve the
+      FK IDs in Python so the staging table holds already-resolved IDs.
+    - The bytea hash columns stay nullable in staging even though they
+      are NOT NULL on the target — the writer guarantees non-null
+      payloads at the COPY-row level; staging-side NOT NULL would just
+      duplicate a check the application already enforces.
+    - The PK ``(snapshot_date, row_hash)`` is omitted — staging gets
+      bulk-loaded then read once for the staging→target INSERT, so an
+      index would slow ingest without paying off.
+    """
+    parts: list[str] = []
+    for col in VehicleSnapshot.__table__.columns:
+        sql_type = col.type.compile(dialect=postgresql.dialect())
+        parts.append(f"{col.name} {sql_type}")
+    return ", ".join(parts)
+
+
+async def _create_staging_table(
+    psy_conn: psycopg.AsyncConnection,
+    snapshot_date: date,
+) -> str:
+    """Create the typed-match staging table on ``psy_conn``; return its name.
+
+    The caller MUST have a transaction open on ``psy_conn`` (psycopg's
+    default ``autocommit=False`` means the first statement opens one
+    implicitly, but T08 will issue an explicit ``BEGIN`` to keep the
+    contract visible). Without an outer transaction the
+    ``ON COMMIT DROP`` is a no-op and the staging table leaks — that's
+    a silent performance / forensic regression we deliberately do NOT
+    paper over here.
+
+    The returned name is sanitized: the snapshot date is rendered as
+    ``YYYY_MM_DD`` (underscores, NOT hyphens — Postgres identifiers
+    don't allow hyphens) so callers can splice it into subsequent SQL
+    safely without quoting. The full shape is
+    ``temp_vehicle_staging_<YYYY_MM_DD>`` — namespacing by date keeps
+    parallel ingests (different snapshot dates, same connection) from
+    colliding even though the typical use case is a single ingest per
+    process.
+
+    Notes on ``CREATE TEMPORARY`` vs ``CREATE UNLOGGED``:
+
+    - design.md §"Data model" describes the staging table as
+      ``UNLOGGED ON COMMIT DROP``. Postgres rejects the literal
+      combination (``ON COMMIT can only be used on temporary tables``)
+      so the implementation uses ``CREATE TEMPORARY TABLE`` — which is
+      already not WAL-logged (TEMP tables live in a per-session
+      backend-local namespace and skip WAL by definition). The "UNLOGGED"
+      adjective in design.md collapses to TEMPORARY's not-WAL-logged
+      semantics; ``relpersistence`` in ``pg_class`` will read ``'t'``
+      (temporary), not ``'u'`` (unlogged-permanent), since the latter
+      isn't compatible with ON COMMIT DROP.
+
+    The function intentionally does NOT use ``CREATE TABLE IF NOT
+    EXISTS``: a duplicate-create within the same transaction signals a
+    caller-side bug (orchestrator double-invocation) and should fail
+    loudly. T08 owns the responsibility for invoking this exactly once
+    per psycopg transaction.
+    """
+    sanitized = snapshot_date.strftime("%Y_%m_%d")
+    table_name = f"temp_vehicle_staging_{sanitized}"
+    column_ddl = _staging_columns_ddl()
+    # Identifier components are derived from ORM column names + a
+    # date-formatted literal — no user input reaches the SQL string,
+    # so f-string interpolation is safe here.
+    sql = f"CREATE TEMPORARY TABLE {table_name} ({column_ddl}) ON COMMIT DROP"
+    await psy_conn.execute(sql)
+    return table_name
 
 
 async def stream_ingest_legacy(

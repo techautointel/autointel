@@ -34,18 +34,35 @@ from datetime import date
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, patch
 
+import psycopg
 import pytest
+from sqlalchemy.dialects import postgresql
 from typer.testing import CliRunner
 
 # Ensure Base.metadata is populated before tests reach the testcontainer.
 from app.modules.auth.models import SessionToken, User  # noqa: F401
-from app.modules.vehicles.models import VehicleSnapshot  # noqa: F401
+from app.modules.vehicles.models import VehicleSnapshot
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
     from sqlalchemy.ext.asyncio import AsyncSession
+
+
+def _psycopg_dsn_from_sqlalchemy_url(url: str) -> str:
+    """Translate a SQLAlchemy URL into the plain ``postgresql://...`` DSN
+    that psycopg accepts. Reuses the strip pattern documented in T01
+    (notes.md § "DSN-extraction pattern that worked").
+    """
+    for prefix in (
+        "postgresql+asyncpg://",
+        "postgresql+psycopg://",
+        "postgresql+psycopg2://",
+    ):
+        if url.startswith(prefix):
+            return "postgresql://" + url[len(prefix) :]
+    return url
 
 
 # ---------------------------------------------------------------------------
@@ -236,3 +253,322 @@ def test_services_all_exposes_stream_ingest_and_legacy() -> None:
 
     assert "stream_ingest" in services_module.__all__
     assert "stream_ingest_legacy" in services_module.__all__
+
+
+# ---------------------------------------------------------------------------
+# T04 — Staging-table creation helper + INDEX_DDL constant.
+# ---------------------------------------------------------------------------
+#
+# Per data-ingestion-tp-perf design.md "Critical technical decision", the
+# staging table is created on a dedicated psycopg.AsyncConnection (NOT
+# the SQLAlchemy session), inside a transaction, with ``ON COMMIT DROP``
+# self-cleanup. Postgres rejects the literal ``CREATE UNLOGGED TABLE
+# ... ON COMMIT DROP`` ("ON COMMIT can only be used on temporary tables")
+# so the implementation uses ``CREATE TEMPORARY TABLE``; the design.md
+# "UNLOGGED" wording means "not WAL-logged", which is what TEMP tables
+# already are. ``relpersistence='t'`` (temporary) follows from this.
+
+
+@pytest.mark.asyncio
+async def test_create_staging_table_happy_path(
+    async_test_engine,
+    async_test_db_url: str,
+) -> None:
+    """T04 — staging table is created with the typed-match column shape.
+
+    Asserts:
+    1. The returned name is ``temp_vehicle_staging_2026_01_01`` (sanitized
+       date with underscores — Postgres identifiers don't allow hyphens).
+    2. The table exists in ``pg_class`` after creation.
+    3. ``relpersistence`` is ``'t'`` (temporary; ON COMMIT DROP requires
+       TEMPORARY per Postgres — the design.md "UNLOGGED" descriptor
+       collapses to TEMPORARY's not-WAL-logged semantics).
+    4. The column count matches ``VehicleSnapshot.__table__.columns``
+       (77 per data-ingestion-tp REQ-1).
+
+    The async_test_engine fixture is needed only to ensure the
+    testcontainer is up; the COPY-side connection is psycopg's own.
+    """
+    _ = async_test_engine  # Force testcontainer startup before psycopg connect.
+
+    from app.modules.vehicles.services import _create_staging_table
+
+    psycopg_dsn = _psycopg_dsn_from_sqlalchemy_url(async_test_db_url)
+
+    async with await psycopg.AsyncConnection.connect(psycopg_dsn) as psy_conn:
+        assert psy_conn.autocommit is False, (
+            "psycopg autocommit must be off for ON COMMIT DROP"
+        )
+
+        # The function must run inside a real transaction or ON COMMIT
+        # DROP is a no-op. psycopg's default autocommit=False means the
+        # first statement implicitly opens a tx — but be explicit so
+        # this contract is visible.
+        async with psy_conn.cursor() as cur:
+            await cur.execute("BEGIN")
+
+        table_name = await _create_staging_table(psy_conn, date(2026, 1, 1))
+
+        assert table_name == "temp_vehicle_staging_2026_01_01", (
+            f"sanitized name shape contract violated; got {table_name!r}"
+        )
+
+        async with psy_conn.cursor() as cur:
+            # The table is in pg_temp.<sessionid>; pg_class is global
+            # but ``relname`` is unique per temp namespace.
+            await cur.execute(
+                "SELECT relpersistence FROM pg_class WHERE relname = %s",
+                (table_name,),
+            )
+            row = await cur.fetchone()
+            assert row is not None, f"staging table {table_name!r} not found in pg_class"
+            assert row[0] == "t", (
+                f"expected relpersistence='t' (TEMPORARY; ON COMMIT DROP "
+                f"requires it); got {row[0]!r}"
+            )
+
+            await cur.execute(
+                "SELECT count(*) FROM information_schema.columns WHERE table_name = %s",
+                (table_name,),
+            )
+            count_row = await cur.fetchone()
+            assert count_row is not None
+            expected_cols = len(VehicleSnapshot.__table__.columns)
+            assert count_row[0] == expected_cols, (
+                f"staging column count {count_row[0]} != VehicleSnapshot {expected_cols}"
+            )
+
+        await psy_conn.rollback()  # leave the testcontainer clean.
+
+
+@pytest.mark.asyncio
+async def test_create_staging_table_on_commit_drop_fires(
+    async_test_engine,
+    async_test_db_url: str,
+) -> None:
+    """T04 — ``ON COMMIT DROP`` removes the staging table after commit.
+
+    Same setup as the happy path but commits the tx; verifies the
+    staging table is gone post-commit (self-cleanup contract from
+    design.md).
+    """
+    _ = async_test_engine
+
+    from app.modules.vehicles.services import _create_staging_table
+
+    psycopg_dsn = _psycopg_dsn_from_sqlalchemy_url(async_test_db_url)
+
+    async with await psycopg.AsyncConnection.connect(psycopg_dsn) as psy_conn:
+        async with psy_conn.cursor() as cur:
+            await cur.execute("BEGIN")
+
+        table_name = await _create_staging_table(psy_conn, date(2026, 4, 1))
+
+        # Pre-commit: visible.
+        async with psy_conn.cursor() as cur:
+            await cur.execute("SELECT 1 FROM pg_class WHERE relname = %s", (table_name,))
+            assert (await cur.fetchone()) is not None
+
+        await psy_conn.commit()
+
+        # Post-commit: gone.
+        async with psy_conn.cursor() as cur:
+            await cur.execute("SELECT 1 FROM pg_class WHERE relname = %s", (table_name,))
+            assert (await cur.fetchone()) is None, (
+                "ON COMMIT DROP did not fire — staging table still in "
+                "pg_class post-commit"
+            )
+        await psy_conn.rollback()
+
+
+@pytest.mark.asyncio
+async def test_create_staging_table_column_types_match_vehicle_snapshot(
+    async_test_engine,
+    async_test_db_url: str,
+) -> None:
+    """T04 — every column in staging has the same SQL type as
+    ``VehicleSnapshot``.
+
+    The staging→target INSERT (T07) relies on this: with mismatched
+    types, the INSERT would need explicit casts or fail. By mirroring
+    types 1:1 we keep the cast-free SELECT-INSERT contract.
+
+    Asserts the bytea / int / date / boolean / float / text mapping for
+    a representative sample of the 77 columns. The lookup-FK columns
+    stay ``integer NULL`` (no FK constraints — staging is detached).
+    """
+    _ = async_test_engine
+
+    from app.modules.vehicles.services import _create_staging_table
+
+    psycopg_dsn = _psycopg_dsn_from_sqlalchemy_url(async_test_db_url)
+
+    async with await psycopg.AsyncConnection.connect(psycopg_dsn) as psy_conn:
+        async with psy_conn.cursor() as cur:
+            await cur.execute("BEGIN")
+
+        table_name = await _create_staging_table(psy_conn, date(2026, 7, 15))
+
+        async with psy_conn.cursor() as cur:
+            # information_schema.columns reports `data_type` as the SQL
+            # standard name (``bytea``, ``bigint``, ``integer``, ``date``,
+            # ``boolean``, ``double precision``, ``character varying``).
+            await cur.execute(
+                "SELECT column_name, data_type FROM information_schema.columns "
+                "WHERE table_name = %s ORDER BY ordinal_position",
+                (table_name,),
+            )
+            rows = await cur.fetchall()
+            staging_types = dict(rows)
+
+        # Representative shape checks across the 7 type buckets.
+        # bytea: the two SHA-256 hash columns must NOT degrade to text.
+        assert staging_types["row_hash"] == "bytea"
+        assert staging_types["soft_identity_hash"] == "bytea"
+
+        # bigint: a sample from _INT_COLUMNS.
+        assert staging_types["nuosava_mase"] == "bigint"
+        assert staging_types["maks_mase"] == "bigint"
+
+        # integer: lookup-FK columns + the 2 derived integer columns.
+        assert staging_types["apskritis_id"] == "integer"
+        assert staging_types["degalai_id"] == "integer"
+        assert staging_types["vehicle_age_years"] == "integer"
+        assert staging_types["soft_identity_collision_count"] == "integer"
+
+        # date: snapshot_date + the 4 source date columns.
+        assert staging_types["snapshot_date"] == "date"
+        assert staging_types["pirm_reg_data"] == "date"
+
+        # boolean
+        assert staging_types["is_anonymized"] == "boolean"
+        assert staging_types["imported_as_used"] == "boolean"
+
+        # double precision (float) sample.
+        assert staging_types["galia_elektr"] == "double precision"
+
+        # text-equivalent (Postgres reports ``character varying``
+        # without max-length spec; SQLAlchemy String -> VARCHAR).
+        assert staging_types["marke"] in {"character varying", "text"}
+
+        # And the cross-check: every VehicleSnapshot column appears in
+        # staging, with the SAME compiled SQL type.
+        snapshot_columns = {
+            col.name: col.type.compile(dialect=postgresql.dialect()).lower()
+            for col in VehicleSnapshot.__table__.columns
+        }
+        # Map information_schema's data_type vocabulary onto the
+        # SQLAlchemy ``compile`` vocabulary so equality holds.
+        information_schema_to_sa = {
+            "bytea": "bytea",
+            "bigint": "bigint",
+            "integer": "integer",
+            "date": "date",
+            "boolean": "boolean",
+            "double precision": "float",
+            "character varying": "varchar",
+            "text": "varchar",
+        }
+        for col_name, sa_type in snapshot_columns.items():
+            assert col_name in staging_types, (
+                f"VehicleSnapshot column {col_name!r} missing in staging"
+            )
+            staging_sa_equiv = information_schema_to_sa[staging_types[col_name]]
+            assert staging_sa_equiv == sa_type, (
+                f"column {col_name!r} type mismatch: VehicleSnapshot has "
+                f"{sa_type!r}, staging has {staging_types[col_name]!r}"
+            )
+
+        await psy_conn.rollback()
+
+
+@pytest.mark.asyncio
+async def test_create_staging_table_double_create_errors(
+    async_test_engine,
+    async_test_db_url: str,
+) -> None:
+    """T04 — calling the helper twice in the same tx with the same date errors.
+
+    The helper is intentionally NOT ``CREATE IF NOT EXISTS``-clever; the
+    caller (T08 orchestrator) is responsible for not double-creating in
+    the same psycopg transaction. A clean error is the documented
+    contract — this test pins it so future tasks don't accidentally
+    silence the duplication.
+    """
+    _ = async_test_engine
+
+    from app.modules.vehicles.services import _create_staging_table
+
+    psycopg_dsn = _psycopg_dsn_from_sqlalchemy_url(async_test_db_url)
+
+    async with await psycopg.AsyncConnection.connect(psycopg_dsn) as psy_conn:
+        async with psy_conn.cursor() as cur:
+            await cur.execute("BEGIN")
+
+        await _create_staging_table(psy_conn, date(2026, 1, 1))
+
+        # The second call hits Postgres' "relation already exists"
+        # error. psycopg surfaces this as ``DuplicateTable``.
+        with pytest.raises(psycopg.errors.DuplicateTable):
+            await _create_staging_table(psy_conn, date(2026, 1, 1))
+
+        await psy_conn.rollback()
+
+
+# ---------------------------------------------------------------------------
+# T04 — INDEX_DDL constant: 8-entry tuple matching VehicleSnapshot indexes.
+# ---------------------------------------------------------------------------
+
+
+def test_index_ddl_constant() -> None:
+    """T04 — ``INDEX_DDL`` enumerates the 8 secondary indexes 1:1.
+
+    The constant is the single source of truth for the index-drop and
+    index-recreate phases (T07). It MUST list every secondary index from
+    ``VehicleSnapshot.__table_args__`` (8 of them; the PK
+    ``pk_vehicle_snapshots`` is NOT included — design.md "M3" keeps the
+    PK across the drop/recreate window so ON CONFLICT keeps working).
+
+    Asserts:
+    1. ``INDEX_DDL`` is a ``tuple[tuple[str, str], ...]`` with 8 entries.
+    2. The names match ``__table_args__`` exactly (no PK).
+    3. Each DDL string starts with ``CREATE INDEX`` and references
+       ``vehicle_snapshots`` (so a typo / wrong-table drift surfaces).
+    """
+    from sqlalchemy import Index
+
+    from app.modules.vehicles.services import INDEX_DDL
+
+    # Shape: tuple of 2-tuples.
+    assert isinstance(INDEX_DDL, tuple)
+    assert len(INDEX_DDL) == 8, f"expected 8 secondary indexes; got {len(INDEX_DDL)}"
+    for entry in INDEX_DDL:
+        assert isinstance(entry, tuple) and len(entry) == 2, (
+            f"each INDEX_DDL entry must be a 2-tuple; got {entry!r}"
+        )
+        name, ddl = entry
+        assert isinstance(name, str) and isinstance(ddl, str)
+
+    # Names match the model's __table_args__ exactly (sans PK).
+    model_index_names = {
+        arg.name for arg in VehicleSnapshot.__table_args__ if isinstance(arg, Index)
+    }
+    ddl_names = {name for name, _ in INDEX_DDL}
+    assert ddl_names == model_index_names, (
+        f"INDEX_DDL names diverged from VehicleSnapshot.__table_args__:\n"
+        f"  in DDL but not model: {ddl_names - model_index_names}\n"
+        f"  in model but not DDL: {model_index_names - ddl_names}"
+    )
+
+    # PK MUST NOT be in the recreate list — it's never dropped.
+    assert "pk_vehicle_snapshots" not in ddl_names
+
+    # Each DDL is a real CREATE INDEX statement on vehicle_snapshots.
+    for name, ddl in INDEX_DDL:
+        assert ddl.upper().startswith("CREATE INDEX"), (
+            f"DDL for {name!r} must start with CREATE INDEX; got {ddl!r}"
+        )
+        assert "vehicle_snapshots" in ddl, (
+            f"DDL for {name!r} must reference vehicle_snapshots; got {ddl!r}"
+        )
+        assert name in ddl, f"DDL for {name!r} must include the index name; got {ddl!r}"

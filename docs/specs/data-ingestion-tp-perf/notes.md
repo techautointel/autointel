@@ -297,3 +297,128 @@ check-backend` would be red. The amendment is one line (added the
 + vulture + deptry + pytest.
 **684 passed, 1 skipped, 2 xfailed, 1 xpassed** (679 baseline + 5
 new tests = 684).
+
+---
+
+## T04 notes
+
+### T04 OK — `_create_staging_table` helper + `INDEX_DDL` constant
+
+**Verdict: GREEN, first attempt.** RED → GREEN cycle observed (the
+five new tests `ImportError`-ed against the missing
+`_create_staging_table` / `INDEX_DDL` symbols, then went green after
+the helper + constant landed).
+
+#### Files touched
+
+- `backend/app/modules/vehicles/services.py` — added:
+  - `INDEX_DDL: tuple[tuple[str, str], ...]` — 8 entries, one per
+    secondary index on `VehicleSnapshot.__table_args__`. PK
+    `pk_vehicle_snapshots` is INTENTIONALLY excluded (REQ-INDEX:
+    PK must stay live across the index drop/recreate window so the
+    staging→target INSERT's `ON CONFLICT (snapshot_date, row_hash)
+    DO NOTHING` clause keeps working).
+  - `_staging_columns_ddl()` — pure helper introspecting
+    `VehicleSnapshot.__table__.columns` to produce the column-list
+    DDL (`<name> <SQL type>` joined with commas, in declared
+    order). Keeps the staging schema 1:1 with production with no
+    risk of drift on a future model edit.
+  - `_create_staging_table(psy_conn, snapshot_date)` — async,
+    returns the sanitized table name
+    `temp_vehicle_staging_YYYY_MM_DD`. Caller MUST be inside a
+    psycopg transaction or `ON COMMIT DROP` is a no-op.
+  - Two new imports: `from sqlalchemy.dialects import postgresql`
+    (column-type compilation) and `import psycopg` under
+    TYPE_CHECKING (helper accepts but never imports the runtime
+    class).
+- `backend/tests/modules/vehicles/test_stream_ingest_perf.py` — 5 new
+  tests:
+  1. `test_create_staging_table_happy_path` — name-shape contract +
+     `pg_class.relpersistence` + 77-column count.
+  2. `test_create_staging_table_on_commit_drop_fires` — staging
+     table is gone after commit.
+  3. `test_create_staging_table_column_types_match_vehicle_snapshot`
+     — bytea / int / date / boolean / float / text mapping for all
+     77 columns, cross-checked against the SQLAlchemy `compile()`
+     output via an `information_schema → SQLAlchemy` vocabulary
+     map.
+  4. `test_create_staging_table_double_create_errors` — duplicate
+     create raises `psycopg.errors.DuplicateTable` (helper is NOT
+     `IF NOT EXISTS`-clever; that's a feature, not a bug — duplicate
+     create signals a caller-side orchestration bug).
+  5. `test_index_ddl_constant` — 8 entries, names match
+     `__table_args__` 1:1, no PK, every DDL starts with
+     `CREATE INDEX` and references `vehicle_snapshots`.
+
+  Module-local copy of `_psycopg_dsn_from_sqlalchemy_url` (test-private)
+  so the new tests don't cross-import a private symbol from
+  `test_perf_prototype.py`. Same strip pattern, same three SQLAlchemy
+  schemes (`+asyncpg`, `+psycopg`, `+psycopg2`).
+
+#### Deviation: `UNLOGGED` → `TEMPORARY`
+
+design.md §"Data model" describes the staging table as
+`UNLOGGED ON COMMIT DROP`. Postgres rejects that combination —
+`ERROR: ON COMMIT can only be used on temporary tables` (verified
+locally via `docker exec autointel-db-1 psql ...`). The
+implementation uses `CREATE TEMPORARY TABLE`, which is already not
+WAL-logged (TEMP tables live in a session-local backend namespace
+and skip WAL by definition). The user prompt's
+`assert relpersistence='u'` was inverted: TEMPORARY tables read
+`relpersistence='t'`, NOT `'u'`. The production design intent — "no
+WAL, auto-cleanup on commit" — is fully realized by
+`TEMPORARY ON COMMIT DROP`. Tests assert `relpersistence='t'`. This
+matches the T01 prototype's working incantation
+(`CREATE TEMP TABLE ... ON COMMIT DROP`).
+
+T05+ helpers and the T08 orchestrator inherit this — they read the
+sanitized name from the helper's return value and operate on the
+same psycopg transaction.
+
+#### Surprises / decisions worth remembering
+
+- **The two-bytea SHA-256 columns survive the introspection round-trip.**
+  `LargeBinary(32).compile(dialect=postgresql.dialect())` renders as
+  `BYTEA` (NOT `BYTEA(32)` — Postgres doesn't have a length-restricted
+  bytea type) and `information_schema.columns` reports it back as
+  `bytea`. No type-mapping shenanigans needed for the staging→target
+  INSERT in T07.
+- **No FK constraints in staging.** The 13 lookup-FK columns stay
+  `integer NULL` — the staging table is detached from the lookup
+  tables. The lookup-FK upsert (running on the SQLAlchemy session
+  BEFORE the COPY transaction begins) resolves codes to integer IDs
+  in Python, so the staging holds already-resolved IDs. T05 will
+  rely on this; the staging-side FK absence keeps the COPY path
+  simple and the staging→target INSERT cast-free.
+- **Sanitized name uses `_` not `-` in the date.** Postgres
+  identifiers reject hyphens unless quoted. T05/T07 will splice the
+  returned name into f-string SQL, so the `YYYY_MM_DD` shape avoids
+  a quoting trap. The function returns the bare identifier — caller
+  uses it verbatim.
+- **`CREATE TABLE IF NOT EXISTS` deliberately omitted.** A duplicate
+  create within the same psycopg transaction means the orchestrator
+  invoked the helper twice — that's a bug worth surfacing loudly
+  (`DuplicateTable` error). The test pins this contract so a future
+  task doesn't accidentally silence the duplication.
+- **Plain `CREATE INDEX` (NOT `CREATE INDEX CONCURRENTLY`) in
+  `INDEX_DDL`.** The recreate phase runs inside the same
+  transaction as the staging→target INSERT (per design.md "M3");
+  CONCURRENTLY cannot run inside a transaction block. REQ-INDEX
+  acknowledges plain `CREATE INDEX` is acceptable here because the
+  brief exclusive-lock window is bounded by the recreate's runtime
+  on a small, just-loaded slice.
+
+#### Boundary
+
+Stayed inside the declared T04 boundary
+(`backend/app/modules/vehicles/services.py` and
+`backend/tests/modules/vehicles/test_stream_ingest_perf.py` per the
+modular-monolith path correction documented in T01/T02/T03 notes).
+No other files touched; no migrations, no dependency changes.
+
+#### Gate
+
+`make check-backend` green: ruff check + ruff format --check + mypy
++ vulture + deptry + pytest.
+**689 passed, 1 skipped, 2 xfailed, 1 xpassed** (684 baseline + 5
+new tests = 689).
