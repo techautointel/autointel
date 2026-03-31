@@ -335,7 +335,7 @@
 
 ## T09 — REQ-VERIFY-OPT integration (CLI flag + verifier wrapper)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `backend/app/modules/vehicles/cli.py`,
   `backend/app/modules/vehicles/services.py`,
   `backend/tests/vehicles/test_stream_ingest_perf.py`,

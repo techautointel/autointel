@@ -968,3 +968,167 @@ are preserved unchanged for REQ-EQ + REQ-VERIFY-OPT downstream.
 + vulture + deptry + pytest.
 **708 passed, 1 skipped, 2 xfailed, 1 xpassed** (707 baseline + 3 new
 T08 tests - 2 removed T03 skeleton tests = 708).
+
+
+## T09 notes
+
+### T09 OK — REQ-VERIFY-OPT integration (verifier helper + CLI flag)
+
+**Verdict: GREEN, first attempt** (with one minor mid-run fix on a
+test-side ``scalar_one()`` → ``scalar_one_or_none() + .limit(1)``
+when the fixture had multiple rows; pure test-side, no production
+code re-touched). All 7 T09 tests pass and ``make check-backend`` is
+green (715 tests = 708 baseline + 7 new).
+
+#### Files touched
+
+- ``backend/app/modules/vehicles/services.py``:
+  - **New helper ``_verify_collision_counts(session, snapshot_date)
+    -> int``** — SELECT-only divergence detector that JOINs the live
+    snapshot rows against a sub-query computing the ground-truth
+    ``count(*) GROUP BY soft_identity_hash`` and counts rows where
+    the stored value diverges. Returns ``0`` on match, ``> 0`` on
+    divergence. The cleaner approach the user prompt called for —
+    replaces the legacy ``apply_collision_count_pass``-based verifier
+    whose rowcount-as-MATCHED Postgres semantics could never reach
+    the spec's "asserts ... equal to 0" acceptance language.
+  - **Updated ``stream_ingest`` ``verify=True`` path** — replaced the
+    T08 stub (which called ``apply_collision_count_pass`` and ignored
+    the rowcount) with a real verifier wrapper: call
+    ``_verify_collision_counts``; if ``> 0``, mark ``import_log``
+    ``failed`` with a single-line ``error_summary`` ("verify failed:
+    N rows have divergent collision counts") and raise
+    ``RuntimeError`` with the same message. Runs AFTER index
+    recreation so the helper's join hits
+    ``ix_vehicle_snapshots_soft_id_snap`` per the REQ-VERIFY-OPT
+    acceptance line.
+  - Updated the ``stream_ingest`` step-5 docstring to describe the
+    new SELECT-only semantics.
+
+- ``backend/app/modules/vehicles/cli.py``:
+  - Added ``--verify`` Typer flag (``default=False``) to the
+    ``ingest`` command with help text explaining the
+    divergence-detector semantics and the opt-in default
+    (REQ-VERIFY-OPT default-off keeps wall-time unaffected).
+  - Threaded ``verify`` through ``_ingest_async`` to
+    ``stream_ingest(..., verify=verify)``. The legacy loader has no
+    ``verify`` kwarg per REQ-LEGACY's frozen signature, so the
+    ``--legacy`` path skips the kwarg entirely (avoids
+    ``TypeError: unexpected keyword argument`` if an operator
+    combined ``--legacy --verify``).
+
+- ``backend/tests/modules/vehicles/test_stream_ingest_perf.py``:
+  - Added 4 T09 tests at end of file:
+    - ``test_verify_collision_counts_helper_zero_when_match`` —
+      empty DB returns 0.
+    - ``test_stream_ingest_verify_happy`` — ingest with
+      ``verify=True`` succeeds; ``import_log.status='succeeded'``;
+      sanity check confirms the helper reports 0 divergences.
+    - ``test_stream_ingest_verify_failure`` — ingest, then UPDATE
+      one row's stored count to ``-1``, then call the helper
+      directly; assert returns ``> 0``. Pure detector contract.
+    - ``test_stream_ingest_verify_failure_marks_log_failed`` —
+      monkeypatches the helper to return ``7``; asserts
+      ``stream_ingest(..., verify=True)`` raises ``RuntimeError`` and
+      marks ``import_log`` ``failed`` with ``error_summary``
+      mentioning "verify".
+
+- ``backend/tests/modules/vehicles/test_cli.py`` (new file):
+  - 3 CLI smoke tests:
+    - ``test_cli_ingest_verify_flag_dispatches_with_verify_true`` —
+      ``--verify`` propagates as ``verify=True`` kwarg.
+    - ``test_cli_ingest_default_dispatches_with_verify_false`` —
+      default is ``verify=False``.
+    - ``test_cli_ingest_verify_flag_present_in_help`` — ``--help``
+      output lists ``--verify`` for operator discoverability.
+  - Boundary correction same as T01..T08: declared
+    ``backend/tests/vehicles/test_cli.py``, real path is
+    ``backend/tests/modules/vehicles/test_cli.py`` per ADR-0003.
+
+#### Why ``_verify_collision_counts`` is SELECT-only (semantics fix)
+
+The legacy ``apply_collision_count_pass`` is an ``UPDATE`` whose
+``cur.rowcount`` reports MATCHED rows (== snapshot row count for a
+non-empty snapshot, NEVER zero). The spec REQ-VERIFY-OPT's
+"rows-affected count is asserted equal to 0" therefore could not
+hold against the legacy helper's rowcount in production — flagged
+in T08 notes § "``--verify`` rowcount semantics deferred to T09".
+
+The clean refinement: a SELECT that compares each row's stored
+``soft_identity_collision_count`` against the value a fresh
+``GROUP BY soft_identity_hash`` would produce, returning the count
+of divergent rows. Now ``0`` unambiguously means "the new pipeline's
+COPY-time GROUP BY UPDATE produced the same per-row counts the
+legacy two-pass loader would have", and ``> 0`` means a real
+pipeline divergence — exactly what REQ-VERIFY-OPT asks for.
+
+The helper is read-only (does not call ``commit()``), parametrized
+via ``text(... :snapshot_date ...)`` so asyncpg substitutes
+server-side, and uses ``USING (soft_identity_hash)`` in the JOIN
+sub-query so it hits the ``ix_vehicle_snapshots_soft_id_snap``
+composite index for linear-time cost.
+
+#### Surprises / decisions worth remembering
+
+- **Helper kept private (underscore prefix) but importable.** Tests
+  reach in via ``from app.modules.vehicles.services import
+  _verify_collision_counts`` directly. Convention here is "private
+  to the module surface, but in-tree tests reach in" — matches the
+  rest of the staging-helper underscore family
+  (``_create_staging_table``, ``_copy_rows_to_staging``, etc.). NOT
+  added to ``__all__``.
+
+- **CLI ``--legacy`` path skips ``verify``.** ``stream_ingest_legacy``
+  pre-dates this kwarg (REQ-LEGACY freezes its signature). The CLI's
+  ``_ingest_async`` branches: ``legacy=True`` → no ``verify`` kwarg,
+  new pipeline → ``verify=verify``. Avoids a noisy
+  ``TypeError: unexpected keyword argument`` if the two flags are
+  combined.
+
+- **Failure path commits ``failed`` BEFORE raising.** The
+  verify-failure branch UPDATEs the import_log to ``status='failed'``
+  with an ``error_summary`` BEFORE raising ``RuntimeError``. The
+  data is already committed at this point (the divergence is a
+  pipeline bug to investigate, not a reason to roll back the
+  staging→target INSERT). The outer exception handler then catches
+  the ``RuntimeError`` and would attempt a second UPDATE, but that's
+  a no-op since the row is already at ``status='failed'`` with the
+  same ``error_summary`` — idempotent + harmless.
+
+- **Test corruption value is ``-1``.** Picked a sentinel that cannot
+  match any ``count(*) GROUP BY`` output (counts are always positive
+  integers), so the divergence is guaranteed regardless of which
+  row the test touches. Safer than picking a wrong-but-plausible
+  value (e.g. 99) that might accidentally collide with a real group
+  size in a fixture variant.
+
+- **Mid-run test-side fix.** Initial
+  ``test_stream_ingest_verify_failure`` used ``scalar_one()`` against
+  ``select(VehicleSnapshot.row_hash).where(snapshot_date=...)`` to
+  pick "any row"; the fixture has 10 rows, so SQLAlchemy raised
+  ``MultipleResultsFound``. Fix: add ``.limit(1)`` and use
+  ``scalar_one_or_none()``. Pure test-side, helper unaffected.
+
+#### Attempts log
+
+- Attempt 1: GREEN. The mid-run ``MultipleResultsFound`` was caught
+  on the first integrated test run and corrected with a
+  ``.limit(1)``; counted as the same attempt since no production
+  code was touched.
+
+#### Boundary
+
+Stayed inside the T09 declared boundary
+(``backend/app/modules/vehicles/cli.py``,
+``backend/app/modules/vehicles/services.py``,
+``backend/tests/modules/vehicles/test_stream_ingest_perf.py``,
+``backend/tests/modules/vehicles/test_cli.py``). No other files
+touched; no migrations, no dependency changes; the legacy
+``stream_ingest_legacy`` and the legacy ``apply_collision_count_pass``
+are preserved unchanged.
+
+#### Gate
+
+``make check-backend`` green: ruff check + ruff format --check + mypy
++ vulture + deptry + pytest. **715 passed, 1 skipped, 2 xfailed, 1
+xpassed** (708 T08-baseline + 7 new T09 tests = 715).

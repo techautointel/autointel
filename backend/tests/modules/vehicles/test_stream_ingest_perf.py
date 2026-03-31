@@ -2372,3 +2372,224 @@ async def test_stream_ingest_equivalence(
 
     # Cross-check the explicit testcontainer is up via the URL fixture.
     _ = async_test_db_url
+
+
+# ---------------------------------------------------------------------------
+# T09 — REQ-VERIFY-OPT integration (CLI flag + verifier wrapper).
+# ---------------------------------------------------------------------------
+#
+# T08 wired the ``verify=True`` kwarg through to ``stream_ingest`` but only
+# called the legacy ``apply_collision_count_pass`` (which UPDATEs every row in
+# the snapshot, so its rowcount is == snapshot row count for non-empty
+# snapshots — NEVER zero). T09 introduces ``_verify_collision_counts(session,
+# snapshot_date) -> int`` — a SELECT-only divergence detector that reports
+# the number of rows whose stored ``soft_identity_collision_count`` does NOT
+# match the value computed from a fresh ``GROUP BY soft_identity_hash`` over
+# the same snapshot. ``0`` = pipelines match; ``> 0`` = pipeline divergence.
+# ``stream_ingest(..., verify=True)`` invokes this helper after index
+# recreation; on a non-zero count it raises ``RuntimeError`` and marks the
+# import_log row ``failed``.
+
+
+@pytest.mark.asyncio
+async def test_verify_collision_counts_helper_zero_when_match(
+    async_db_session: AsyncSession,
+) -> None:
+    """T09 — ``_verify_collision_counts`` returns 0 when stored counts match.
+
+    The simplest possible match-case: an empty database has no divergent
+    rows. Returns 0. (A populated-and-correctly-counted DB is exercised
+    by ``test_stream_ingest_verify_happy`` end-to-end.)
+    """
+    from app.modules.vehicles.services import _verify_collision_counts
+
+    snapshot_date = date(2026, 4, 1)
+
+    n = await _verify_collision_counts(async_db_session, snapshot_date)
+    assert n == 0, f"empty DB has 0 divergent rows; got {n}"
+
+
+@pytest.mark.asyncio
+async def test_stream_ingest_verify_happy(
+    async_db_session: AsyncSession,
+    async_test_db_url: str,
+) -> None:
+    """T09 / REQ-VERIFY-OPT happy path — ``verify=True`` succeeds when the
+    new pipeline produces matching counts.
+
+    Asserts:
+    1. ``stream_ingest(..., verify=True)`` returns an ``ImportLogResult``
+       without raising.
+    2. ``import_log.status == 'succeeded'``.
+    3. After the run, ``_verify_collision_counts`` reports ``0``
+       divergent rows for the snapshot (sanity: the new pipeline DID
+       produce matching counts).
+    """
+    from sqlalchemy import select as sa_select
+
+    from app.modules.vehicles.models import ImportLog
+    from app.modules.vehicles.services import (
+        ImportLogResult,
+        _verify_collision_counts,
+        stream_ingest,
+    )
+
+    snapshot_date = date(2026, 4, 1)
+
+    result = await stream_ingest(
+        async_db_session,
+        csv_path=_SAMPLE_STATS_FIXTURE,
+        snapshot_date=snapshot_date,
+        verify=True,
+    )
+
+    assert isinstance(result, ImportLogResult)
+    assert result.row_count_loaded == 10
+
+    log_row = (
+        await async_db_session.execute(
+            sa_select(ImportLog).where(ImportLog.id == result.import_log_id)
+        )
+    ).scalar_one()
+    assert log_row.status == "succeeded", (
+        f"verify=True happy path must end at status='succeeded'; got {log_row.status!r}"
+    )
+
+    # Sanity: a fresh divergence check reports zero rows.
+    n_divergent = await _verify_collision_counts(async_db_session, snapshot_date)
+    assert n_divergent == 0, (
+        f"new pipeline must produce stored counts that match the "
+        f"recomputed GROUP BY counts; got {n_divergent} divergent rows"
+    )
+
+    _ = async_test_db_url  # keep testcontainer alive across fixture chain.
+
+
+@pytest.mark.asyncio
+async def test_stream_ingest_verify_failure(
+    async_db_session: AsyncSession,
+    async_test_db_url: str,
+) -> None:
+    """T09 / REQ-VERIFY-OPT failure path — ``_verify_collision_counts``
+    detects manual corruption of the stored counts.
+
+    Approach: ingest WITHOUT verify (so the new pipeline lands correct
+    counts), then UPDATE one row's ``soft_identity_collision_count`` to a
+    deliberately wrong value, then call ``_verify_collision_counts``
+    directly — assert returns > 0 (the helper is the divergence detector
+    that ``verify=True`` would invoke).
+
+    This exercises the helper's contract without re-running ingest under
+    the corrupted state (which is meaningless: ingest's own pipeline
+    would overwrite the corruption).
+    """
+    from sqlalchemy import select as sa_select
+    from sqlalchemy import update as sa_update
+
+    from app.modules.vehicles.models import VehicleSnapshot
+    from app.modules.vehicles.services import (
+        _verify_collision_counts,
+        stream_ingest,
+    )
+
+    snapshot_date = date(2026, 4, 1)
+
+    # Ingest without verify so the table lands correct counts.
+    await stream_ingest(
+        async_db_session,
+        csv_path=_SAMPLE_STATS_FIXTURE,
+        snapshot_date=snapshot_date,
+    )
+
+    # Pre-corruption sanity: zero divergences.
+    pre = await _verify_collision_counts(async_db_session, snapshot_date)
+    assert pre == 0, f"pre-corruption divergence count must be 0; got {pre}"
+
+    # Pick any row in the snapshot and corrupt its stored count to a
+    # value that cannot match the GROUP BY output (using -1 since the
+    # fixture's max group size is 3 — this guarantees divergence
+    # regardless of which row we land on).
+    one_hash = (
+        await async_db_session.execute(
+            sa_select(VehicleSnapshot.row_hash)
+            .where(VehicleSnapshot.snapshot_date == snapshot_date)
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    assert one_hash is not None, "fixture must produce at least one row"
+
+    await async_db_session.execute(
+        sa_update(VehicleSnapshot)
+        .where(VehicleSnapshot.snapshot_date == snapshot_date)
+        .where(VehicleSnapshot.row_hash == one_hash)
+        .values(soft_identity_collision_count=-1)
+    )
+    await async_db_session.commit()
+
+    # Post-corruption: at least one divergent row.
+    post = await _verify_collision_counts(async_db_session, snapshot_date)
+    assert post > 0, f"post-corruption divergence count must be > 0; got {post}"
+
+    _ = async_test_db_url  # keep testcontainer alive across fixture chain.
+
+
+@pytest.mark.asyncio
+async def test_stream_ingest_verify_failure_marks_log_failed(
+    async_db_session: AsyncSession,
+    async_test_db_url: str,
+) -> None:
+    """T09 / REQ-VERIFY-OPT — when the verifier reports divergence,
+    ``stream_ingest(..., verify=True)`` raises ``RuntimeError`` and marks
+    the import_log row as ``failed``.
+
+    Approach: monkeypatch ``_verify_collision_counts`` to return a
+    non-zero count, then invoke ``stream_ingest`` with ``verify=True``
+    and assert (a) ``RuntimeError`` propagates, (b) ``import_log.status``
+    is ``'failed'`` with a non-empty ``error_summary``.
+    """
+    from sqlalchemy import select as sa_select
+
+    from app.modules.vehicles import services as services_module
+    from app.modules.vehicles.models import ImportLog
+    from app.modules.vehicles.services import stream_ingest
+
+    snapshot_date = date(2026, 4, 1)
+
+    async def _stub_verifier(session, snapshot_date):  # type: ignore[no-untyped-def]
+        _ = (session, snapshot_date)
+        return 7  # arbitrary non-zero divergence count
+
+    original = services_module._verify_collision_counts
+    services_module._verify_collision_counts = _stub_verifier  # type: ignore[assignment]
+    try:
+        with pytest.raises(RuntimeError, match=r"verify failed"):
+            await stream_ingest(
+                async_db_session,
+                csv_path=_SAMPLE_STATS_FIXTURE,
+                snapshot_date=snapshot_date,
+                verify=True,
+            )
+    finally:
+        services_module._verify_collision_counts = original  # type: ignore[assignment]
+
+    # The import_log row must end at status='failed' with a non-empty
+    # error_summary that mentions the divergence count.
+    log_row = (
+        (
+            await async_db_session.execute(
+                sa_select(ImportLog).where(ImportLog.snapshot_date == snapshot_date)
+            )
+        )
+        .scalars()
+        .first()
+    )
+    assert log_row is not None
+    assert log_row.status == "failed", (
+        f"failed verify must mark import_log status='failed'; got {log_row.status!r}"
+    )
+    assert log_row.error_summary, "failed verify must populate error_summary"
+    assert "verify" in log_row.error_summary.lower(), (
+        f"error_summary must mention the verify failure; got {log_row.error_summary!r}"
+    )
+
+    _ = async_test_db_url  # keep testcontainer alive across fixture chain.

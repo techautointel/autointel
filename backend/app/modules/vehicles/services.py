@@ -835,6 +835,87 @@ async def apply_collision_count_pass(
     return int(rowcount or 0)
 
 
+async def _verify_collision_counts(
+    session: AsyncSession,
+    snapshot_date: date,
+) -> int:
+    """REQ-VERIFY-OPT divergence detector — SELECT-only equivalent of the
+    legacy ``apply_collision_count_pass`` UPDATE.
+
+    Returns the number of rows in ``vehicle_snapshots`` for the given
+    ``snapshot_date`` whose stored ``soft_identity_collision_count`` does
+    NOT match the value produced by a fresh ``GROUP BY soft_identity_hash``
+    over the same snapshot. **``0`` = pipelines match (good); ``> 0`` =
+    pipeline divergence (bad).**
+
+    Why this helper exists (T09 semantics refinement):
+
+    The legacy ``apply_collision_count_pass`` is an UPDATE statement, and
+    Postgres reports ``cur.rowcount`` as the number of rows the UPDATE
+    matched (== snapshot row count for a non-empty snapshot), NOT the
+    number of rows whose value actually CHANGED. The spec's REQ-VERIFY-OPT
+    acceptance language ("asserts ... equal to 0") therefore can never
+    hold against the legacy helper's rowcount on a populated snapshot —
+    a load-bearing flag flagged by the T08 implementer in
+    ``notes.md`` § "T08 notes" → "``--verify`` rowcount semantics
+    deferred to T09".
+
+    This helper is the cleaner approach: it issues a single SELECT that
+    JOINs the live snapshot rows against a sub-query computing the
+    ground-truth ``count(*) GROUP BY soft_identity_hash`` over the same
+    snapshot, and counts the rows where the stored value diverges from
+    the recomputed value. The result is unambiguous: zero means the new
+    pipeline's COPY-time GROUP BY UPDATE produced the same counts the
+    legacy two-pass loader would have produced; non-zero means a real
+    divergence between the two pipelines, which is what REQ-VERIFY-OPT
+    is meant to detect.
+
+    SQL shape::
+
+        SELECT count(*) FROM (
+            SELECT v.row_hash,
+                   v.soft_identity_collision_count AS stored,
+                   sub.cnt AS computed
+            FROM vehicle_snapshots v
+            JOIN (
+                SELECT soft_identity_hash, count(*) AS cnt
+                FROM vehicle_snapshots
+                WHERE snapshot_date = :snapshot_date
+                GROUP BY soft_identity_hash
+            ) sub USING (soft_identity_hash)
+            WHERE v.snapshot_date = :snapshot_date
+              AND v.soft_identity_collision_count != sub.cnt
+        ) AS divergences;
+
+    The ``USING (soft_identity_hash)`` hits the
+    ``ix_vehicle_snapshots_soft_id_snap`` composite index (declared on
+    ``VehicleSnapshot.__table_args__``) so the cost is linear in N
+    rather than O(N²). The function is read-only and does NOT call
+    ``commit()``; the caller's session owns transaction timing.
+    """
+    stmt = text(
+        """
+        SELECT count(*) FROM (
+            SELECT v.row_hash,
+                   v.soft_identity_collision_count AS stored,
+                   sub.cnt AS computed
+            FROM vehicle_snapshots v
+            JOIN (
+                SELECT soft_identity_hash, count(*) AS cnt
+                FROM vehicle_snapshots
+                WHERE snapshot_date = :snapshot_date
+                GROUP BY soft_identity_hash
+            ) sub USING (soft_identity_hash)
+            WHERE v.snapshot_date = :snapshot_date
+              AND v.soft_identity_collision_count != sub.cnt
+        ) AS divergences
+        """
+    )
+    result = await session.execute(stmt, {"snapshot_date": snapshot_date})
+    divergent: int | None = result.scalar_one_or_none()
+    return int(divergent or 0)
+
+
 # --- COPY-pipeline staging helpers (data-ingestion-tp-perf T04+) ----------
 #
 # The new ``stream_ingest`` orchestrator (T08) pipes CSV rows through a
@@ -1902,10 +1983,13 @@ async def stream_ingest(
 
     4. Update ``import_log`` to ``status='succeeded'`` with the final
        counts and ``finished_at``; commit.
-    5. If ``verify=True``: re-run :func:`apply_collision_count_pass`
-       on the live ``vehicle_snapshots`` (REQ-VERIFY-OPT); if its
-       rowcount > 0, raise ``RuntimeError`` and mark ``import_log`` as
-       ``failed``.
+    5. If ``verify=True``: run :func:`_verify_collision_counts` on the
+       live ``vehicle_snapshots`` (REQ-VERIFY-OPT). The helper is a
+       SELECT-only divergence detector — it returns the number of rows
+       whose stored ``soft_identity_collision_count`` differs from a
+       fresh ``GROUP BY`` recomputation. If the count is ``> 0``, mark
+       ``import_log`` ``failed`` with a single-line error summary and
+       raise ``RuntimeError``.
     6. On any uncaught exception: roll back, mark ``import_log`` as
        ``failed`` with a single-line error summary, commit, re-raise.
 
@@ -2051,28 +2135,45 @@ async def stream_ingest(
         await session.commit()
 
         # --- Step 5: optional --verify pass against the live table.
-        # T08 wires the flag through; T09 owns the finer-grained
-        # semantics of the verifier (the legacy ``apply_collision_count_pass``
-        # always reports rowcount == snapshot-row-count because Postgres
-        # counts MATCHED rows for an UPDATE, not value-changed rows; T09
-        # will refine the verifier to report actual divergences). For
-        # T08 the integration is "call the verifier; if it raises or
-        # reports any divergence, mark the log failed and re-raise".
+        # T09 refines T08's stub: the verifier is now a SELECT-only
+        # divergence detector (:func:`_verify_collision_counts`) that
+        # reports the number of rows whose stored
+        # ``soft_identity_collision_count`` does NOT match the value
+        # produced by a fresh ``GROUP BY soft_identity_hash`` over the
+        # same snapshot. ``0`` = pipelines match (the new COPY pipeline
+        # produced the same counts the legacy loader would have); ``> 0``
+        # = pipeline divergence, in which case we mark the import_log
+        # row ``failed`` and raise ``RuntimeError`` so the operator sees
+        # the regression. Runs AFTER index recreation so the helper has
+        # the ``ix_vehicle_snapshots_soft_id_snap`` composite index
+        # available (per REQ-VERIFY-OPT acceptance line "after
+        # ``stream_ingest`` commits and after index recreation
+        # completes").
         if verify:
-            verifier_rowcount = await apply_collision_count_pass(session, snapshot_date)
-            await session.commit()  # commit the verifier's UPDATE
-            # ``verifier_rowcount`` is the number of rows the legacy
-            # verifier UPDATEd (== row_count_loaded for a non-empty
-            # snapshot, since the UPDATE touches every row). Per
-            # REQ-VERIFY-OPT the spec asserts the verifier reports
-            # ``0`` rows AFFECTED in the no-op sense — this is
-            # ambiguous against Postgres semantics and gets resolved
-            # in T09 with a finer-grained helper. For T08 we record
-            # the rowcount in the import_log via a future column or
-            # via the error_summary, but treat all integer values as
-            # benign (no failure path triggered yet). T09's tests
-            # exercise the failure path explicitly.
-            _ = verifier_rowcount
+            divergent = await _verify_collision_counts(session, snapshot_date)
+            if divergent > 0:
+                # Mark the import_log row failed before raising so the
+                # operator's audit trail captures the verify failure
+                # even though the data is already committed (the
+                # divergence indicates a pipeline bug, not corrupt data
+                # — the data IS the source of truth here, the COPY
+                # pipeline simply produced different collision counts
+                # than the legacy loader would have).
+                error_summary = (
+                    f"verify failed: {divergent} rows have divergent collision counts"
+                )
+                finished_at = datetime.now(tz=None).astimezone()
+                await session.execute(
+                    update(ImportLog)
+                    .where(ImportLog.id == log_id)
+                    .values(
+                        status="failed",
+                        finished_at=finished_at,
+                        error_summary=error_summary[:500],
+                    )
+                )
+                await session.commit()
+                raise RuntimeError(error_summary)
 
         _INGEST_LOGGER.info(
             "vehicles.ingest.succeeded snapshot_date=%s "

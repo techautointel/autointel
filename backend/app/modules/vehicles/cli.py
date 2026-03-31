@@ -86,6 +86,7 @@ async def _ingest_async(
     snapshot_date: date,
     *,
     legacy: bool = False,
+    verify: bool = False,
 ) -> None:
     """Open a session and invoke the selected loader.
 
@@ -94,10 +95,15 @@ async def _ingest_async(
     between ``_create_user_async`` and the ``create_user`` command.
 
     Default dispatch (``legacy=False``) routes to :func:`stream_ingest`
-    (the T03 COPY-pipeline skeleton; raises ``NotImplementedError`` until
-    T04..T07 fill in the body). With ``legacy=True`` (CLI ``--legacy``
+    (the COPY-pipeline loader). With ``legacy=True`` (CLI ``--legacy``
     flag), routes to :func:`stream_ingest_legacy` — REQ-ROLLBACK as a
     runtime flag.
+
+    ``verify=True`` (CLI ``--verify`` flag) propagates to the new loader
+    only — the legacy loader has no ``verify`` kwarg. T09 wires this
+    through; the verifier itself is a SELECT-only divergence detector
+    (:func:`app.modules.vehicles.services._verify_collision_counts`)
+    invoked AFTER index recreation per REQ-VERIFY-OPT.
     """
     # Resolve via attribute access on the CLI module so test patches
     # (``patch.object(cli_module, "stream_ingest", ...)``) take effect:
@@ -106,9 +112,20 @@ async def _ingest_async(
     import sys as _sys
 
     cli_module = _sys.modules[__name__]
-    loader = cli_module.stream_ingest_legacy if legacy else cli_module.stream_ingest
     async with _SESSION_FACTORY() as session:
-        await loader(session, csv_path=csv_path, snapshot_date=snapshot_date)
+        if legacy:
+            # The legacy loader pre-dates --verify and has no such kwarg
+            # — REQ-LEGACY freezes its signature. Skip ``verify`` here.
+            await cli_module.stream_ingest_legacy(
+                session, csv_path=csv_path, snapshot_date=snapshot_date
+            )
+        else:
+            await cli_module.stream_ingest(
+                session,
+                csv_path=csv_path,
+                snapshot_date=snapshot_date,
+                verify=verify,
+            )
 
 
 @app.command("ingest")
@@ -136,6 +153,19 @@ def ingest(
             "REQ-ROLLBACK runtime escape hatch."
         ),
     ),
+    verify: bool = typer.Option(
+        False,
+        "--verify",
+        help=(
+            "After ingest + index recreation, re-check that the new "
+            "pipeline's stored soft_identity_collision_count values "
+            "match the values a fresh GROUP BY soft_identity_hash "
+            "would produce. Detects pipeline divergence between the "
+            "new COPY loader and the legacy two-pass loader. "
+            "REQ-VERIFY-OPT — opt-in; default off keeps wall-time "
+            "unaffected."
+        ),
+    ),
 ) -> None:
     """Stream-ingest a TP CSV into ``vehicle_snapshots``.
 
@@ -158,7 +188,12 @@ def ingest(
     ``error_summary`` and a non-zero CLI exit code.
     """
     parsed_date = _parse_snapshot_date(snapshot_date)
-    coro = _ingest_async(csv_path=csv_path, snapshot_date=parsed_date, legacy=legacy)
+    coro = _ingest_async(
+        csv_path=csv_path,
+        snapshot_date=parsed_date,
+        legacy=legacy,
+        verify=verify,
+    )
     _run_async(coro)
 
 
