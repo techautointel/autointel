@@ -404,7 +404,7 @@
 
 ## T11 — REQ-API-COMPAT smoke test
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `backend/tests/vehicles/test_stream_ingest_perf.py`
 - **Depends**: T08
 - **Accept**: `cd backend && uv run pytest

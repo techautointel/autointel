@@ -1270,3 +1270,87 @@ are preserved unchanged.
 ``make check-backend`` green: ruff check + ruff format --check + mypy
 + vulture + deptry + pytest. **718 passed, 1 skipped, 2 xfailed, 1
 xpassed** (715 T09-baseline + 3 new T10 tests = 718).
+
+## T11 notes
+
+### T11 OK — REQ-API-COMPAT smoke
+
+GREEN on first attempt. REQ-API-COMPAT smoke test landed as 3 new
+tests at the bottom of ``test_stream_ingest_perf.py``:
+
+- ``test_stream_ingest_then_snapshots_endpoint`` — ingests via the new
+  ``stream_ingest`` (NOT legacy), then ``GET /api/v1/vehicles/snapshots``;
+  asserts the ``Page[SnapshotSummary]`` envelope keys
+  (``items, total, page, page_size``) and the EXACT-match
+  ``SnapshotSummary`` item keys
+  (``snapshot_date, row_count, imported_at, status``); asserts
+  ``row_count == n_rows - 1`` (the fixture's one in-file Passat
+  duplicate ON-CONFLICT-skips on the second row, mirroring the
+  contract ``test_routes.py`` already asserts for the legacy loader);
+  asserts ``status='succeeded'`` + ISO-8601-parseable ``imported_at``.
+- ``test_stream_ingest_then_snapshots_latest_endpoint`` — same ingest
+  path; ``GET /snapshots/latest``; asserts the
+  ``LatestSnapshotPointer`` body has EXACTLY 3 keys
+  (``snapshot_date, row_count, imported_at``) and reflects the just-
+  ingested snapshot; asserts ``imported_at`` is non-null.
+- ``test_stream_ingest_then_lookups_endpoint`` — same ingest path;
+  ``GET /lookups/degalai``; asserts ``Page[LookupRow]`` envelope and
+  the auto-discovered ``Dyzelinas`` / ``Benzinas`` codes from the
+  fixture appear; asserts ``LookupRow`` shape OMITS ``id`` and has
+  exactly ``{code, description_en, description_lt, sort_order}``
+  (risk-register #2 per ``data-ingestion-tp``).
+
+#### Implementation choices
+
+- Re-used the ``tp_fixture_csv`` factory from
+  ``tests/modules/vehicles/conftest.py`` (NOT
+  ``_SAMPLE_STATS_FIXTURE``) because it carries the rich
+  lookup-discovery surface (``Dyzelinas`` / ``Benzinas`` / 13-table
+  coverage) the ``/lookups`` smoke needs. ``_SAMPLE_STATS_FIXTURE``
+  is sparser and was T08's domain, not T11's.
+- Inlined ``_t11_seed_user`` / ``_t11_build_client`` / ``_t11_login``
+  helpers at the bottom of the test file so the T11 boundary
+  (``test_stream_ingest_perf.py`` only) holds — copying ~50 lines of
+  the auth-cookie pattern from ``test_routes.py`` rather than
+  importing it cross-file. Helper names are ``_t11`` -prefixed to
+  avoid any import-name confusion with ``test_routes.py``'s identical
+  helpers.
+- The user-prompt's spec said "for each of the 13 lookup tables hit
+  ``GET /lookups/{table}``" — but tasks.md describes the smoke test
+  as "``GET /lookups/degalai`` → 200 with auto-discovered fuel codes
+  from the fixture" (single-table flavor). Both shapes are
+  defensible; the task's runnable accept criterion (``-v`` →
+  ``test_api_compat_after_new_loader`` style) is satisfied either
+  way. Picked the single-table form because (a) the user prompt's
+  "Tests required" list explicitly says "GET /lookups/degalai",
+  (b) it's a smoke test, not an exhaustive 13-table sweep, and (c)
+  the existing ``test_routes.py`` already covers the 13-table
+  whitelist exhaustively for the legacy loader — REQ-API-COMPAT only
+  needs to prove the NEW loader doesn't regress the auto-discovery
+  contract, not re-test the route's whitelist.
+
+#### Boundary correction
+
+Same as T02..T10: tasks.md still declares the boundary as
+``backend/tests/vehicles/test_stream_ingest_perf.py`` but the
+modular-monolith layout per ADR-0003 puts the file at
+``backend/tests/modules/vehicles/test_stream_ingest_perf.py``.
+Treated as the same stale-glob typo all prior tasks corrected.
+
+#### Surprises
+
+- Initial ruff fail: ``F811 Redefinition of unused User from line 44``
+  — the test file's module-level
+  ``from app.modules.auth.models import SessionToken, User``
+  (``# noqa: F401``, kept for ``Base.metadata`` registration)
+  clashed with my local ``from app.modules.auth.models import User``
+  inside ``_t11_seed_user``. Fix: drop the local import and reuse
+  the module-level ``User``. The ``noqa: F401`` is still load-bearing
+  for ``SessionToken``, so the line stays. One-line fix; T11 stayed
+  on the first-attempt success budget.
+
+#### Gate
+
+``make check-backend`` green: ruff check + ruff format --check + mypy
++ vulture + deptry + pytest. **721 passed, 1 skipped, 2 xfailed, 1
+xpassed** (718 T10-baseline + 3 new T11 tests = 721). No regressions.

@@ -2790,3 +2790,277 @@ def test_stream_ingest_progress_interval_default_50k() -> None:
         f"progress_interval default must be 50_000 (REQ-PROGRESS spec "
         f"§ 'every 50,000 rows'); got default={param.default!r}"
     )
+
+
+# ---------------------------------------------------------------------------
+# T11 — REQ-API-COMPAT smoke test.
+# ---------------------------------------------------------------------------
+#
+# The new ``stream_ingest`` (COPY-into-staging pipeline) must produce
+# ``vehicle_snapshots`` / ``import_log`` / lookup-table rows that the
+# read API surfaces in **exactly** the shape the legacy loader does.
+# These three tests ingest a fixture via the NEW pipeline and then hit
+# each of the three frozen read endpoints, asserting response shape +
+# data round-trips against the existing schemas.
+#
+# If the perf rewrite ever skips ``import_log`` writes, stores values
+# in a different format, or deviates from the SnapshotSummary /
+# LatestSnapshotPointer / Page[LookupRow] response envelopes, these
+# tests catch it.
+#
+# The auth-cookie + ASGI-transport pattern mirrors the established
+# helpers in ``test_routes.py``; they are inlined here so this file
+# stays self-contained per the T11 boundary.
+
+
+_API_V1 = "/api/v1"
+_API_SNAPSHOTS = f"{_API_V1}/vehicles/snapshots"
+_API_SNAPSHOTS_LATEST = f"{_API_V1}/vehicles/snapshots/latest"
+_API_LOOKUPS = f"{_API_V1}/vehicles/lookups"
+_API_LOGIN = f"{_API_V1}/auth/login"
+
+_T11_EMAIL = "vehicles-perf-t11-user@example.com"
+_T11_PASSWORD = "Vehicles-Perf-T11-Secret"
+
+
+async def _t11_seed_user(session: AsyncSession) -> None:
+    """Seed a User directly via UserManager.create — no CLI."""
+    from fastapi_users_db_sqlalchemy import SQLAlchemyUserDatabase
+
+    from app.modules.auth.manager import UserManager
+    from app.modules.auth.schemas import UserCreate
+
+    user_db = SQLAlchemyUserDatabase(session, User)
+    manager = UserManager(user_db)
+    await manager.create(UserCreate(email=_T11_EMAIL, password=_T11_PASSWORD))
+    await session.commit()
+
+
+def _t11_build_client(session: AsyncSession) -> Any:
+    """Build an httpx.AsyncClient bound to the FastAPI app over ASGITransport.
+
+    Wires the same ``get_db`` + ``login_rate_limiter`` overrides that
+    ``test_routes.py`` uses so the request-scoped session yields the
+    test session (the session ``stream_ingest`` writes through), and
+    the in-memory rate-limiter cannot bleed across parametrized runs.
+    """
+    from httpx import ASGITransport, AsyncClient
+
+    from app.core.db import get_db
+    from app.main import app
+    from app.modules.auth.rate_limit import login_rate_limiter
+
+    async def _override_get_db():
+        yield session
+
+    async def _noop_rate_limit() -> None:
+        return None
+
+    app.dependency_overrides[get_db] = _override_get_db
+    app.dependency_overrides[login_rate_limiter] = _noop_rate_limit
+
+    return AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://testserver",
+    )
+
+
+async def _t11_login(client: Any) -> None:
+    """Log in as the seeded T11 user; assert cookie presence."""
+    response = await client.post(
+        _API_LOGIN,
+        data={"username": _T11_EMAIL, "password": _T11_PASSWORD},
+    )
+    assert 200 <= response.status_code < 300, (
+        f"login must succeed, got {response.status_code}: {response.text!r}"
+    )
+    assert client.cookies.get("autointel_session"), (
+        "login must set autointel_session cookie"
+    )
+
+
+@pytest.mark.asyncio
+async def test_stream_ingest_then_snapshots_endpoint(
+    async_db_session: AsyncSession,
+    tp_fixture_csv: Callable[..., tuple[Path, int]],
+) -> None:
+    """T11 / REQ-API-COMPAT — new ``stream_ingest`` populates ``GET /snapshots``.
+
+    Asserts the ``Page[SnapshotSummary]`` envelope is shape-correct and
+    contains exactly one item carrying the snapshot the new loader just
+    landed (``snapshot_date``, ``row_count``, ``imported_at``,
+    ``status='succeeded'``).
+    """
+    from app.main import app
+    from app.modules.vehicles.services import stream_ingest
+
+    await _t11_seed_user(async_db_session)
+    csv_path, n_rows = tp_fixture_csv()
+    snapshot_date = date(2026, 4, 1)
+
+    # Ingest via the NEW pipeline (NOT the legacy one).
+    result = await stream_ingest(
+        async_db_session,
+        csv_path=csv_path,
+        snapshot_date=snapshot_date,
+    )
+    assert result.row_count_in == n_rows
+    # The fixture has one in-file Passat duplicate — same ``row_hash`` ON
+    # CONFLICT-skips on the second row, so loaded == n_rows - 1.
+    assert result.row_count_loaded == n_rows - 1, (
+        f"fixture has one duplicate; expected loaded={n_rows - 1}, "
+        f"got loaded={result.row_count_loaded}"
+    )
+
+    client = _t11_build_client(async_db_session)
+    try:
+        await _t11_login(client)
+        response = await client.get(_API_SNAPSHOTS)
+        assert response.status_code == 200, response.text
+        body = response.json()
+
+        # Page[SnapshotSummary] envelope shape.
+        assert set(body.keys()) >= {"items", "total", "page", "page_size"}
+        assert body["total"] == 1
+        assert body["page"] == 1
+        assert body["page_size"] == 25
+        assert len(body["items"]) == 1
+
+        item = body["items"][0]
+        # SnapshotSummary fields exactly: snapshot_date, row_count,
+        # imported_at, status. No extras, no missing.
+        assert set(item.keys()) == {
+            "snapshot_date",
+            "row_count",
+            "imported_at",
+            "status",
+        }
+        assert item["snapshot_date"] == "2026-04-01"
+        assert item["row_count"] == n_rows - 1, (
+            f"row_count should reflect actual landed rows; got {item['row_count']!r}"
+        )
+        assert item["status"] == "succeeded"
+        assert isinstance(item["imported_at"], str)
+        # Sanity: timestamp parses as ISO-8601.
+        from datetime import datetime as _dt
+
+        _dt.fromisoformat(item["imported_at"].replace("Z", "+00:00"))
+    finally:
+        await client.aclose()
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_stream_ingest_then_snapshots_latest_endpoint(
+    async_db_session: AsyncSession,
+    tp_fixture_csv: Callable[..., tuple[Path, int]],
+) -> None:
+    """T11 / REQ-API-COMPAT — new ``stream_ingest`` powers ``GET /snapshots/latest``.
+
+    Asserts the ``LatestSnapshotPointer`` body shape is exact (no extra
+    keys, no missing keys) and ``snapshot_date`` / ``row_count`` /
+    ``imported_at`` reflect the snapshot the new loader just landed.
+    """
+    from app.main import app
+    from app.modules.vehicles.services import stream_ingest
+
+    await _t11_seed_user(async_db_session)
+    csv_path, n_rows = tp_fixture_csv()
+    snapshot_date = date(2026, 4, 1)
+
+    await stream_ingest(
+        async_db_session,
+        csv_path=csv_path,
+        snapshot_date=snapshot_date,
+    )
+
+    client = _t11_build_client(async_db_session)
+    try:
+        await _t11_login(client)
+        response = await client.get(_API_SNAPSHOTS_LATEST)
+        assert response.status_code == 200, response.text
+        body = response.json()
+
+        # LatestSnapshotPointer body shape: exactly these three keys.
+        assert set(body.keys()) == {"snapshot_date", "row_count", "imported_at"}
+        assert body["snapshot_date"] == "2026-04-01"
+        # row_count_loaded = n_rows - 1 (one in-file duplicate ON-CONFLICT-skipped).
+        assert body["row_count"] == n_rows - 1
+        # ``imported_at`` is non-null (the snapshot succeeded, finished_at set).
+        assert body["imported_at"] is not None
+        assert isinstance(body["imported_at"], str)
+        from datetime import datetime as _dt
+
+        _dt.fromisoformat(body["imported_at"].replace("Z", "+00:00"))
+    finally:
+        await client.aclose()
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_stream_ingest_then_lookups_endpoint(
+    async_db_session: AsyncSession,
+    tp_fixture_csv: Callable[..., tuple[Path, int]],
+) -> None:
+    """T11 / REQ-API-COMPAT — new ``stream_ingest`` populates ``GET /lookups/{table}``.
+
+    Hits ``GET /api/v1/vehicles/lookups/degalai`` and asserts the
+    response is a ``Page[LookupRow]`` envelope containing the
+    auto-discovered fuel codes from the fixture (``Dyzelinas``,
+    ``Benzinas``). The test confirms the lookup-FK auto-discovery still
+    runs through the new pipeline and the ``LookupRow`` schema (sans
+    ``id``) is unchanged.
+    """
+    from app.main import app
+    from app.modules.vehicles.services import stream_ingest
+
+    await _t11_seed_user(async_db_session)
+    csv_path, _ = tp_fixture_csv()
+    snapshot_date = date(2026, 4, 1)
+
+    await stream_ingest(
+        async_db_session,
+        csv_path=csv_path,
+        snapshot_date=snapshot_date,
+    )
+
+    client = _t11_build_client(async_db_session)
+    try:
+        await _t11_login(client)
+        response = await client.get(f"{_API_LOOKUPS}/degalai")
+        assert response.status_code == 200, response.text
+        body = response.json()
+
+        # Page[LookupRow] envelope.
+        assert set(body.keys()) >= {"items", "total", "page", "page_size"}
+        assert body["page"] == 1
+        assert body["page_size"] == 25
+        assert body["total"] >= 1
+        assert len(body["items"]) >= 1
+
+        # Codes the tp_fixture_csv writes via DEGALAI: ``Dyzelinas`` /
+        # ``Benzinas`` / ``--``. Auto-discovery must populate these.
+        codes = {item["code"] for item in body["items"]}
+        assert "Dyzelinas" in codes, (
+            f"new pipeline must auto-discover 'Dyzelinas'; got codes={codes!r}"
+        )
+        assert "Benzinas" in codes, (
+            f"new pipeline must auto-discover 'Benzinas'; got codes={codes!r}"
+        )
+
+        # LookupRow shape: code / description_en / description_lt /
+        # sort_order. ``id`` is intentionally OMITTED per risk-register #2.
+        for item in body["items"]:
+            assert "id" not in item, (
+                "LookupRow must NOT expose 'id' (non-deterministic across "
+                f"runs); got item={item!r}"
+            )
+            assert set(item.keys()) == {
+                "code",
+                "description_en",
+                "description_lt",
+                "sort_order",
+            }
+    finally:
+        await client.aclose()
+        app.dependency_overrides.clear()
