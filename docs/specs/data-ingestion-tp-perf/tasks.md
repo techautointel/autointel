@@ -269,7 +269,7 @@
 
 ## T08 — `stream_ingest` orchestrator (assemble T04-T07 into the new function)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `backend/app/modules/vehicles/services.py`,
   `backend/tests/vehicles/test_stream_ingest_perf.py`
 - **Depends**: T07
