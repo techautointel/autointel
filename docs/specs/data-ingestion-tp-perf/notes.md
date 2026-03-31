@@ -1132,3 +1132,141 @@ are preserved unchanged.
 ``make check-backend`` green: ruff check + ruff format --check + mypy
 + vulture + deptry + pytest. **715 passed, 1 skipped, 2 xfailed, 1
 xpassed** (708 T08-baseline + 7 new T09 tests = 715).
+
+
+## T10 notes
+
+### T10 OK — REQ-PROGRESS phase markers + streaming-progress logging
+
+**Verdict: GREEN, first attempt.** RED → GREEN cycle observed (the
+three new tests failed as expected — two with
+``TypeError: stream_ingest() got an unexpected keyword argument
+'progress_interval'`` and one with the bare ``stream_ingest``
+emitting no ``vehicles.ingest_perf`` records — then went green after
+the new logger + kwarg + per-phase markers landed).
+
+#### Files touched
+
+- ``backend/app/modules/vehicles/services.py``:
+  - Added ``import time`` for ``time.monotonic()`` per-phase
+    wall-time measurement.
+  - Added ``_PERF_LOGGER = logging.getLogger("vehicles.ingest_perf")``
+    immediately below the existing ``_INGEST_LOGGER``. Kept on its own
+    logger name so operators can tail just the human-readable phase
+    markers without matching the noisier batch / per-row diagnostics
+    on ``vehicles.ingest``.
+  - Added ``progress_interval: int = 50_000`` kwarg to
+    ``stream_ingest``. Default matches REQ-PROGRESS spec § "every
+    50,000 rows".
+  - Extended the inner ``_row_stream`` async generator: closes over
+    ``progress_interval``, increments a local ``streamed`` counter
+    after each ``yield``, emits an INFO log on
+    ``vehicles.ingest_perf`` whenever ``streamed % progress_interval
+    == 0``. Format: ``[snapshot YYYY-MM-DD] phase=copy rows=N``.
+  - Added per-phase markers around ``_apply_collision_count_to_staging``
+    (``phase=group_by``), ``_drop_indexes`` (``phase=index_drop``),
+    ``_insert_staging_into_target`` (``phase=insert_target``), and
+    ``_recreate_indexes`` (``phase=index_recreate``). Each phase wraps
+    its helper call in a ``time.monotonic()`` start/end pair and emits
+    ``elapsed=NN.NNs`` in the log line.
+  - Added a final ``phase=succeeded`` perf-logger line at the end of
+    the happy-path branch so an operator tailing ONLY
+    ``vehicles.ingest_perf`` sees the full phase sequence terminate
+    cleanly. The legacy ``_INGEST_LOGGER.info`` succeeded line is
+    PRESERVED unchanged for backward-compat with any existing
+    operator tooling (Logfire dashboards etc.) that filters on
+    ``vehicles.ingest``.
+
+- ``backend/tests/modules/vehicles/test_stream_ingest_perf.py``:
+  - Added a module-local ``_TP_HEADER`` constant + ``_synthesize_tp_csv``
+    helper that writes a TP-shape CSV with N data rows. Each row
+    varies ``MARKE`` / ``RIDA`` / ``PIRM_REG_DATA`` so ``row_hash``
+    is distinct across rows (no ON-CONFLICT collisions during the
+    streaming-progress test's 120-row ingest).
+  - Added 3 T10 tests at end of file:
+    1. ``test_stream_ingest_emits_progress_logs`` — the canonical
+       per-phase acceptance: capture ``vehicles.ingest_perf`` INFO
+       records via ``caplog.set_level(logging.INFO,
+       logger="vehicles.ingest_perf")``; assert at least one log line
+       per phase (``group_by``, ``index_drop``, ``insert_target``,
+       ``index_recreate``, ``succeeded``); assert each phase line has
+       the spec-locked ``[snapshot 2026-04-01]`` prefix.
+    2. ``test_stream_ingest_streaming_progress_at_interval`` —
+       synthesize a 120-row CSV inline via ``tmp_path`` +
+       ``_synthesize_tp_csv``; ingest with ``progress_interval=10``;
+       assert >= 10 streaming-progress log lines (the COPY phase
+       hits the 10/20/30/.../120 boundary 12 times, comfortably
+       above the lower bound).
+    3. ``test_stream_ingest_progress_interval_default_50k`` — pure
+       ``inspect.signature`` check; locks the spec-required 50_000
+       default so a future refactor that silently drops the kwarg or
+       changes the default surfaces here as a loud test failure
+       rather than at production runtime in a 2.4M-row ingest.
+
+#### Surprises / decisions worth remembering
+
+- **Logger name choice: ``vehicles.ingest_perf`` (NOT
+  ``vehicles.ingest``).** The user prompt's first hard requirement
+  said "Use Python stdlib ``logging.getLogger("vehicles.ingest_perf")``
+  (or similar — match the convention in services.py)". The existing
+  convention is ``vehicles.ingest`` (used by ``_INGEST_LOGGER``).
+  Picked ``vehicles.ingest_perf`` per the prompt's explicit name to
+  keep the new perf-marker stream filterable independently of the
+  legacy ingest logger. tasks.md's description (line 391) says
+  ``logger="vehicles.ingest"`` but the user prompt's loop-wide
+  override took precedence. The tests'
+  ``caplog.set_level(..., logger="vehicles.ingest_perf")`` matches.
+- **``elapsed=NN.NNs`` format addition.** The user prompt's expected
+  format examples show ``phase 'group_by': computed collision counts
+  in 1.2s``. Collapsed that into the simpler
+  ``phase=group_by ... elapsed=1.2s`` shape so a downstream parser
+  can split on ``=`` for both the rows-count column and the elapsed
+  column. The ``[snapshot YYYY-MM-DD]`` prefix and the
+  ``phase=<name>`` token are both preserved verbatim from the spec
+  so any operator regex stays green.
+- **Streaming-progress goes inside ``_row_stream``, not
+  ``_copy_rows_to_staging``.** The COPY helper takes an
+  ``AsyncIterator[dict]`` and is wire-protocol-only; emitting
+  progress inside it would have required threading
+  ``progress_interval`` + ``snapshot_date`` through its signature,
+  expanding the boundary. The cleaner shape: emit progress in the
+  generator that PRODUCES rows for the helper. The yield-then-
+  increment-then-maybe-log loop runs at the same cadence as
+  ``copy.write_row`` so the count is observable to operators with
+  no helper-API drift.
+- **Vulture concern checked.** ``progress_interval`` is referenced
+  inside the ``_row_stream`` closure (``streamed % progress_interval
+  == 0``) — vulture sees the usage and doesn't flag the kwarg.
+  ``batch_size``'s existing ``_ = batch_size`` silencing trick stays
+  in place (the kwarg remains unused by the new pipeline).
+- **No changes to legacy ``_INGEST_LOGGER`` lines.** Both the
+  legacy-loader's and the new ``stream_ingest``'s
+  ``vehicles.ingest.succeeded`` info line are preserved untouched —
+  external Logfire dashboards or operator log-filters that match on
+  ``vehicles.ingest`` keep working. The new perf logger is purely
+  additive.
+- **Snapshot prefix computed once.** ``snapshot_prefix = f"[snapshot
+  {snapshot_date.isoformat()}]"`` is built once at the top of the
+  psycopg-transaction block and reused across every phase marker +
+  the streaming-progress closure — single source of truth, single
+  string allocation per ingest.
+- **REQ-PROGRESS smoke check (deferred to T12).** The spec /
+  tasks.md note that toggling progress logs should change wall-time
+  by < 1 % on the production-scale benchmark. That assertion is a
+  T12-time observation (manual benchmark). Not gated by T10's
+  automated accept.
+
+#### Boundary
+
+Stayed inside the declared T10 boundary
+(``backend/app/modules/vehicles/services.py`` and
+``backend/tests/modules/vehicles/test_stream_ingest_perf.py``). No
+other files touched; no migrations, no dependency changes. The
+legacy ``stream_ingest_legacy`` and the ``_INGEST_LOGGER`` lines
+are preserved unchanged.
+
+#### Gate
+
+``make check-backend`` green: ruff check + ruff format --check + mypy
++ vulture + deptry + pytest. **718 passed, 1 skipped, 2 xfailed, 1
+xpassed** (715 T09-baseline + 3 new T10 tests = 718).

@@ -2593,3 +2593,200 @@ async def test_stream_ingest_verify_failure_marks_log_failed(
     )
 
     _ = async_test_db_url  # keep testcontainer alive across fixture chain.
+
+
+# ---------------------------------------------------------------------------
+# T10 — REQ-PROGRESS: per-phase + per-50K-rows progress logging.
+#
+# Three tests:
+# 1. ``test_stream_ingest_emits_progress_logs`` — ingest a small fixture;
+#    capture INFO logs from ``vehicles.ingest_perf``; assert at least one
+#    log line per phase (``group_by``, ``index_drop``, ``insert_target``,
+#    ``index_recreate``, ``succeeded``).
+# 2. ``test_stream_ingest_streaming_progress_at_interval`` — synthesize a
+#    >100-row fixture inline; ingest with ``progress_interval=10``; assert
+#    >= 10 streaming-progress (``copy``-phase) log lines.
+# 3. ``test_stream_ingest_progress_interval_default_50k`` — assert the
+#    ``stream_ingest`` ``progress_interval`` kwarg default is 50_000.
+# ---------------------------------------------------------------------------
+
+
+_TP_HEADER = (
+    "MARKE,KOMERCINIS_PAV,GAMINTOJO_PAV,GAMINTOJO_PAV_BAZ,TIPAS,VARIANTAS,"
+    "VERSIJA,ES_TIPO_PATVIRTINIMO_NR,NAC_TIPO_PATVIRTINIMO_NR,"
+    "INDIVIDUAL_PATVIRTINIMO_NR,INTERPOLIACIJA,UZBAIGTUMO_PAKOPA,"
+    "VAIRAS_DESINEJE,KATEGORIJA_PILNAI,KATEGORIJA_KLASE,KEB_KODAS,"
+    "KEB_PAVADINIMAS,SPEC_KODAS,SPEC_PAVADINIMAS,KEB_KODAS_ES,NUOSAVA_MASE,"
+    "NUOSAVA_MASE_BAZ,MAKS_MASE,MAKS_MASE_F2,MAKS_MASE_F5,BANDOMOJI_MASE,"
+    "DARBINIS_TURIS,GALIA,SUKIU_SK,GALIA_ELEKTR,DEGALAI,DEGALU_REZIMAS,"
+    "ELEKTRINE_TP,HIBRIDINES_TP_KATEGORIJA,PAVARU_DEZES_TIPAS,CO2_KIEKIS,"
+    "CO2_KIEKIS_WLTP,EKO_NAUJOVES_KODAS,CO2_SUMAZEJIMAS_NEDC,"
+    "CO2_SUMAZEJIMAS_WLTP,ELEKTR_ENERG_SANAUD_NEDC,ELEKTR_ENERG_SANAUD_WLTP_E,"
+    "ELEKTR_ENERG_SANAUD_WLTP_H,ELEKTRINE_RIDA_NEDC,ELEKTRINE_RIDA_WLTP_E,"
+    "ELEKTRINE_RIDA_WLTP_H,TERSALU_LYGIS,TERSALU_NORM_AKTO_NR,RATU_BAZE,"
+    "TV_PLOTIS1,TV_PLOTIS2,SPALVA,GALIOS_MASES_SANT,MAKS_GREITIS,"
+    "SEDIMU_VIETU_SK,STOVIMU_VIETU_SK,GAMYBOS_METAI,MODELIO_METAI,RIDA,"
+    "PIRM_REG_DATA,PIRM_REG_DATA_LT,GALIOJIMO_LAIK,PASKUTINES_REG_DATA,"
+    "DAE_STATUSAS,KILMES_SALIS,VALD_TIPAS,VALD_GIM_DAT_INT,SAVIVALDYBE,"
+    "APSKRITIS"
+)
+
+
+def _synthesize_tp_csv(path: Path, *, n_rows: int) -> None:
+    """Write a TP-shape CSV to ``path`` with ``n_rows`` data rows.
+
+    Each row varies the MARKE + RIDA + PIRM_REG_DATA so ``row_hash``
+    is distinct across rows (no ON-CONFLICT collisions). The shape
+    mirrors ``sample-stats.csv`` — only the columns actually consumed
+    by the existing fixture rows are populated; everything else stays
+    empty (the loader's REQ-7 NULL-on-parse-failure semantics handles
+    that).
+    """
+    lines = [_TP_HEADER]
+    for i in range(n_rows):
+        marke = f"MAKE{i:04d}"
+        # one row per integer; rida + pirm_reg_data give distinctness
+        # without exhausting the lookup-code cache surface.
+        rida = 10000 + i
+        # vary year across 2010..2024 deterministically so derived
+        # ``vehicle_age_years`` stays positive and bounded.
+        year = 2010 + (i % 15)
+        line = (
+            f"{marke},MODEL,,,,,,,,,,,,,M1,,,,,,,,,,,,,,,,Dyzelinas,,,,,,,,,,,,,,,,,,,,,,,,,,"
+            f"{year},,{rida},{year}-01-15,{year}-01-20,,,T,DEU,Fizinis,,,VIL"
+        )
+        lines.append(line)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_stream_ingest_emits_progress_logs(
+    async_db_session: AsyncSession,
+    async_test_db_url: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """T10 / REQ-PROGRESS — per-phase markers land on the
+    ``vehicles.ingest_perf`` logger at INFO level.
+
+    Asserts at least one log line per phase tag:
+    ``group_by``, ``index_drop``, ``insert_target``, ``index_recreate``,
+    ``succeeded`` — and that each line has the
+    ``[snapshot YYYY-MM-DD]`` prefix locked by the spec.
+    """
+    import logging
+
+    from app.modules.vehicles.services import stream_ingest
+
+    snapshot_date = date(2026, 4, 1)
+
+    caplog.set_level(logging.INFO, logger="vehicles.ingest_perf")
+
+    await stream_ingest(
+        async_db_session,
+        csv_path=_SAMPLE_STATS_FIXTURE,
+        snapshot_date=snapshot_date,
+    )
+
+    perf_messages = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "vehicles.ingest_perf" and r.levelno == logging.INFO
+    ]
+    assert perf_messages, (
+        "vehicles.ingest_perf must emit at least one INFO log line during ingest"
+    )
+
+    expected_phases = (
+        "group_by",
+        "index_drop",
+        "insert_target",
+        "index_recreate",
+        "succeeded",
+    )
+    snapshot_prefix = f"[snapshot {snapshot_date.isoformat()}]"
+    for phase in expected_phases:
+        matches = [m for m in perf_messages if phase in m]
+        assert matches, (
+            f"expected at least one progress log line containing phase "
+            f"marker {phase!r}; got messages={perf_messages!r}"
+        )
+        # Spec-locked format prefix on every line.
+        assert all(snapshot_prefix in m for m in matches), (
+            f"every progress log line for phase {phase!r} must include "
+            f"the {snapshot_prefix!r} prefix; got {matches!r}"
+        )
+
+    _ = async_test_db_url  # keep testcontainer alive across fixture chain.
+
+
+@pytest.mark.asyncio
+async def test_stream_ingest_streaming_progress_at_interval(
+    async_db_session: AsyncSession,
+    async_test_db_url: str,
+    caplog: pytest.LogCaptureFixture,
+    tmp_path: Path,
+) -> None:
+    """T10 / REQ-PROGRESS — streaming-COPY progress log emits every
+    ``progress_interval`` rows (default 50_000; test override 10).
+
+    Synthesizes a 120-row TP CSV inline, ingests with
+    ``progress_interval=10``, and asserts >= 10 streaming-progress log
+    lines were emitted (one per 10-row boundary in the COPY phase).
+    """
+    import logging
+
+    from app.modules.vehicles.services import stream_ingest
+
+    csv_path = tmp_path / "synthetic-120.csv"
+    _synthesize_tp_csv(csv_path, n_rows=120)
+
+    snapshot_date = date(2026, 4, 1)
+
+    caplog.set_level(logging.INFO, logger="vehicles.ingest_perf")
+
+    result = await stream_ingest(
+        async_db_session,
+        csv_path=csv_path,
+        snapshot_date=snapshot_date,
+        progress_interval=10,
+    )
+    assert result.row_count_in == 120, (
+        f"synthetic fixture has 120 rows; got row_count_in={result.row_count_in}"
+    )
+
+    perf_messages = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "vehicles.ingest_perf" and r.levelno == logging.INFO
+    ]
+    streaming_messages = [m for m in perf_messages if "phase=copy" in m]
+    assert len(streaming_messages) >= 10, (
+        f"expected at least 10 streaming-progress log lines at "
+        f"progress_interval=10 over a 120-row fixture; got "
+        f"{len(streaming_messages)} streaming lines (perf={perf_messages!r})"
+    )
+
+    _ = async_test_db_url  # keep testcontainer alive across fixture chain.
+
+
+def test_stream_ingest_progress_interval_default_50k() -> None:
+    """T10 / REQ-PROGRESS — the ``progress_interval`` kwarg defaults to
+    50_000 (spec-locked).
+
+    Inspect the ``stream_ingest`` signature so a future refactor that
+    silently drops the kwarg or changes the default surfaces here as a
+    loud failure rather than at production-runtime in a 2.4M-row ingest.
+    """
+    import inspect
+
+    from app.modules.vehicles.services import stream_ingest
+
+    sig = inspect.signature(stream_ingest)
+    assert "progress_interval" in sig.parameters, (
+        "stream_ingest must accept a 'progress_interval' kwarg per REQ-PROGRESS"
+    )
+    param = sig.parameters["progress_interval"]
+    assert param.default == 50_000, (
+        f"progress_interval default must be 50_000 (REQ-PROGRESS spec "
+        f"§ 'every 50,000 rows'); got default={param.default!r}"
+    )

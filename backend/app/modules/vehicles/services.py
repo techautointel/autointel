@@ -48,6 +48,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import logging
+import time
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Any
@@ -494,6 +495,14 @@ def compute_row_hash(row: Mapping[str, Any]) -> bytes:
 # Logger for the ingest hot path. Operators tail this in production via
 # Logfire to watch progress (start / batch flushes / final counts).
 _INGEST_LOGGER = logging.getLogger("vehicles.ingest")
+
+# Dedicated logger for the new ``stream_ingest`` perf-pipeline progress
+# markers (REQ-PROGRESS / T10). Kept separate from ``_INGEST_LOGGER`` so
+# operators can filter for human-readable phase markers without matching
+# the noisier batch / per-row diagnostics on the legacy logger. Format
+# locked to ``[snapshot YYYY-MM-DD] phase=<name> rows=N`` (single line,
+# no ANSI) per spec § REQ-PROGRESS.
+_PERF_LOGGER = logging.getLogger("vehicles.ingest_perf")
 
 
 # --- Lookup-table mapping ----------------------------------------------------
@@ -1950,6 +1959,7 @@ async def stream_ingest(
     snapshot_date: date,
     batch_size: int = _DEFAULT_BATCH_SIZE,
     verify: bool = False,
+    progress_interval: int = 50_000,
 ) -> ImportLogResult:
     """COPY-pipeline TP CSV ingest (REQ-COPY, REQ-INDEX, REQ-IDEM, REQ-VERIFY-OPT).
 
@@ -2068,12 +2078,21 @@ async def stream_ingest(
             _sqlalchemy_to_psycopg_type(c) for c in VehicleSnapshot.__table__.columns
         ]
 
+        # Snapshot prefix used by every REQ-PROGRESS log line.
+        snapshot_prefix = f"[snapshot {snapshot_date.isoformat()}]"
+
         async def _row_stream():
             """Yield typed row dicts by re-streaming the CSV with the
             pre-resolved lookup cache. Lookup codes always hit the cache
             on the second pass (the pre-pass guaranteed it) so this loop
             performs zero DB round-trips per row.
+
+            Emits a REQ-PROGRESS streaming-progress log every
+            ``progress_interval`` rows so operators tailing
+            ``vehicles.ingest_perf`` see the COPY phase advancing on a
+            multi-million-row ingest.
             """
+            streamed = 0
             with csv_path.open(encoding="utf-8-sig", newline="") as fh2:
                 reader2 = csv.DictReader(fh2)
                 for raw in reader2:
@@ -2086,6 +2105,13 @@ async def stream_ingest(
                             cache_key = (model.__tablename__, code_raw)
                             lookup_ids[fk_col] = lookup_cache.get(cache_key)
                     yield _build_row_dict(raw, snapshot_date, lookup_ids)
+                    streamed += 1
+                    if streamed % progress_interval == 0:
+                        _PERF_LOGGER.info(
+                            "%s phase=copy rows=%d",
+                            snapshot_prefix,
+                            streamed,
+                        )
 
         async with await _psycopg.AsyncConnection.connect(psycopg_dsn) as psy_conn:
             # psycopg's default autocommit=False means the first
@@ -2104,17 +2130,52 @@ async def stream_ingest(
                 column_types=column_types,
             )
 
-            await _apply_collision_count_to_staging(psy_conn, staging_table)
+            # --- Phase: GROUP BY UPDATE on staging (REQ-PROGRESS marker).
+            phase_start = time.monotonic()
+            group_by_rowcount = await _apply_collision_count_to_staging(
+                psy_conn, staging_table
+            )
+            _PERF_LOGGER.info(
+                "%s phase=group_by rows=%d elapsed=%.2fs",
+                snapshot_prefix,
+                group_by_rowcount,
+                time.monotonic() - phase_start,
+            )
 
-            await _drop_indexes(psy_conn)
+            # --- Phase: drop secondary indexes (REQ-PROGRESS marker).
+            phase_start = time.monotonic()
+            dropped = await _drop_indexes(psy_conn)
+            _PERF_LOGGER.info(
+                "%s phase=index_drop indexes=%d elapsed=%.2fs",
+                snapshot_prefix,
+                len(dropped),
+                time.monotonic() - phase_start,
+            )
+
             try:
+                # --- Phase: INSERT staging → target (REQ-PROGRESS marker).
+                phase_start = time.monotonic()
                 row_count_loaded = await _insert_staging_into_target(
                     psy_conn, staging_table
+                )
+                _PERF_LOGGER.info(
+                    "%s phase=insert_target rows=%d elapsed=%.2fs",
+                    snapshot_prefix,
+                    row_count_loaded,
+                    time.monotonic() - phase_start,
                 )
             finally:
                 # Recreate even if the INSERT raised — the table must
                 # never exit a run without its analytical indexes.
-                await _recreate_indexes(psy_conn)
+                # --- Phase: recreate secondary indexes (REQ-PROGRESS marker).
+                phase_start = time.monotonic()
+                recreated = await _recreate_indexes(psy_conn)
+                _PERF_LOGGER.info(
+                    "%s phase=index_recreate indexes=%d elapsed=%.2fs",
+                    snapshot_prefix,
+                    len(recreated),
+                    time.monotonic() - phase_start,
+                )
 
             await psy_conn.commit()  # staging auto-drops here
 
@@ -2179,6 +2240,16 @@ async def stream_ingest(
             "vehicles.ingest.succeeded snapshot_date=%s "
             "row_count_in=%d row_count_loaded=%d row_count_skipped=%d",
             snapshot_date,
+            row_count_in,
+            row_count_loaded,
+            row_count_skipped,
+        )
+        # REQ-PROGRESS: end-of-run marker on the perf logger so an
+        # operator tailing only ``vehicles.ingest_perf`` sees the full
+        # phase sequence terminate cleanly.
+        _PERF_LOGGER.info(
+            "%s phase=succeeded rows_in=%d rows_loaded=%d rows_skipped=%d",
+            snapshot_prefix,
             row_count_in,
             row_count_loaded,
             row_count_skipped,

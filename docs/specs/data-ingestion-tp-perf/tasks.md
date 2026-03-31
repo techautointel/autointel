@@ -372,7 +372,7 @@
 
 ## T10 — REQ-PROGRESS logging (every 50K rows + per-phase markers)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `backend/app/modules/vehicles/services.py`,
   `backend/tests/vehicles/test_stream_ingest_perf.py`
 - **Depends**: T08
