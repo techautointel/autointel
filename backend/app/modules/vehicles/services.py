@@ -1191,6 +1191,163 @@ async def _apply_collision_count_to_staging(
     return int(rowcount or 0)
 
 
+async def _drop_indexes(psy_conn: psycopg.AsyncConnection) -> list[str]:
+    """REQ-INDEX (drop phase): drop the 8 secondary indexes on
+    ``vehicle_snapshots``.
+
+    Reads the index name list from ``INDEX_DDL`` (single source of truth)
+    so the drop and recreate phases cannot drift. Each index is dropped via
+    ``DROP INDEX IF EXISTS`` so the helper is idempotent — a partial-state
+    re-invocation finds no indexes to drop and returns successfully (no
+    error, but no second drop). The PK index ``pk_vehicle_snapshots`` is
+    NOT in ``INDEX_DDL`` so it is never dropped (REQ-INDEX: PK must stay
+    live across the drop window for ``ON CONFLICT (snapshot_date,
+    row_hash) DO NOTHING`` to keep working in the staging→target INSERT).
+
+    Returns the list of index names the helper attempted to drop (always
+    8 entries, in ``INDEX_DDL`` order). The list is the same regardless
+    of whether each index was actually present — the source-of-truth is
+    ``INDEX_DDL``, not the live ``pg_indexes`` state.
+
+    Caller responsibilities (T08 orchestrator owns these):
+
+    * ``psy_conn`` is in an open transaction. The drop runs inside that
+      same transaction so a rollback rolls the drops back too — clean
+      state on failure (the indexes come back).
+    * The helper is the wire-protocol layer; pairing with
+      :func:`_recreate_indexes` in a ``try/finally`` is the orchestrator's
+      job (design.md §"M3" risk mitigation).
+    """
+    dropped: list[str] = []
+    async with psy_conn.cursor() as cur:
+        for name, _ddl in INDEX_DDL:
+            # Identifier comes from a hard-coded module constant
+            # (INDEX_DDL); no user input reaches the SQL string.
+            await cur.execute(f"DROP INDEX IF EXISTS {name}")
+            dropped.append(name)
+    return dropped
+
+
+async def _insert_staging_into_target(
+    psy_conn: psycopg.AsyncConnection,
+    staging_table: str,
+) -> int:
+    """REQ-INDEX (insert phase): bulk-load ``vehicle_snapshots`` from staging.
+
+    Issues::
+
+        INSERT INTO vehicle_snapshots (col1, col2, ...)
+        SELECT col1, col2, ... FROM <staging_table>
+        ON CONFLICT (snapshot_date, row_hash) DO NOTHING
+
+    The column list is rendered from ``VehicleSnapshot.__table__.columns``
+    in declaration order (which matches ``_staging_columns_ddl`` 1:1, so
+    ``SELECT *`` would also work; the explicit column list is more
+    defensible against a future model edit that reorders columns).
+
+    Returns the rowcount Postgres reports for the INSERT — the number of
+    rows ACTUALLY inserted into the target (excludes rows skipped by the
+    ON CONFLICT DO NOTHING clause). This value is the
+    ``import_log.row_count_loaded`` counter for the run; the
+    ``row_count_skipped`` is computed by the T08 orchestrator as
+    ``row_count_in - row_count_loaded``.
+
+    The ``ON CONFLICT (snapshot_date, row_hash) DO NOTHING`` clause
+    realises REQ-IDEM: a re-ingest of the same ``(date, csv)`` produces
+    rowcount=0 with no error and no payload mutation. The PK index
+    underpinning this clause is NEVER dropped (see
+    :func:`_drop_indexes`).
+
+    Runs inside the caller's psycopg transaction (REQ-COPY: same txn as
+    COPY + GROUP BY UPDATE). Does NOT call ``commit()`` — T08 owns the
+    commit boundary.
+
+    Caller responsibilities (T08 orchestrator owns these):
+
+    * ``psy_conn`` is in an open transaction with the staging table
+      visible (created by :func:`_create_staging_table`, populated by
+      :func:`_copy_rows_to_staging`, and post-processed by
+      :func:`_apply_collision_count_to_staging`).
+    * ``staging_table`` is the sanitized identifier returned by
+      :func:`_create_staging_table` — it is spliced into the SQL verbatim
+      with no quoting, so callers MUST use the helper's return value and
+      never user-supplied input.
+    * Secondary indexes have been dropped (via :func:`_drop_indexes`)
+      BEFORE this call to maximise INSERT throughput. The helper itself
+      doesn't enforce this — the orchestrator does — but skipping the
+      drop simply degrades performance (the INSERT still works
+      correctly).
+    """
+    # Render the column list once from the ORM model so the staging→target
+    # mapping can't drift on a future model edit.
+    columns = [col.name for col in VehicleSnapshot.__table__.columns]
+    column_list = ", ".join(columns)
+    # ``staging_table`` comes from ``_create_staging_table``'s sanitized
+    # return value (ASCII identifier ``temp_vehicle_staging_YYYY_MM_DD``);
+    # the column names come from ORM metadata. No user input reaches the
+    # SQL string — S608 false positive.
+    sql = (
+        f"INSERT INTO vehicle_snapshots ({column_list}) "  # noqa: S608
+        f"SELECT {column_list} FROM {staging_table} "
+        f"ON CONFLICT (snapshot_date, row_hash) DO NOTHING"
+    )
+    async with psy_conn.cursor() as cur:
+        await cur.execute(sql)
+        rowcount: int | None = getattr(cur, "rowcount", None)
+    return int(rowcount or 0)
+
+
+async def _recreate_indexes(psy_conn: psycopg.AsyncConnection) -> list[str]:
+    """REQ-INDEX (recreate phase): rebuild the 8 secondary indexes on
+    ``vehicle_snapshots``.
+
+    Reads each ``CREATE INDEX`` DDL from ``INDEX_DDL`` (single source of
+    truth, paired with :func:`_drop_indexes`). Each statement is rewritten
+    on the fly to use ``CREATE INDEX IF NOT EXISTS`` so the helper is
+    idempotent — load-bearing for the T08 ``try/finally`` pattern where
+    the recreate runs in the ``finally`` block and might therefore execute
+    on a path where some/all indexes already exist (e.g. a partial-failure
+    retry, or an exception raised after ``CREATE INDEX`` has succeeded
+    for some entries).
+
+    Plain ``CREATE INDEX`` (NOT ``CREATE INDEX CONCURRENTLY``) is used
+    because the recreate runs inside the same psycopg transaction as the
+    staging→target INSERT — concurrent index creation cannot run inside
+    a transaction block. REQ-INDEX acknowledges this is acceptable on
+    a small / freshly-loaded slice; the brief exclusive-lock window is
+    bounded by the recreate's runtime.
+
+    Returns the list of index names the helper attempted to create
+    (always 8 entries, in ``INDEX_DDL`` order). As with
+    :func:`_drop_indexes`, the return value reflects the source-of-truth
+    list, not the live ``pg_indexes`` post-state.
+
+    Caller responsibilities (T08 orchestrator owns these):
+
+    * ``psy_conn`` is in an open transaction. Recreate runs inside that
+      same transaction so a rollback rolls the recreates back too —
+      paired with the corresponding rollback of :func:`_drop_indexes`,
+      the table state is consistent on any failure.
+    * Pair with :func:`_drop_indexes` in a ``try/finally`` so the table
+      is never left without its analytical indexes (design.md §"M3"
+      risk register).
+    """
+    created: list[str] = []
+    async with psy_conn.cursor() as cur:
+        for name, ddl in INDEX_DDL:
+            # Defensive rewrite: the canonical INDEX_DDL string is plain
+            # ``CREATE INDEX``; we splice ``IF NOT EXISTS`` in so the
+            # helper is safe to call even when some indexes already
+            # exist (T08 finally-block invariant).
+            if "IF NOT EXISTS" not in ddl.upper():
+                ddl_safe = ddl.replace("CREATE INDEX", "CREATE INDEX IF NOT EXISTS", 1)
+            else:
+                ddl_safe = ddl
+            await cur.execute(ddl_safe)
+            created.append(name)
+    return created
+
+
 async def stream_ingest_legacy(
     session: AsyncSession,
     *,

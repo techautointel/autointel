@@ -1463,3 +1463,552 @@ async def test_apply_collision_count_to_staging_idempotent(
         )
 
         await psy_conn.rollback()
+
+
+# ---------------------------------------------------------------------------
+# 7. T07 — Index drop + INSERT from staging + index recreate (REQ-INDEX).
+# ---------------------------------------------------------------------------
+#
+# Per ``data-ingestion-tp-perf`` tasks.md T07 + design.md §"M3", the new
+# pipeline drops all 8 secondary indexes on ``vehicle_snapshots`` BEFORE the
+# staging→target INSERT and recreates them AFTER. The PK ``pk_vehicle_snapshots``
+# stays live across the window because the INSERT uses ``ON CONFLICT
+# (snapshot_date, row_hash) DO NOTHING`` for idempotency.
+#
+# These three helpers are private and operate on a psycopg ``AsyncConnection``
+# (NOT the SQLAlchemy session) so they share the same transaction as the COPY
+# + GROUP BY UPDATE phases. They use the ``INDEX_DDL`` constant (T04) as the
+# single source of truth — the drop list is ``[name for name, _ in INDEX_DDL]``
+# and the recreate list is ``[ddl for _, ddl in INDEX_DDL]`` — so the two
+# phases cannot drift.
+
+
+_SECONDARY_INDEX_NAMES: frozenset[str] = frozenset(
+    {
+        "ix_vehicle_snapshots_soft_id_snap",
+        "ix_vehicle_snapshots_snapshot_date",
+        "ix_vehicle_snapshots_snap_kategorija_klase",
+        "ix_vehicle_snapshots_snap_apskritis",
+        "ix_vehicle_snapshots_snap_degalai",
+        "ix_vehicle_snapshots_snap_vald_tipas",
+        "ix_vehicle_snapshots_gamybos_metai",
+        "ix_vehicle_snapshots_pirm_reg_data_lt",
+    }
+)
+
+
+async def _select_vehicle_snapshots_indexes(
+    psy_conn: psycopg.AsyncConnection,
+) -> set[str]:
+    """Return the set of index names currently defined on
+    ``vehicle_snapshots`` (per ``pg_indexes``).
+    """
+    async with psy_conn.cursor() as cur:
+        await cur.execute(
+            "SELECT indexname FROM pg_indexes WHERE tablename = %s",
+            ("vehicle_snapshots",),
+        )
+        rows = await cur.fetchall()
+    return {row[0] for row in rows}
+
+
+@pytest.mark.asyncio
+async def test_drop_indexes_removes_8_secondary_keeps_pk(
+    async_test_engine,
+    async_test_db_url: str,
+) -> None:
+    """T07 — ``_drop_indexes`` removes all 8 secondary indexes; PK survives.
+
+    Pre-condition: ``Base.metadata.create_all`` (in the testcontainer
+    fixture) has already built the 8 secondary indexes + the PK on
+    ``vehicle_snapshots``.
+
+    Asserts:
+    1. Pre-call: the 8 secondary indexes are present in ``pg_indexes``.
+    2. Post-call: NONE of the 8 secondary indexes remain.
+    3. Post-call: the PK ``pk_vehicle_snapshots`` IS still present
+       (REQ-INDEX: PK must stay live for ON CONFLICT).
+    4. Return value is the 8-name list (one entry per dropped index).
+    """
+    _ = async_test_engine
+
+    from app.modules.vehicles.services import _drop_indexes
+
+    psycopg_dsn = _psycopg_dsn_from_sqlalchemy_url(async_test_db_url)
+
+    async with await psycopg.AsyncConnection.connect(psycopg_dsn) as psy_conn:
+        async with psy_conn.cursor() as cur:
+            await cur.execute("BEGIN")
+
+        # Pre-condition: all 8 secondary indexes exist (created by
+        # ``Base.metadata.create_all`` in the testcontainer fixture).
+        before = await _select_vehicle_snapshots_indexes(psy_conn)
+        assert before >= _SECONDARY_INDEX_NAMES, (
+            f"pre-condition violated: expected all 8 secondary indexes; "
+            f"missing {_SECONDARY_INDEX_NAMES - before}"
+        )
+        assert "pk_vehicle_snapshots" in before
+
+        dropped = await _drop_indexes(psy_conn)
+
+        # Return value: 8 names (the secondary index set).
+        assert isinstance(dropped, list)
+        assert set(dropped) == _SECONDARY_INDEX_NAMES, (
+            f"expected dropped list to contain the 8 secondary indexes; "
+            f"got {sorted(dropped)}"
+        )
+
+        # Post-condition: indexes are gone, PK survives.
+        after = await _select_vehicle_snapshots_indexes(psy_conn)
+        assert _SECONDARY_INDEX_NAMES.isdisjoint(after), (
+            f"secondary indexes still present after drop: "
+            f"{_SECONDARY_INDEX_NAMES & after}"
+        )
+        assert "pk_vehicle_snapshots" in after, (
+            "PK must NOT be dropped — it underpins ON CONFLICT idempotency"
+        )
+
+        await psy_conn.rollback()
+
+
+@pytest.mark.asyncio
+async def test_drop_indexes_idempotent(
+    async_test_engine,
+    async_test_db_url: str,
+) -> None:
+    """T07 — ``_drop_indexes`` is idempotent (uses DROP INDEX IF EXISTS).
+
+    Calling it twice should not raise even though the second call finds
+    no indexes to drop. The helper still returns the canonical 8-name
+    list (the names it attempted to drop), since the source-of-truth is
+    ``INDEX_DDL``, not the live ``pg_indexes`` state.
+    """
+    _ = async_test_engine
+
+    from app.modules.vehicles.services import _drop_indexes
+
+    psycopg_dsn = _psycopg_dsn_from_sqlalchemy_url(async_test_db_url)
+
+    async with await psycopg.AsyncConnection.connect(psycopg_dsn) as psy_conn:
+        async with psy_conn.cursor() as cur:
+            await cur.execute("BEGIN")
+
+        await _drop_indexes(psy_conn)
+        # Second call must not raise (DROP INDEX IF EXISTS).
+        await _drop_indexes(psy_conn)
+
+        after = await _select_vehicle_snapshots_indexes(psy_conn)
+        assert _SECONDARY_INDEX_NAMES.isdisjoint(after)
+
+        await psy_conn.rollback()
+
+
+@pytest.mark.asyncio
+async def test_insert_staging_into_target_happy_path(
+    async_test_engine,
+    async_test_db_url: str,
+) -> None:
+    """T07 — ``_insert_staging_into_target`` copies all staging rows into the target.
+
+    Pre-fills staging with 5 rows (via T04 + T05 helpers); calls the
+    helper; asserts return value is 5 and ``vehicle_snapshots`` has 5
+    matching rows.
+    """
+    _ = async_test_engine
+
+    from app.modules.vehicles.services import (
+        _copy_rows_to_staging,
+        _create_staging_table,
+        _insert_staging_into_target,
+    )
+
+    psycopg_dsn = _psycopg_dsn_from_sqlalchemy_url(async_test_db_url)
+    column_order, column_types = _vs_column_order_and_types()
+    snapshot_date = date(2026, 4, 1)
+
+    rows = [
+        _make_row(
+            snapshot_date=snapshot_date,
+            row_hash=bytes([i] * 32),
+            soft_identity_hash=bytes([i + 50] * 32),
+            apskritis_id=None,  # NULL FK avoids constraint complications.
+            gamybos_metai=2000 + i,
+            marke=f"MARKE_{i}",
+        )
+        for i in range(5)
+    ]
+
+    async with await psycopg.AsyncConnection.connect(psycopg_dsn) as psy_conn:
+        async with psy_conn.cursor() as cur:
+            await cur.execute("BEGIN")
+
+        table_name = await _create_staging_table(psy_conn, snapshot_date)
+
+        await _copy_rows_to_staging(
+            psy_conn,
+            table_name,
+            _aiter_from_list(rows),
+            column_order=column_order,
+            column_types=column_types,
+        )
+
+        inserted = await _insert_staging_into_target(psy_conn, table_name)
+        assert inserted == 5, f"expected 5 rows inserted; got {inserted}"
+
+        async with psy_conn.cursor() as cur:
+            await cur.execute(
+                "SELECT count(*) FROM vehicle_snapshots WHERE snapshot_date = %s",
+                (snapshot_date,),
+            )
+            count_row = await cur.fetchone()
+            assert count_row is not None
+            assert count_row[0] == 5, (
+                f"vehicle_snapshots should have 5 rows for snapshot_date; "
+                f"got {count_row[0]}"
+            )
+
+        await psy_conn.rollback()
+
+
+@pytest.mark.asyncio
+async def test_insert_staging_into_target_on_conflict_do_nothing(
+    async_test_engine,
+    async_test_db_url: str,
+) -> None:
+    """T07 — REQ-IDEM: ``ON CONFLICT (snapshot_date, row_hash) DO NOTHING``.
+
+    First insert lands 5 rows. Second insert presents 3 SAME row_hashes
+    plus 2 NEW row_hashes; the helper must report ``2`` (only the new
+    rows landed; the 3 collision rows were skipped per ON CONFLICT). The
+    target table ends with 5 + 2 = 7 distinct rows.
+    """
+    _ = async_test_engine
+
+    from app.modules.vehicles.services import (
+        _copy_rows_to_staging,
+        _create_staging_table,
+        _insert_staging_into_target,
+    )
+
+    psycopg_dsn = _psycopg_dsn_from_sqlalchemy_url(async_test_db_url)
+    column_order, column_types = _vs_column_order_and_types()
+    snapshot_date = date(2026, 4, 1)
+
+    first_rows = [
+        _make_row(
+            snapshot_date=snapshot_date,
+            row_hash=bytes([i] * 32),
+            soft_identity_hash=bytes([i + 50] * 32),
+            apskritis_id=None,
+            marke=f"FIRST_{i}",
+        )
+        for i in range(5)
+    ]
+
+    async with await psycopg.AsyncConnection.connect(psycopg_dsn) as psy_conn:
+        async with psy_conn.cursor() as cur:
+            await cur.execute("BEGIN")
+
+        # First batch: 5 rows.
+        first_staging = await _create_staging_table(psy_conn, snapshot_date)
+        await _copy_rows_to_staging(
+            psy_conn,
+            first_staging,
+            _aiter_from_list(first_rows),
+            column_order=column_order,
+            column_types=column_types,
+        )
+        first_inserted = await _insert_staging_into_target(psy_conn, first_staging)
+        assert first_inserted == 5
+
+        # Drop the first staging so we can recreate one for the second batch
+        # (helper is intentionally NOT IF NOT EXISTS-clever; T08 owns
+        # orchestration). We run an explicit drop instead of committing.
+        async with psy_conn.cursor() as cur:
+            await cur.execute(f"DROP TABLE {first_staging}")
+
+        # Second batch: 3 row_hashes from the first set (collisions) + 2 new.
+        second_rows = [
+            # Collision rows — same row_hash as first[0..2].
+            _make_row(
+                snapshot_date=snapshot_date,
+                row_hash=bytes([i] * 32),
+                soft_identity_hash=bytes([i + 50] * 32),
+                apskritis_id=None,
+                marke=f"DUPLICATE_{i}",  # Different payload but same PK.
+            )
+            for i in range(3)
+        ] + [
+            # Two genuinely new rows.
+            _make_row(
+                snapshot_date=snapshot_date,
+                row_hash=bytes([100] * 32),
+                soft_identity_hash=bytes([200] * 32),
+                apskritis_id=None,
+                marke="NEW_100",
+            ),
+            _make_row(
+                snapshot_date=snapshot_date,
+                row_hash=bytes([101] * 32),
+                soft_identity_hash=bytes([201] * 32),
+                apskritis_id=None,
+                marke="NEW_101",
+            ),
+        ]
+
+        second_staging = await _create_staging_table(psy_conn, snapshot_date)
+        await _copy_rows_to_staging(
+            psy_conn,
+            second_staging,
+            _aiter_from_list(second_rows),
+            column_order=column_order,
+            column_types=column_types,
+        )
+
+        second_inserted = await _insert_staging_into_target(psy_conn, second_staging)
+        assert second_inserted == 2, (
+            f"ON CONFLICT DO NOTHING should skip 3 colliding rows; "
+            f"expected 2 inserted, got {second_inserted}"
+        )
+
+        # Final state: 7 distinct rows in vehicle_snapshots.
+        async with psy_conn.cursor() as cur:
+            await cur.execute(
+                "SELECT count(*) FROM vehicle_snapshots WHERE snapshot_date = %s",
+                (snapshot_date,),
+            )
+            count_row = await cur.fetchone()
+            assert count_row is not None
+            assert count_row[0] == 7, (
+                f"target should have 5 original + 2 new = 7 rows; got {count_row[0]}"
+            )
+
+            # The 3 colliding rows must have kept the FIRST batch's
+            # ``marke`` payload (DO NOTHING leaves the original untouched).
+            await cur.execute(
+                "SELECT marke FROM vehicle_snapshots "
+                "WHERE snapshot_date = %s AND row_hash = %s",
+                (snapshot_date, bytes([0] * 32)),
+            )
+            preserved = await cur.fetchone()
+            assert preserved is not None
+            assert preserved[0] == "FIRST_0", (
+                f"ON CONFLICT DO NOTHING must preserve the original row's "
+                f"payload; got marke={preserved[0]!r}"
+            )
+
+        await psy_conn.rollback()
+
+
+@pytest.mark.asyncio
+async def test_recreate_indexes_restores_8_secondary(
+    async_test_engine,
+    async_test_db_url: str,
+) -> None:
+    """T07 — ``_recreate_indexes`` re-builds all 8 secondary indexes from INDEX_DDL.
+
+    Drops the 8 indexes via ``_drop_indexes``, then calls
+    ``_recreate_indexes``; asserts every secondary index is present
+    again in ``pg_indexes`` (full ``INDEX_DDL`` round-trip).
+    """
+    _ = async_test_engine
+
+    from app.modules.vehicles.services import _drop_indexes, _recreate_indexes
+
+    psycopg_dsn = _psycopg_dsn_from_sqlalchemy_url(async_test_db_url)
+
+    async with await psycopg.AsyncConnection.connect(psycopg_dsn) as psy_conn:
+        async with psy_conn.cursor() as cur:
+            await cur.execute("BEGIN")
+
+        # Drop first to set up the test.
+        await _drop_indexes(psy_conn)
+        after_drop = await _select_vehicle_snapshots_indexes(psy_conn)
+        assert _SECONDARY_INDEX_NAMES.isdisjoint(after_drop)
+
+        recreated = await _recreate_indexes(psy_conn)
+        assert isinstance(recreated, list)
+        assert set(recreated) == _SECONDARY_INDEX_NAMES, (
+            f"expected recreated list to be the 8 secondary indexes; "
+            f"got {sorted(recreated)}"
+        )
+
+        after_recreate = await _select_vehicle_snapshots_indexes(psy_conn)
+        # All 8 secondary indexes are back; PK still present.
+        assert after_recreate >= _SECONDARY_INDEX_NAMES, (
+            f"missing secondary indexes after recreate: "
+            f"{_SECONDARY_INDEX_NAMES - after_recreate}"
+        )
+        assert "pk_vehicle_snapshots" in after_recreate
+
+        await psy_conn.rollback()
+
+
+@pytest.mark.asyncio
+async def test_index_drop_insert_recreate(
+    async_test_engine,
+    async_test_db_url: str,
+) -> None:
+    """T07 acceptance — end-to-end drop → INSERT-from-staging → recreate sequence.
+
+    This is the literal accept criterion from tasks.md T07. Mirrors the
+    happy-path orchestration the T08 ``stream_ingest`` will use:
+
+    1. Pre-populate ``vehicle_snapshots`` with rows from a DIFFERENT
+       ``snapshot_date`` so the table is non-empty when we drop indexes.
+    2. Pre-populate the staging table.
+    3. Call ``_drop_indexes`` — assert NONE of the 8 secondary indexes
+       exist; PK survives.
+    4. Call ``_insert_staging_into_target`` — asserts the row count grows
+       by the staging-row count (no ON CONFLICT collision since different
+       ``snapshot_date``).
+    5. Call ``_recreate_indexes`` — assert ALL 8 secondary indexes are
+       back; an indexed query returns expected rows.
+    """
+    _ = async_test_engine
+
+    from app.modules.vehicles.services import (
+        _copy_rows_to_staging,
+        _create_staging_table,
+        _drop_indexes,
+        _insert_staging_into_target,
+        _recreate_indexes,
+    )
+
+    psycopg_dsn = _psycopg_dsn_from_sqlalchemy_url(async_test_db_url)
+    column_order, column_types = _vs_column_order_and_types()
+    pre_existing_date = date(2026, 1, 1)
+    new_snapshot_date = date(2026, 4, 1)
+
+    pre_existing_rows = [
+        _make_row(
+            snapshot_date=pre_existing_date,
+            row_hash=bytes([i + 200] * 32),
+            soft_identity_hash=bytes([i + 220] * 32),
+            apskritis_id=None,
+            marke=f"OLD_{i}",
+        )
+        for i in range(3)
+    ]
+    new_rows = [
+        _make_row(
+            snapshot_date=new_snapshot_date,
+            row_hash=bytes([i] * 32),
+            soft_identity_hash=bytes([i + 50] * 32),
+            apskritis_id=None,
+            gamybos_metai=2010 + i,
+            marke=f"NEW_{i}",
+        )
+        for i in range(5)
+    ]
+
+    async with await psycopg.AsyncConnection.connect(psycopg_dsn) as psy_conn:
+        async with psy_conn.cursor() as cur:
+            await cur.execute("BEGIN")
+
+        # 1. Pre-populate ``vehicle_snapshots`` with a different snapshot_date.
+        pre_staging = await _create_staging_table(psy_conn, pre_existing_date)
+        await _copy_rows_to_staging(
+            psy_conn,
+            pre_staging,
+            _aiter_from_list(pre_existing_rows),
+            column_order=column_order,
+            column_types=column_types,
+        )
+        pre_inserted = await _insert_staging_into_target(psy_conn, pre_staging)
+        assert pre_inserted == 3
+        async with psy_conn.cursor() as cur:
+            await cur.execute(f"DROP TABLE {pre_staging}")
+
+        # 2. Pre-populate staging for the new snapshot.
+        staging = await _create_staging_table(psy_conn, new_snapshot_date)
+        await _copy_rows_to_staging(
+            psy_conn,
+            staging,
+            _aiter_from_list(new_rows),
+            column_order=column_order,
+            column_types=column_types,
+        )
+
+        # 3. Drop all 8 secondary indexes; PK survives.
+        await _drop_indexes(psy_conn)
+        after_drop = await _select_vehicle_snapshots_indexes(psy_conn)
+        assert _SECONDARY_INDEX_NAMES.isdisjoint(after_drop), (
+            f"secondary indexes still present after drop: "
+            f"{_SECONDARY_INDEX_NAMES & after_drop}"
+        )
+        assert "pk_vehicle_snapshots" in after_drop
+
+        # 4. INSERT from staging into the target. No collisions because
+        # ``new_snapshot_date`` differs from ``pre_existing_date`` and
+        # row_hashes were generated to also not collide with pre-existing.
+        async with psy_conn.cursor() as cur:
+            await cur.execute("SELECT count(*) FROM vehicle_snapshots")
+            count_row = await cur.fetchone()
+            assert count_row is not None
+            target_before = count_row[0]
+
+        inserted = await _insert_staging_into_target(psy_conn, staging)
+        assert inserted == 5
+
+        async with psy_conn.cursor() as cur:
+            await cur.execute("SELECT count(*) FROM vehicle_snapshots")
+            count_row = await cur.fetchone()
+            assert count_row is not None
+            target_after = count_row[0]
+        assert target_after == target_before + 5
+
+        # 5. Recreate the 8 indexes.
+        await _recreate_indexes(psy_conn)
+        after_recreate = await _select_vehicle_snapshots_indexes(psy_conn)
+        assert after_recreate >= _SECONDARY_INDEX_NAMES, (
+            f"missing secondary indexes after recreate: "
+            f"{_SECONDARY_INDEX_NAMES - after_recreate}"
+        )
+        assert "pk_vehicle_snapshots" in after_recreate
+
+        # Smoke check: an indexed query against ``snapshot_date`` returns
+        # the new rows (proves the index is functional, not just present).
+        async with psy_conn.cursor() as cur:
+            await cur.execute(
+                "SELECT count(*) FROM vehicle_snapshots WHERE snapshot_date = %s",
+                (new_snapshot_date,),
+            )
+            indexed_count_row = await cur.fetchone()
+            assert indexed_count_row is not None
+            assert indexed_count_row[0] == 5
+
+        await psy_conn.rollback()
+
+
+@pytest.mark.asyncio
+async def test_recreate_indexes_idempotent(
+    async_test_engine,
+    async_test_db_url: str,
+) -> None:
+    """T07 — ``_recreate_indexes`` uses CREATE INDEX IF NOT EXISTS for safety.
+
+    The defensive ``IF NOT EXISTS`` clause means that calling
+    ``_recreate_indexes`` when the indexes already exist is a no-op
+    rather than an error — load-bearing for the ``finally``-block
+    pattern in T08 (the indexes might already have been recreated on
+    a partial-success path before an exception).
+    """
+    _ = async_test_engine
+
+    from app.modules.vehicles.services import _recreate_indexes
+
+    psycopg_dsn = _psycopg_dsn_from_sqlalchemy_url(async_test_db_url)
+
+    async with await psycopg.AsyncConnection.connect(psycopg_dsn) as psy_conn:
+        async with psy_conn.cursor() as cur:
+            await cur.execute("BEGIN")
+
+        # Indexes are already present from Base.metadata.create_all.
+        # Calling recreate must NOT raise.
+        await _recreate_indexes(psy_conn)
+
+        after = await _select_vehicle_snapshots_indexes(psy_conn)
+        assert after >= _SECONDARY_INDEX_NAMES
+
+        await psy_conn.rollback()

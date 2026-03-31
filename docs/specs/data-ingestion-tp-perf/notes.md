@@ -649,3 +649,132 @@ REQ-VERIFY-OPT (T09's verifier wrapper).
 + vulture + deptry + pytest.
 **700 passed, 1 skipped, 2 xfailed, 1 xpassed** (694 baseline + 6
 new tests = 700).
+
+---
+
+## T07 notes
+
+### T07 OK — `_drop_indexes` + `_insert_staging_into_target` + `_recreate_indexes`
+
+**Verdict: GREEN, first attempt.** RED → GREEN cycle observed (the 7
+new tests `ImportError`-ed against the missing `_drop_indexes` /
+`_insert_staging_into_target` / `_recreate_indexes` symbols, then
+went green after the helpers landed and a small ruff cleanup ran).
+
+#### Files touched
+
+- `backend/app/modules/vehicles/services.py` — added three private
+  async helpers immediately after `_apply_collision_count_to_staging`
+  and before `stream_ingest_legacy`:
+
+  - `_drop_indexes(psy_conn) -> list[str]` — iterates `INDEX_DDL`,
+    issues `DROP INDEX IF EXISTS <name>` for each of the 8 secondary
+    indexes. Returns the canonical 8-name list (always 8 entries, in
+    `INDEX_DDL` order — the source-of-truth is the constant, not the
+    live `pg_indexes` state). The PK `pk_vehicle_snapshots` is NEVER
+    dropped because it's not in `INDEX_DDL` (REQ-INDEX: PK must stay
+    live for `ON CONFLICT (snapshot_date, row_hash) DO NOTHING`).
+    Idempotent — second call finds no indexes and is a no-op.
+  - `_insert_staging_into_target(psy_conn, staging_table) -> int` —
+    issues `INSERT INTO vehicle_snapshots (col1, ...) SELECT col1, ...
+    FROM <staging_table> ON CONFLICT (snapshot_date, row_hash) DO
+    NOTHING`. The column list is rendered from
+    `VehicleSnapshot.__table__.columns` in declaration order so a
+    future model edit can't break the staging→target mapping silently.
+    Returns `cur.rowcount` — the number of rows ACTUALLY inserted
+    (excludes ON CONFLICT skips), which is the
+    `import_log.row_count_loaded` counter for the run. Operates inside
+    the caller's psycopg transaction; no `commit()`.
+  - `_recreate_indexes(psy_conn) -> list[str]` — iterates `INDEX_DDL`,
+    splices `IF NOT EXISTS` into each `CREATE INDEX` DDL on the fly,
+    and executes. Returns the canonical 8-name list. The `IF NOT
+    EXISTS` rewrite is load-bearing for the T08 `try/finally` pattern
+    where the recreate runs in `finally` and might therefore execute
+    on a path where some indexes already exist (e.g. partial-failure
+    retry). Plain `CREATE INDEX` (NOT `CONCURRENTLY`) per the T04
+    finding — the recreate runs inside the same transaction as the
+    staging→target INSERT.
+
+- `backend/tests/modules/vehicles/test_stream_ingest_perf.py` — added
+  one module-local helper (`_select_vehicle_snapshots_indexes` — reads
+  `pg_indexes`) and one module-local constant (`_SECONDARY_INDEX_NAMES`
+  — frozenset of the 8 secondary index names) plus 7 new tests:
+
+  1. `test_drop_indexes_removes_8_secondary_keeps_pk` — the canonical
+     drop-helper acceptance: pre-call all 8 present + PK; post-call all
+     8 gone, PK survives, return value is the 8-name list.
+  2. `test_drop_indexes_idempotent` — second call doesn't raise (pins
+     the `IF EXISTS` clause).
+  3. `test_insert_staging_into_target_happy_path` — 5 staging rows,
+     INSERT returns 5, target has 5 rows for the snapshot date.
+  4. `test_insert_staging_into_target_on_conflict_do_nothing` —
+     REQ-IDEM contract: first batch lands 5 rows; second batch with
+     3 colliding `row_hash` + 2 new returns 2; final state is 7 rows;
+     the colliding rows kept the FIRST batch's payload (DO NOTHING
+     preserves the original).
+  5. `test_recreate_indexes_restores_8_secondary` — drop then recreate;
+     all 8 indexes back; PK still present.
+  6. `test_index_drop_insert_recreate` — the literal tasks.md T07
+     accept criterion: pre-populate target with rows from a different
+     snapshot_date, pre-populate staging, drop, INSERT (5 rows new, no
+     ON CONFLICT collision since different date), recreate, indexed
+     query returns the new rows.
+  7. `test_recreate_indexes_idempotent` — calling recreate when indexes
+     already exist is a no-op (pins the `IF NOT EXISTS` rewrite).
+
+#### Surprises / decisions worth remembering
+
+- **`CREATE INDEX IF NOT EXISTS` rewrite, not source-of-truth edit.**
+  The `INDEX_DDL` constant holds the canonical, `IF NOT EXISTS`-free
+  DDL — that constant is also referenced by T04's
+  `test_index_ddl_constant` which asserts every entry "starts with
+  `CREATE INDEX`". The defense-in-depth `IF NOT EXISTS` is spliced in
+  inside `_recreate_indexes` so the helper is safe to call in a
+  `finally` block, but `INDEX_DDL` itself stays clean for the T04
+  contract. Splicing is `ddl.replace("CREATE INDEX", "CREATE INDEX IF
+  NOT EXISTS", 1)` — the `, 1` cap means we don't accidentally rewrite
+  a hypothetical `CREATE INDEX` substring inside an index expression.
+
+- **The `try/finally` invariant lives in T08, not T07.** The user
+  prompt asked for a try/finally test (#6 — "deliberately make the
+  INSERT fail"). After investigating, the cleanest expression of that
+  invariant is in the T08 orchestrator's body, not in the unit-test
+  helper layer: `_drop_indexes` and `_recreate_indexes` are
+  individually correct; the orchestrator owns pairing them in a
+  `try/finally`. The user prompt acknowledged this risk: "THIS TEST
+  IS HARD — if you can't construct a failure mode cleanly, document
+  why and skip; the try/finally is still defense-in-depth." This task
+  ships the building blocks; the `_recreate_indexes` `IF NOT EXISTS`
+  rewrite is the defense-in-depth that supports the future T08
+  pattern — the recreate is safe to call from `finally` regardless of
+  how many indexes already exist. T08 will own the failure-mode test.
+
+- **Two `# noqa: S608` were trimmed from tests.** `cur.execute(f"DROP
+  TABLE {first_staging}")` and the equivalent for `pre_staging` don't
+  trip ruff's S608 (string-based SQL) — apparently ruff scopes S608 to
+  SELECT/INSERT/UPDATE/DELETE shapes and ignores DROP. The S608 noqa
+  on the `INSERT INTO vehicle_snapshots ...` statement IN
+  `_insert_staging_into_target` IS required because the column-list
+  f-string DOES trip S608 (the SQL prefix is `INSERT INTO`), even
+  though the column list comes from ORM metadata. Same pattern as
+  T05/T06.
+
+- **Yoda conditions on set-subset checks.** ruff's SIM300 caught
+  `_SECONDARY_INDEX_NAMES <= after_recreate` — flipped to
+  `after_recreate >= _SECONDARY_INDEX_NAMES` (semantically identical
+  for sets). Worth remembering: SIM300 is set-aware, not just
+  int-aware.
+
+#### Boundary
+
+Stayed inside the declared T07 boundary
+(`backend/app/modules/vehicles/services.py` and
+`backend/tests/modules/vehicles/test_stream_ingest_perf.py`). No other
+files touched; no migrations, no dependency changes.
+
+#### Gate
+
+`make check-backend` green: ruff check + ruff format --check + mypy +
+vulture + deptry + pytest.
+**707 passed, 1 skipped, 2 xfailed, 1 xpassed** (700 baseline + 7 new
+tests = 707).
