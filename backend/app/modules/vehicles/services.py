@@ -6,9 +6,13 @@ This module ships the **pure-function** helpers used during CSV ingest:
   coercion. Per REQ-6 they NEVER raise on bad input: they return ``None``
   and emit a debug log line on the ``vehicles.parse_failure`` logger so
   data-quality drift remains auditable without crashing the ingest.
-- ``compute_derived_columns`` — REQ-1's three derived columns
-  (``vehicle_age_years``, ``years_on_lt_roads``, ``imported_as_used``)
-  computed from the snapshot date + the row's source dates.
+- ``compute_derived_columns`` — four derived values
+  (``vehicle_age_years``, ``vehicle_age_years_source``,
+  ``years_on_lt_roads``, ``imported_as_used``) computed from the snapshot
+  date + the row's source dates. The ``vehicle_age_years`` semantic uses
+  a three-tier fallback hierarchy per ``vehicle-age-fallback`` REQ-1
+  (which partially supersedes ``data-ingestion-tp`` REQ-1's strict
+  ``GAMYBOS_METAI`` semantic); see the function docstring for details.
 - ``compute_soft_identity_hash`` — REQ-13's nine-field SHA-256 raw
   digest used for cross-snapshot vehicle identity.
 - ``compute_row_hash`` — REQ-3's full-69-column SHA-256 raw digest used
@@ -207,21 +211,53 @@ def compute_derived_columns(
     production_year: int | None,
     first_registration: date | None,
     first_lt_registration: date | None,
-) -> tuple[int | None, int | None, bool | None]:
-    """Compute REQ-1's three derived columns from the row's source values.
+) -> tuple[int | None, str | None, int | None, bool | None]:
+    """Compute the four derived columns from the row's source values.
 
-    Returns ``(vehicle_age_years, years_on_lt_roads, imported_as_used)``
-    where each element is ``None`` when the inputs needed to compute it
-    are absent.
+    Returns ``(vehicle_age_years, vehicle_age_years_source,
+    years_on_lt_roads, imported_as_used)`` where each element is ``None``
+    when the inputs needed to compute it are absent.
 
-    Semantics (locked in spec § "Pre-resolved decisions" #1):
+    .. note::
+        This helper's signature was widened from a 3-tuple to a 4-tuple by
+        the ``vehicle-age-fallback`` spec (REQ-1). That spec **partially
+        supersedes** the ``compute_derived_columns`` portion of
+        ``data-ingestion-tp`` REQ-1 / REQ-3 / REQ-13: the ``vehicle_age_years``
+        semantic now uses a three-tier fallback, and the new
+        ``vehicle_age_years_source`` element records which tier fired.
+        ``years_on_lt_roads`` and ``imported_as_used`` keep their original
+        ``data-ingestion-tp`` semantics verbatim.
 
-    - ``vehicle_age_years`` = ``snapshot_date.year - production_year``
-      when ``production_year`` is not None; else ``None``.
+    Semantics:
+
+    - ``vehicle_age_years`` uses the three-tier fallback hierarchy
+      (vehicle-age-fallback REQ-1):
+
+      1. ``snapshot_date.year - production_year``
+         (source: ``'gamybos_metai'``); else
+      2. ``snapshot_date.year - first_registration.year``
+         (source: ``'pirm_reg_data'``); else
+      3. ``snapshot_date.year - first_lt_registration.year``
+         (source: ``'pirm_reg_data_lt'``); else
+      4. ``None`` (source also ``None``).
+
+      The if/elif tier order MUST stay byte-identical to the migration's
+      backfill ``CASE WHEN`` SQL in
+      ``vehicle-age-fallback`` T03 — that equivalence is load-bearing
+      (drift would silently produce different ages for backfilled rows
+      vs. freshly-ingested rows).
+
+    - ``vehicle_age_years_source`` is one of the closed-set strings
+      ``{'gamybos_metai', 'pirm_reg_data', 'pirm_reg_data_lt'}`` or
+      ``None``. The whitelist is enforced by this Python implementation;
+      the database column is plain ``Text`` (no Postgres ENUM, see
+      ``vehicle-age-fallback`` REQ-2).
+
     - ``years_on_lt_roads`` = integer years between
       ``first_lt_registration`` and ``snapshot_date`` (computed via
       day-difference // 365 for stability — leap-year arithmetic is
       noise at integer-year resolution); else ``None``.
+
     - ``imported_as_used`` = ``first_registration < first_lt_registration``
       (strict less-than). Both dates must be present; else ``None``. The
       strict less-than means a same-day import (``PIRM_REG_DATA ==
@@ -231,10 +267,22 @@ def compute_derived_columns(
     the streaming hot loop.
     """
 
+    # Three-tier fallback for vehicle_age_years + companion source label.
+    # Tier order MUST mirror the migration's CASE WHEN ladder line-by-line.
+    vehicle_age_years: int | None
+    vehicle_age_years_source: str | None
     if production_year is not None:
-        vehicle_age_years: int | None = snapshot_date.year - production_year
+        vehicle_age_years = snapshot_date.year - production_year
+        vehicle_age_years_source = "gamybos_metai"
+    elif first_registration is not None:
+        vehicle_age_years = snapshot_date.year - first_registration.year
+        vehicle_age_years_source = "pirm_reg_data"
+    elif first_lt_registration is not None:
+        vehicle_age_years = snapshot_date.year - first_lt_registration.year
+        vehicle_age_years_source = "pirm_reg_data_lt"
     else:
         vehicle_age_years = None
+        vehicle_age_years_source = None
 
     if first_lt_registration is not None:
         # Floor-divide the day-difference by 365 so a vehicle registered
@@ -249,7 +297,12 @@ def compute_derived_columns(
     else:
         imported_as_used = None
 
-    return (vehicle_age_years, years_on_lt_roads, imported_as_used)
+    return (
+        vehicle_age_years,
+        vehicle_age_years_source,
+        years_on_lt_roads,
+        imported_as_used,
+    )
 
 
 # --- REQ-13 / REQ-3: hash composition (load-bearing) ---
@@ -730,8 +783,12 @@ def _build_row_dict(
     # Lookup FKs — resolved by the caller before this function runs.
     out.update(lookup_ids)
 
-    # Derived columns (REQ-1, spec § Pre-resolved #1).
-    age, lt_years, used = compute_derived_columns(
+    # Derived columns (REQ-1, spec § Pre-resolved #1; widened to a 4-tuple
+    # by vehicle-age-fallback REQ-1).
+    # NOTE: ``_source`` is intentionally discarded here in T01 of
+    # ``vehicle-age-fallback``. T02 adds the ORM column and replaces this
+    # discard with ``out["vehicle_age_years_source"] = source``.
+    age, _source, lt_years, used = compute_derived_columns(
         snapshot_date=snapshot_date,
         production_year=out["gamybos_metai"],
         first_registration=out["pirm_reg_data"],

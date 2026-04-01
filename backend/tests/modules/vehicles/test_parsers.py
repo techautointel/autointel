@@ -19,13 +19,19 @@ These are **pure-function** tests — no DB, no async, no fixtures beyond
   * The 18M-kg outlier (``"18000130"`` for ``MAKS_MASE``) parses as ``int``
     — these helpers do NOT range-check; that's a downstream concern.
 
-- ``compute_derived_columns`` (REQ-1 derived columns):
+- ``compute_derived_columns`` (REQ-1 derived columns + vehicle-age-fallback
+  REQ-1 / REQ-6):
 
-  * All-null source dates → ``(None, None, None)``.
-  * Happy path: ``snapshot_date.year - GAMYBOS_METAI``.
+  * All-null source dates → ``(None, None, None, None)`` (the new 4-tuple).
+  * Happy path: ``snapshot_date.year - GAMYBOS_METAI`` with source tag
+    ``'gamybos_metai'``.
   * ``imported_as_used`` is ``True`` iff ``PIRM_REG_DATA < PIRM_REG_DATA_LT``
     (strict less-than).
   * Equal first-registration dates → ``imported_as_used = False``.
+  * The full 8-bucket presence matrix from vehicle-age-fallback REQ-1 /
+    REQ-6 acceptance — every combination of (``GAMYBOS_METAI`` x
+    ``PIRM_REG_DATA`` x ``PIRM_REG_DATA_LT``) presence asserts the
+    chosen ``vehicle_age_years_source`` label and the resulting age.
 
 REQ-6's contract: NEVER raise on bad input — always log + return ``None``.
 The ``caplog`` assertions confirm the debug log fires with the column name
@@ -201,7 +207,7 @@ def test_parse_date_never_raises_on_arbitrary_garbage() -> None:
 
 
 def test_compute_derived_columns_all_null_source_returns_all_none() -> None:
-    """All-null source → all three derived columns NULL."""
+    """All-null source → all four derived columns NULL (incl. source tag)."""
 
     result = compute_derived_columns(
         snapshot_date=date(2026, 1, 1),
@@ -209,19 +215,24 @@ def test_compute_derived_columns_all_null_source_returns_all_none() -> None:
         first_registration=None,
         first_lt_registration=None,
     )
-    assert result == (None, None, None)
+    assert result == (None, None, None, None)
 
 
 def test_compute_derived_columns_happy_path() -> None:
-    """REQ-1 happy path: snapshot 2026-01-01 + GAMYBOS_METAI=2018 → age 8."""
+    """REQ-1 happy path: snapshot 2026-01-01 + GAMYBOS_METAI=2018 → age 8.
 
-    age, years_lt, imported_used = compute_derived_columns(
+    Source tag is ``'gamybos_metai'`` — production year wins over the
+    fallback dates.
+    """
+
+    age, source, years_lt, imported_used = compute_derived_columns(
         snapshot_date=date(2026, 1, 1),
         production_year=2018,
         first_registration=date(2016, 5, 1),
         first_lt_registration=date(2024, 11, 18),
     )
     assert age == 8
+    assert source == "gamybos_metai"
     # 2024-11-18 → 2026-01-01 spans roughly one calendar year; integer years
     # between dates is 1.
     assert years_lt == 1
@@ -233,7 +244,7 @@ def test_compute_derived_columns_imported_as_used_strict_less_than() -> None:
     """``PIRM_REG_DATA == PIRM_REG_DATA_LT`` → imported_as_used = False."""
 
     same_day = date(2024, 11, 18)
-    _, _, imported_used = compute_derived_columns(
+    _, _, _, imported_used = compute_derived_columns(
         snapshot_date=date(2026, 1, 1),
         production_year=None,
         first_registration=same_day,
@@ -245,7 +256,7 @@ def test_compute_derived_columns_imported_as_used_strict_less_than() -> None:
 def test_compute_derived_columns_imported_as_used_first_lt_only_is_none() -> None:
     """Only ``PIRM_REG_DATA_LT`` present → imported_as_used = None (need both)."""
 
-    _, years_lt, imported_used = compute_derived_columns(
+    _, _, years_lt, imported_used = compute_derived_columns(
         snapshot_date=date(2026, 1, 1),
         production_year=None,
         first_registration=None,
@@ -260,13 +271,14 @@ def test_compute_derived_columns_imported_as_used_first_lt_only_is_none() -> Non
 def test_compute_derived_columns_only_production_year() -> None:
     """Only GAMYBOS_METAI present → only vehicle_age_years populated."""
 
-    age, years_lt, imported_used = compute_derived_columns(
+    age, source, years_lt, imported_used = compute_derived_columns(
         snapshot_date=date(2026, 4, 1),
         production_year=2020,
         first_registration=None,
         first_lt_registration=None,
     )
     assert age == 6
+    assert source == "gamybos_metai"
     assert years_lt is None
     assert imported_used is None
 
@@ -274,13 +286,14 @@ def test_compute_derived_columns_only_production_year() -> None:
 def test_compute_derived_columns_age_zero_for_brand_new_vehicle() -> None:
     """A vehicle produced in the snapshot year has age 0."""
 
-    age, _, _ = compute_derived_columns(
+    age, source, _, _ = compute_derived_columns(
         snapshot_date=date(2026, 4, 1),
         production_year=2026,
         first_registration=None,
         first_lt_registration=None,
     )
     assert age == 0
+    assert source == "gamybos_metai"
 
 
 def test_compute_derived_columns_imported_as_used_false_when_lt_first() -> None:
@@ -291,10 +304,144 @@ def test_compute_derived_columns_imported_as_used_false_when_lt_first() -> None:
     not lie about the strict-less-than semantics.
     """
 
-    _, _, imported_used = compute_derived_columns(
+    _, _, _, imported_used = compute_derived_columns(
         snapshot_date=date(2026, 1, 1),
         production_year=None,
         first_registration=date(2024, 11, 18),
         first_lt_registration=date(2016, 5, 1),
     )
     assert imported_used is False
+
+
+# --- vehicle-age-fallback REQ-1 / REQ-6: 8-bucket presence matrix ---------
+#
+# Every combination of (``GAMYBOS_METAI``, ``PIRM_REG_DATA``,
+# ``PIRM_REG_DATA_LT``) present/absent maps to a known
+# ``vehicle_age_years_source`` label and a known ``vehicle_age_years``
+# value. The hierarchy is GAMYBOS_METAI > PIRM_REG_DATA >
+# PIRM_REG_DATA_LT > NULL — see spec.md REQ-1 acceptance.
+#
+# Buckets are numbered 1..8 in the spec table — the parametrise IDs below
+# match that ordering for traceability.
+
+
+@pytest.mark.parametrize(
+    (
+        "bucket_id",
+        "snapshot",
+        "production_year",
+        "first_registration",
+        "first_lt_registration",
+        "expected_age",
+        "expected_source",
+    ),
+    [
+        # 1: all three present → gamybos_metai wins.
+        (
+            "1-all-present",
+            date(2026, 1, 1),
+            2018,
+            date(2019, 5, 1),
+            date(2020, 6, 1),
+            8,
+            "gamybos_metai",
+        ),
+        # 2: GAMYBOS + PIRM_REG_DATA, no LT → still gamybos_metai.
+        (
+            "2-gamybos-and-firstreg",
+            date(2026, 4, 1),
+            2017,
+            date(2019, 5, 1),
+            None,
+            9,
+            "gamybos_metai",
+        ),
+        # 3: GAMYBOS + PIRM_REG_DATA_LT, no first → still gamybos_metai.
+        (
+            "3-gamybos-and-lt",
+            date(2026, 1, 1),
+            2010,
+            None,
+            date(2015, 6, 1),
+            16,
+            "gamybos_metai",
+        ),
+        # 4: GAMYBOS only → gamybos_metai.
+        (
+            "4-gamybos-only",
+            date(2026, 4, 1),
+            2024,
+            None,
+            None,
+            2,
+            "gamybos_metai",
+        ),
+        # 5: no GAMYBOS, both registration dates → pirm_reg_data wins.
+        (
+            "5-no-gamybos-both-regs",
+            date(2026, 1, 1),
+            None,
+            date(2019, 5, 1),
+            date(2020, 6, 1),
+            7,
+            "pirm_reg_data",
+        ),
+        # 6: no GAMYBOS, only PIRM_REG_DATA → pirm_reg_data.
+        (
+            "6-only-firstreg",
+            date(2026, 4, 1),
+            None,
+            date(2014, 5, 1),
+            None,
+            12,
+            "pirm_reg_data",
+        ),
+        # 7: no GAMYBOS, no PIRM_REG_DATA, only LT → pirm_reg_data_lt.
+        (
+            "7-only-lt",
+            date(2026, 1, 1),
+            None,
+            None,
+            date(2018, 6, 1),
+            8,
+            "pirm_reg_data_lt",
+        ),
+        # 8: nothing present → both age and source are None.
+        (
+            "8-all-absent",
+            date(2026, 4, 1),
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
+    ],
+    ids=lambda v: v if isinstance(v, str) and "-" in v else repr(v),
+)
+def test_compute_derived_columns_source_priority_matrix(
+    bucket_id: str,
+    snapshot: date,
+    production_year: int | None,
+    first_registration: date | None,
+    first_lt_registration: date | None,
+    expected_age: int | None,
+    expected_source: str | None,
+) -> None:
+    """REQ-1 + REQ-6: the 8-bucket fallback-source priority matrix.
+
+    Every (GAMYBOS_METAI x PIRM_REG_DATA x PIRM_REG_DATA_LT) presence
+    combination resolves to a known ``vehicle_age_years_source`` label
+    and a known ``vehicle_age_years`` value.
+    """
+
+    age, source, _, _ = compute_derived_columns(
+        snapshot_date=snapshot,
+        production_year=production_year,
+        first_registration=first_registration,
+        first_lt_registration=first_lt_registration,
+    )
+    assert age == expected_age, f"bucket {bucket_id}: expected age {expected_age}"
+    assert source == expected_source, (
+        f"bucket {bucket_id}: expected source {expected_source!r}"
+    )
