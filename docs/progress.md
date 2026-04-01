@@ -5,12 +5,16 @@
 ## Summary
 
 - **Features in flight**: 0
-- **Features done**: 14 (10 foundation + AUTH-1 + settings-foundation + table-foundation + data-ingestion-tp)
-- **Last activity**: 2026-04-26 — `data-ingestion-tp` FEATURE DONE: 13/13 tasks ✅; 663 backend tests passing; full schema applied to local dev (`a278cfc66b69`); `<DataTable>`-ready read API + soft-identity cross-snapshot hashing shipped. T12 benchmark exposed a perf overrun (1h 50m vs 10-min spec budget) → follow-up spec `data-ingestion-tp-perf` recommended (COPY-based load + during-streaming collision-count + index-after-load).
+- **Features done**: 16 (10 foundation + AUTH-1 + settings-foundation + table-foundation + data-ingestion-tp + fleet-overview-dashboard + data-ingestion-tp-perf)
+- **Last activity**: 2026-04-27 02:30 — `data-ingestion-tp-perf` FEATURE DONE 13/13 ✅; full 2.4M-row ingest now takes **4m 34s** (was 1h 50m+ on legacy — **24× speedup**), peak RSS 101.7 MB; 721 backend tests passing; REQ-EQ canary GREEN (75 columns byte-equal vs legacy); both pipelines coexist with `--legacy` runtime escape hatch.
+
+**Overnight summary**: two major specs shipped between 22:30 (2026-04-26) and 02:30 (2026-04-27): fleet-overview-dashboard delivered the M3 contractual milestone (Fleet Overview dashboard with 5 Recharts visualizations, browser-probe PASS); data-ingestion-tp-perf rewrote the CSV ingest pipeline using psycopg async COPY + collision-count via GROUP BY on staging + drop-and-recreate indexes pattern — confirmed by REQ-EQ to be byte-identical to the legacy loader. 22 commits total this session.
 
 ## In flight
 
-(none)
+| Feature | Phase | Task | Last update | Status |
+|---|---|---|---|---|
+_(none)_
 
 ## Done
 
@@ -30,6 +34,8 @@
 | settings-foundation | 10/10 | 2026-04-25 |
 | table-foundation | 7/7 | 2026-04-25 |
 | data-ingestion-tp | 13/13 | 2026-04-26 |
+| fleet-overview-dashboard | 9/9 | 2026-04-27 |
+| data-ingestion-tp-perf | 13/13 | 2026-04-27 |
 
 ## Log (append-only, newest first, last 50)
 
