@@ -344,7 +344,7 @@ async def test_create_staging_table_column_types_match_vehicle_snapshot(
     types 1:1 we keep the cast-free SELECT-INSERT contract.
 
     Asserts the bytea / int / date / boolean / float / text mapping for
-    a representative sample of the 77 columns. The lookup-FK columns
+    a representative sample of the 78 columns. The lookup-FK columns
     stay ``integer NULL`` (no FK constraints — staging is detached).
     """
     _ = async_test_engine
@@ -409,6 +409,13 @@ async def test_create_staging_table_column_types_match_vehicle_snapshot(
         }
         # Map information_schema's data_type vocabulary onto the
         # SQLAlchemy ``compile`` vocabulary so equality holds.
+        # vehicle-age-fallback T02: ``text`` is now distinct from
+        # ``varchar`` because ``vehicle_age_years_source`` uses SA ``Text``
+        # (compiles to ``text``) while the 22 high-cardinality string
+        # columns use SA ``String`` (compiles to ``varchar``). Postgres'
+        # ``information_schema.columns.data_type`` reports ``text`` and
+        # ``character varying`` respectively, so the mapping preserves the
+        # distinction at both ends.
         information_schema_to_sa = {
             "bytea": "bytea",
             "bigint": "bigint",
@@ -417,7 +424,7 @@ async def test_create_staging_table_column_types_match_vehicle_snapshot(
             "boolean": "boolean",
             "double precision": "float",
             "character varying": "varchar",
-            "text": "varchar",
+            "text": "text",
         }
         for col_name, sa_type in snapshot_columns.items():
             assert col_name in staging_types, (
@@ -2260,15 +2267,16 @@ async def test_stream_ingest_equivalence(
 
     # Per-column equivalence — for every twin, every column except a
     # locked exclusion set is byte-equal between the two pipelines. The
-    # 77 columns of VehicleSnapshot comprise:
+    # 78 columns of VehicleSnapshot comprise:
     # - 22 strings + 24 BigIntegers + 6 Floats + 4 Dates (= 56 source
     #   typed columns; 13 are folded into FK ids below)
     # - 13 lookup-FK ids
-    # - 3 derived cols (vehicle_age_years, years_on_lt_roads,
-    #   imported_as_used)
+    # - 4 derived cols (vehicle_age_years, vehicle_age_years_source,
+    #   years_on_lt_roads, imported_as_used) — widened from 3 to 4 by
+    #   ``vehicle-age-fallback`` T02.
     # - 3 identity cols (soft_identity_hash, is_anonymized,
     #   soft_identity_collision_count)
-    # - 1 row_hash + 1 snapshot_date = 77 total.
+    # - 1 row_hash + 1 snapshot_date = 78 total.
     #
     # ``snapshot_date`` differs by design (2026-01-01 vs 2026-04-01).
     # ``years_on_lt_roads`` is also snapshot-date-dependent by REQ-1
@@ -2288,8 +2296,10 @@ async def test_stream_ingest_equivalence(
     # (already in source) + ``imported_as_used`` + 3 identity cols +
     # ``row_hash`` = 75 columns.
     column_names = [c.name for c in VehicleSnapshot.__table__.columns]
-    assert len(column_names) == 77, (
-        f"sanity: expected 77 VehicleSnapshot columns; got {len(column_names)}"
+    # vehicle-age-fallback T02 widened the column count from 77 -> 78
+    # by adding ``vehicle_age_years_source`` (Text NULL).
+    assert len(column_names) == 78, (
+        f"sanity: expected 78 VehicleSnapshot columns; got {len(column_names)}"
     )
 
     snapshot_dependent_cols: frozenset[str] = frozenset(

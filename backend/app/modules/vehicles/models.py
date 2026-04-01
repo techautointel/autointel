@@ -7,12 +7,15 @@ This module ships the **15 ORM classes** for the publisher's TP
   ``description_lt``/``sort_order`` shape, one per low-cardinality enum-grade
   column.
 - **``VehicleSnapshot``** (T02) — the big fact table (69 source columns +
-  3 derived + 3 identity + 2 metadata = 77 columns). PK is
+  4 derived + 3 identity + 2 metadata = 78 columns). PK is
   ``(snapshot_date, row_hash)`` so the same physical snapshot can be loaded
   multiple times idempotently and historical snapshots co-exist namespaced
   by ``snapshot_date``. Identity columns (``soft_identity_hash``,
   ``is_anonymized``, ``soft_identity_collision_count``) materialize REQ-13's
-  cross-snapshot vehicle-tracking primitives.
+  cross-snapshot vehicle-tracking primitives. The ``vehicle-age-fallback``
+  spec (T02) widened the derived-column set from 3 -> 4 by adding
+  ``vehicle_age_years_source`` (Text NULL) — the companion column that
+  records which fallback tier supplied ``vehicle_age_years``.
 - **``ImportLog``** (T02) — per-run audit row capturing
   start / finish timestamps, row counters, terminal status (running /
   succeeded / failed), and a single-line error summary on failure.
@@ -61,6 +64,7 @@ from sqlalchemy import (
     LargeBinary,
     PrimaryKeyConstraint,
     String,
+    Text,
     func,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -195,8 +199,13 @@ class VehicleSnapshot(Base):
        ``galiojimo_laik``). All nullable because the source CSV has many
        empty values; FK columns to lookups are also nullable for the same
        reason.
-    2. **3 derived columns** (REQ-1, spec § Pre-resolved #1) — computed at
-       ingest time, all nullable when source dates are missing.
+    2. **4 derived columns** (REQ-1, spec § Pre-resolved #1; widened to 4
+       by ``vehicle-age-fallback`` REQ-1 / REQ-2) — computed at ingest
+       time, all nullable when source dates are missing.
+       ``vehicle_age_years_source`` records which fallback tier supplied
+       ``vehicle_age_years`` per row; values are drawn from the closed
+       set ``{'gamybos_metai', 'pirm_reg_data', 'pirm_reg_data_lt',
+       NULL}`` enforced at the application layer (no Postgres ENUM).
     3. **3 identity columns** (REQ-13) — ``soft_identity_hash`` (32-byte
        SHA-256 raw, NOT NULL), ``is_anonymized`` (boolean NOT NULL),
        ``soft_identity_collision_count`` (integer NOT NULL, default=1; the
@@ -207,6 +216,18 @@ class VehicleSnapshot(Base):
 
     Indexes (REQ-2) ship with the T07 Alembic migration — NOT declared on
     this model.
+
+    **Per-row read-shape contract (vehicle-age-fallback REQ-5).** Any
+    current or future read endpoint that surfaces ``vehicle_age_years``
+    on a per-row basis (e.g. the QB-1 dynamic query builder, a future
+    per-vehicle detail endpoint, or any Pydantic row schema derived from
+    this model) MUST also surface ``vehicle_age_years_source`` in the
+    same response shape so precision-sensitive consumers can filter by
+    fallback tier (e.g. AI-1 may train only on ``gamybos_metai``-derived
+    ages). Aggregate endpoints (e.g. fleet-overview ``/stats/by-age``)
+    are exempt — they intentionally collapse across tiers. Reviewers of
+    future per-row endpoint specs enforce this contract against this
+    docstring.
     """
 
     __tablename__ = "vehicle_snapshots"
@@ -331,9 +352,19 @@ class VehicleSnapshot(Base):
         ForeignKey("vald_gim_dat_int.id"), nullable=True
     )
 
-    # --- Derived columns: 3 (spec § Pre-resolved decisions #1) ---
+    # --- Derived columns: 4 (spec § Pre-resolved decisions #1; widened to
+    # 4 by vehicle-age-fallback REQ-1 / REQ-2) ---
     # All nullable when the corresponding source dates are missing.
     vehicle_age_years: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # vehicle-age-fallback REQ-1 / REQ-2: companion source column for
+    # ``vehicle_age_years``. One of the closed set
+    # ``{'gamybos_metai', 'pirm_reg_data', 'pirm_reg_data_lt', NULL}``.
+    # NULL means all 3 source fields (GAMYBOS_METAI, PIRM_REG_DATA,
+    # PIRM_REG_DATA_LT) were NULL on the row, so ``vehicle_age_years``
+    # itself is also NULL. Whitelist enforced in
+    # ``compute_derived_columns`` (Python layer) — no Postgres ENUM per
+    # spec § REQ-2 acceptance.
+    vehicle_age_years_source: Mapped[str | None] = mapped_column(Text, nullable=True)
     years_on_lt_roads: Mapped[int | None] = mapped_column(Integer, nullable=True)
     imported_as_used: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
 

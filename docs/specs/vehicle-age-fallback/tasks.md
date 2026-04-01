@@ -68,7 +68,7 @@
 
 ## T02 — Add `vehicle_age_years_source` column to `VehicleSnapshot` ORM (REQ-2, REQ-5)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/models.py` (modify — add ONE column
     declaration + extend the class docstring)
@@ -314,7 +314,12 @@ Appended by implementer/debugger. One section per task.
 
 ### T02 notes
 
-- (empty)
+- See `notes.md` § "T02 notes" — single-attempt PASS; column added to
+  `VehicleSnapshot`, `_build_row_dict` writes the new value, model
+  docstring captures REQ-5's per-row read-shape contract,
+  `test_models.py` extended with a dedicated column-shape assertion,
+  perf-test mapping fixed to preserve the `text` vs `varchar`
+  distinction.
 
 ### T03 notes
 

@@ -664,16 +664,18 @@ _STRING_COLUMNS: tuple[tuple[str, str], ...] = (
 #
 # T12 mitigation (orchestrator-authorised, "single-line change"): the
 # asyncpg driver inherits Postgres' wire-protocol cap of 32 767 query
-# parameters per statement (signed int16). ``vehicle_snapshots`` has 77
-# columns (69 source + 3 derived + 3 identity + ``snapshot_date`` + the
-# is_anonymized flag). 77 x 5 000 = 385 000 >> 32 767 → the original
-# 5 000-row batch crashed the very first flush against asyncpg's real
-# driver with ``InterfaceError: the number of query arguments cannot
-# exceed 32767``. The T05 / T06 integration tests didn't catch this
-# because they each ingested ~50 rows, well below a single batch's
-# worth. Setting the batch to **400** keeps each flush at
-# 400 x 77 = 30 800 parameters, ~6% under the cap, leaving headroom
-# for any future column additions short of 4 more. See
+# parameters per statement (signed int16). ``vehicle_snapshots`` has 78
+# columns (69 source + 4 derived + 3 identity + ``snapshot_date`` +
+# ``row_hash``); the derived count was widened from 3 to 4 by
+# ``vehicle-age-fallback`` T02 (added ``vehicle_age_years_source``).
+# 78 x 5 000 = 390 000 >> 32 767 → the original 5 000-row batch crashed
+# the very first flush against asyncpg's real driver with
+# ``InterfaceError: the number of query arguments cannot exceed 32767``.
+# The T05 / T06 integration tests didn't catch this because they each
+# ingested ~50 rows, well below a single batch's worth. Setting the
+# batch to **400** keeps each flush at 400 x 78 = 31 200 parameters,
+# ~5% under the cap, leaving headroom for ~3 more column additions
+# before the batch size has to drop. See
 # ``docs/specs/data-ingestion-tp/notes.md`` § "T12 benchmark" for the
 # full mitigation log.
 _DEFAULT_BATCH_SIZE: int = 400
@@ -761,7 +763,9 @@ def _build_row_dict(
     * 6 Float via ``parse_float`` (NULL on un-parseable).
     * 4 Date via ``parse_date`` (NULL on un-parseable).
     * 13 lookup FK ids (already resolved by the caller).
-    * 3 derived columns from ``compute_derived_columns``.
+    * 4 derived columns from ``compute_derived_columns`` (the 4th —
+      ``vehicle_age_years_source`` — was added by ``vehicle-age-fallback``
+      REQ-1 / REQ-2).
     * 3 identity columns (REQ-13: soft_identity_hash, is_anonymized,
       soft_identity_collision_count=1 default; T06 corrects).
     * 2 metadata columns (snapshot_date, row_hash).
@@ -784,17 +788,19 @@ def _build_row_dict(
     out.update(lookup_ids)
 
     # Derived columns (REQ-1, spec § Pre-resolved #1; widened to a 4-tuple
-    # by vehicle-age-fallback REQ-1).
-    # NOTE: ``_source`` is intentionally discarded here in T01 of
-    # ``vehicle-age-fallback``. T02 adds the ORM column and replaces this
-    # discard with ``out["vehicle_age_years_source"] = source``.
-    age, _source, lt_years, used = compute_derived_columns(
+    # by vehicle-age-fallback REQ-1 / REQ-2). T02 of vehicle-age-fallback
+    # added ``vehicle_age_years_source`` to ``VehicleSnapshot`` and pipes
+    # the source value through to the row-insert dict so both ingest paths
+    # (``stream_ingest`` perf / COPY and ``stream_ingest_legacy``) populate
+    # the column without further code change.
+    age, source, lt_years, used = compute_derived_columns(
         snapshot_date=snapshot_date,
         production_year=out["gamybos_metai"],
         first_registration=out["pirm_reg_data"],
         first_lt_registration=out["pirm_reg_data_lt"],
     )
     out["vehicle_age_years"] = age
+    out["vehicle_age_years_source"] = source
     out["years_on_lt_roads"] = lt_years
     out["imported_as_used"] = used
 

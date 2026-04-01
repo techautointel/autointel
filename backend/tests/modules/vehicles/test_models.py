@@ -4,10 +4,15 @@ T01 asserts the 13 lookup-table classes (uniform shape:
 ``id``/``code``/``description_en``/``description_lt``/``sort_order``).
 
 T02 extends this file with column-shape assertions for the big
-``VehicleSnapshot`` (69 source + 3 derived + 3 identity + 2 metadata =
-77 columns, PK ``(snapshot_date, row_hash)``) and the ``ImportLog`` audit
+``VehicleSnapshot`` (69 source + 4 derived + 3 identity + 2 metadata =
+78 columns, PK ``(snapshot_date, row_hash)``) and the ``ImportLog`` audit
 table (10 columns including ``id``), plus a ``Base.metadata.create_all``
 smoke test against the testcontainer Postgres.
+
+The ``vehicle-age-fallback`` spec (T02 of that spec) widens the derived
+column count from 3 -> 4 by adding ``vehicle_age_years_source`` (Text,
+nullable) to record which fallback tier supplied ``vehicle_age_years``
+per row.
 
 The tests use ``Base.metadata`` introspection (``<Model>.__table__.columns``)
 so they assert the *materialized SQL shape* — not just Python class
@@ -28,6 +33,7 @@ from sqlalchemy import (
     Integer,
     LargeBinary,
     String,
+    Text,
 )
 
 from app.core.db import Base
@@ -262,7 +268,13 @@ def test_vehicle_snapshots_table_registered() -> None:
 
 
 def test_vehicle_snapshots_total_column_count() -> None:
-    """REQ-1: 69 source + 3 derived + 3 identity + 2 metadata = 77 columns."""
+    """REQ-1: 69 source + 4 derived + 3 identity + 2 metadata = 78 columns.
+
+    The 4th derived column ``vehicle_age_years_source`` was added by the
+    ``vehicle-age-fallback`` spec (T02) to record which fallback tier
+    (``gamybos_metai`` / ``pirm_reg_data`` / ``pirm_reg_data_lt`` / NULL)
+    supplied ``vehicle_age_years`` for each row.
+    """
     columns = {c.name for c in VehicleSnapshot.__table__.columns}
     # 69 source = 24 bigint + 6 float + 4 date + 13 lookup-fk + 22 string.
     assert len(VEHICLE_BIGINT_COLUMNS) == 24
@@ -278,7 +290,12 @@ def test_vehicle_snapshots_total_column_count() -> None:
         | set(VEHICLE_STRING_COLUMNS)
     )
     assert len(expected_source) == 69
-    expected_derived = {"vehicle_age_years", "years_on_lt_roads", "imported_as_used"}
+    expected_derived = {
+        "vehicle_age_years",
+        "vehicle_age_years_source",
+        "years_on_lt_roads",
+        "imported_as_used",
+    }
     expected_identity = {
         "soft_identity_hash",
         "is_anonymized",
@@ -286,7 +303,7 @@ def test_vehicle_snapshots_total_column_count() -> None:
     }
     expected_metadata = {"snapshot_date", "row_hash"}
     expected = expected_source | expected_derived | expected_identity | expected_metadata
-    assert len(expected) == 77
+    assert len(expected) == 78
     assert columns == expected, (
         f"missing: {expected - columns!r}; extra: {columns - expected!r}"
     )
@@ -372,7 +389,7 @@ def test_vehicle_snapshots_metadata_columns() -> None:
 
 
 def test_vehicle_snapshots_derived_columns_nullable() -> None:
-    """REQ-1 / spec § Pre-resolved decisions #1: 3 derived columns are all nullable."""
+    """REQ-1 + vehicle-age-fallback REQ-2: 4 derived columns are all nullable."""
     cols = VehicleSnapshot.__table__.columns
 
     age = cols["vehicle_age_years"]
@@ -386,6 +403,38 @@ def test_vehicle_snapshots_derived_columns_nullable() -> None:
     imported = cols["imported_as_used"]
     assert isinstance(imported.type, Boolean)
     assert imported.nullable is True
+
+    # vehicle-age-fallback REQ-2: companion source column is Text + nullable.
+    age_source = cols["vehicle_age_years_source"]
+    assert isinstance(age_source.type, Text)
+    assert age_source.nullable is True
+
+
+def test_vehicle_snapshots_age_source_column_shape() -> None:
+    """vehicle-age-fallback REQ-2 / REQ-5: ``vehicle_age_years_source`` shape.
+
+    Asserts the column-shape contract from spec § REQ-2 acceptance:
+    - type is SQLAlchemy ``Text`` (no Postgres ENUM — whitelist enforced
+      at the application layer in ``compute_derived_columns`` per REQ-1);
+    - nullable=True (NULL means all 3 source fields were NULL on the row);
+    - no ``server_default`` and no Python ``default`` (the column is
+      written explicitly per row by ``_build_row_dict``);
+    - ``python_type is str`` (so the SQLAlchemy-side type machinery
+      treats it as a Python ``str``).
+    """
+    col = VehicleSnapshot.__table__.columns["vehicle_age_years_source"]
+    assert isinstance(col.type, Text), (
+        f"vehicle_age_years_source must be Text, got {type(col.type).__name__}"
+    )
+    assert col.type.python_type is str
+    assert col.nullable is True
+    assert col.server_default is None, (
+        "vehicle_age_years_source must have no server_default per REQ-2"
+    )
+    assert col.default is None, (
+        "vehicle_age_years_source must have no Python default per REQ-2"
+    )
+    assert col.primary_key is False
 
 
 def test_vehicle_snapshots_identity_columns() -> None:
