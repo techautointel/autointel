@@ -1549,3 +1549,102 @@ in T11 already proved the API contract is preserved).
    benchmark wants to compare cold vs warm OS page cache, re-run after
    ``sudo purge`` on darwin or ``echo 3 > /proc/sys/vm/drop_caches`` on
    linux. Not blocking.
+
+## T13 final-gate review
+
+**Date**: 2026-04-25. **Verdict**: SPEC COMPLETE.
+
+### Per-REQ verification (11 / 11)
+
+| REQ | Status | Proof |
+|---|---|---|
+| REQ-COPY | ✓ | T04 `test_create_staging_table` + `test_index_ddl_constant`; T05 `test_copy_rows_to_staging`; T06 `test_apply_collision_count_to_staging` (psycopg async binary COPY → typed-match staging table → SQL `GROUP BY` collision-count → INSERT-from-staging, all in one psycopg txn). |
+| REQ-INDEX | ✓ | T07 `test_index_drop_insert_recreate` — all 8 secondary indexes dropped via `_drop_indexes`, recreated via `_recreate_indexes`, PK preserved. `INDEX_DDL` constant is the single source of truth (drift-proof). |
+| REQ-VERIFY-OPT | ✓ | T09 `test_stream_ingest_verify_happy` + `test_stream_ingest_verify_failure` + `test_cli_verify_flag_present`. CLI `--verify` flag wired through; verifier runs after index recreation. |
+| REQ-EQ | ✓ | T08 `test_stream_ingest_equivalence` — 75 columns byte-equal between legacy (2026-01-01) and new (2026-04-01) loaders against the same fixture. Load-bearing canary GREEN. |
+| REQ-IDEM | ✓ | T08 `test_stream_ingest_idempotency` — second run reports `row_count_loaded=0`, `row_count_skipped=row_count_in`, table count unchanged. Full-scale evidence: T12 reported 70,486 intra-CSV duplicates collapsed via `ON CONFLICT DO NOTHING`. |
+| REQ-API-COMPAT | ✓ | T11 `test_api_compat_after_new_loader` — `GET /api/v1/vehicles/snapshots`, `/snapshots/latest`, `/lookups/{table}` for all 13 lookup tables validate against the same Pydantic schemas as legacy. |
+| REQ-PERF | ✓ | T12 benchmark: **273.76 s (4 min 34 s)** wall-time on 917 MB / 2.4M-row Jan snapshot, well under the 900 s GREEN threshold. ≥ 24× speedup over the legacy loader (which was killed at 1 h 50 m mid-UPDATE). |
+| REQ-MEM | ✓ | T12 `/usr/bin/time -l` peak RSS = 101.7 MB (≤ 268,435,456 B / 256 MB budget). ~60 % under budget. |
+| REQ-PROGRESS | ✓ | T10 `test_progress_logging` — per-50K-rows COPY-phase lines + per-phase markers (`copy`, `group_by`, `index_drop`, `insert_target`, `index_recreate`) emitted on the `vehicles.ingest_perf` logger. Format: `[snapshot YYYY-MM-DD] phase=<name> rows=N`. |
+| REQ-LEGACY | ✓ | T02 renamed `stream_ingest` → `stream_ingest_legacy` in `services.py`. Verified importable: `from app.modules.vehicles.services import stream_ingest, stream_ingest_legacy` succeeds; both names in `__all__`. Legacy is exercised by REQ-EQ and acts as the REQ-ROLLBACK escape hatch. |
+| REQ-ROLLBACK | ✓ | T03 added `--legacy` CLI flag (runtime escape hatch — no code edit needed). The import-rename rollback path also works (`cli.py` could swap `stream_ingest` → `stream_ingest_legacy` in one line) since both functions are exported. See "Rollback recipe" below. |
+
+### Rollback recipe (REQ-ROLLBACK)
+
+Two paths, in order of preference:
+
+1. **Runtime flag (preferred — zero code change)**:
+   ```sh
+   uv run python -m app.modules.vehicles.cli ingest \
+       --csv ../src/data/Atviri_TP_parko_duomenys.csv \
+       --snapshot-date 2026-04-01 \
+       --legacy
+   ```
+2. **One-line code edit**: in `backend/app/modules/vehicles/cli.py`, change the
+   import to `from app.modules.vehicles.services import stream_ingest_legacy as stream_ingest`
+   and redeploy. No schema change, no migration, no data backfill.
+
+### Gate result
+
+```
+make check-backend
+  ruff check                      → all checks passed
+  ruff format --check             → clean
+  mypy                            → clean
+  vulture                         → clean
+  deptry                          → clean
+  pytest --cov                    → 721 passed, 1 skipped, 2 xfailed, 1 xpassed in 75.84s
+                                    (coverage 92% TOTAL, app/modules/vehicles/services.py 93%)
+```
+
+Exit 0. Test count 721 matches the T11 baseline — no regressions added by T13.
+
+### Canonical query smoke (post-T12 production-scale data)
+
+DB state: `vehicle_snapshots` has 2,333,665 rows for `snapshot_date = 2026-01-01`,
+loaded by the new `stream_ingest` pipeline in T12. Three dashboard-style aggregate
+queries returned reasonable real-world values in milliseconds:
+
+```text
+Q1 — total rows for 2026-01-01:
+       2,333,665                                                  ✓ matches T12 row_count_loaded
+
+Q2 — top 5 categories (kategorija_klase.code, count):
+       M1    1,809,806    (passenger cars — dominant, expected)
+       O1      152,270    (light trailers)
+       N3       80,471    (heavy goods vehicles)
+       N1       77,373    (light goods vehicles)
+       L3       75,088    (motorcycles)
+
+Q3 — top 5 counties (apskritis.code, count):
+       VIL     651,598    (Vilnius — capital, largest fleet)
+       KAU     471,372    (Kaunas — 2nd city)
+       KLA     264,850    (Klaipėda — port city)
+       ŠIA     210,419    (Šiauliai)
+       PAN     177,758    (Panevėžys)
+```
+
+The category mix (78% M1 passenger cars) and county distribution
+(Vilnius > Kaunas > Klaipėda > Šiauliai > Panevėžys, matching national
+population rank) are sanity-check consistent with public Lithuanian
+fleet statistics. The dashboard read API (proved compatible by T11's
+`test_api_compat_after_new_loader`) can serve this data unchanged.
+
+### T13 review summary
+
+The `data-ingestion-tp-perf` spec is complete. All 11 REQs are satisfied
+with proofs. The full backend gate is green at 721 tests. The
+production-scale benchmark beat the 15-min REQ-PERF target by 3.3× (4
+min 34 s wall-time, 24× speedup over legacy) at 60 % under the REQ-MEM
+budget (101.7 MB peak RSS vs the 256 MB ceiling). The new pipeline's
+output is byte-equal to the legacy loader (REQ-EQ canary GREEN); the
+read API contract is unchanged (REQ-API-COMPAT smoke GREEN); the legacy
+loader is preserved as an importable callable + a `--legacy` runtime
+flag so a regression rollback is a zero-code-change operation. The
+2,333,665 rows from T12 are queryable via the existing dashboard API
+path. No follow-ups block T13. The non-blocking polish items
+(CLI logging config, operator runbook update, optional warm-cache
+re-run) remain captured under T12's "Follow-ups" section.
+
+**SPEC COMPLETE.**

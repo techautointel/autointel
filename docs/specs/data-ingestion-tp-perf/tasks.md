@@ -476,7 +476,7 @@
 
 ## T13 — Final-gate review: cross-REQ summary + REQ-ROLLBACK smoke
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `docs/specs/data-ingestion-tp-perf/notes.md`,
   `backend/tests/vehicles/test_stream_ingest_perf.py`
 - **Depends**: T01..T12
@@ -644,4 +644,18 @@ verdict) since it locks the rest of the design.
 
 ### T13 notes
 
-- (empty — final-review checklist + REQ-ROLLBACK recipe)
+- GREEN, first attempt. Cross-REQ checklist: all 11 REQs ✓ (full table
+  in `notes.md` § "T13 final-gate review"). `make check-backend` exit 0
+  with **721 passed, 1 skipped, 2 xfailed, 1 xpassed** (matches the T11
+  baseline — T13 added zero tests, zero production code).
+- Verified `stream_ingest` AND `stream_ingest_legacy` both importable
+  from `app.modules.vehicles.services`; both in `__all__`. REQ-LEGACY ✓.
+- Ran 3 canonical aggregate queries against the 2,333,665-row
+  production-scale dataset T12 loaded; results sanity-check against
+  Lithuanian fleet realities (M1 passenger cars = 78 % of fleet;
+  VIL > KAU > KLA county order matches population rank). Documented in
+  `notes.md` § "Canonical query smoke".
+- REQ-ROLLBACK recipe: two paths documented in `notes.md` — preferred
+  is the `--legacy` CLI flag (T03, zero code change); fallback is a
+  one-line `cli.py` import rename. Both bypass migrations / data
+  backfill entirely.
