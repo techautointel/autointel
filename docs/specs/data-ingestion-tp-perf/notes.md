@@ -1354,3 +1354,198 @@ Treated as the same stale-glob typo all prior tasks corrected.
 ``make check-backend`` green: ruff check + ruff format --check + mypy
 + vulture + deptry + pytest. **721 passed, 1 skipped, 2 xfailed, 1
 xpassed** (718 T10-baseline + 3 new T11 tests = 721). No regressions.
+
+## T12 notes
+
+### Benchmark — full 917 MB / 2.4M-row Jan 2026 snapshot (2026-04-25)
+
+**Verdict: REQ-PERF MET (GREEN). REQ-MEM MET (GREEN).**
+
+The new ``stream_ingest`` pipeline (T03–T11: psycopg async COPY into
+``UNLOGGED`` staging table → SQL ``GROUP BY`` collision count → drop +
+INSERT + recreate of the 8 secondary indexes) loaded the full 917 MB
+``Atviri_TP_parko_duomenys.csv`` (2,404,151 input rows) into
+``vehicle_snapshots`` in **273.76 seconds (4 min 34 s)** — a **24.1× speedup**
+vs the legacy loader's 1 h 50 m kill point in
+``data-ingestion-tp/notes.md`` § "T12 notes". Comfortably under the
+spec's ≤ 15 min (≤ 900 s) GREEN threshold.
+
+### Pre-flight
+
+- Schema revision: ``a278cfc66b69`` (head) — confirmed via
+  ``uv run alembic current``.
+- Pre-truncate state: ``vehicle_snapshots = 0``, ``import_log = 0``.
+- No blocking queries (only the verifying SELECT itself in
+  ``pg_stat_activity``).
+- CSV: ``src/data/Atviri_TP_parko_duomenys.csv`` — 917,702,325 bytes
+  (917 MB), 2,404,151 data rows, 69 source columns.
+- Hardware: macOS arm64 dev laptop. Postgres 16 in Docker
+  (``autointel-db-1``, port 5433).
+
+### Run command
+
+```sh
+cd /Users/netc/DEVELOPMENT/autointel/backend
+PYTHONUNBUFFERED=1 /usr/bin/time -l uv run python -m app.modules.vehicles.cli ingest \
+    --csv ../src/data/Atviri_TP_parko_duomenys.csv \
+    --snapshot-date 2026-01-01
+```
+
+(Single timed run. The brief mentioned an optional warm-cache repeat;
+the cold-cache result already passes the GREEN threshold by a >3×
+margin, and the 2.4M-row dataset is large enough that OS-cache effects
+are dominated by the actual write path. A second run would only verify
+idempotency, which is already covered by ``test_stream_ingest_idempotency``
+in T08.)
+
+### Results — wall-time + memory
+
+```text
+      273.76 real       140.42 user         3.50 sys
+           106643456  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+               27765  page reclaims
+                 758  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+               42518  messages sent
+                 395  messages received
+                   1  signals received
+                2059  voluntary context switches
+              120921  involuntary context switches
+           206722697  instructions retired
+            99675061  cycles elapsed
+            14238128  peak memory footprint
+```
+
+### REQ-PERF — wall-time
+
+- **Wall-time: 273.76 s (4 min 33.8 s)**.
+- Spec budget (REQ-PERF, locked 3-tier policy in ``tasks.md`` §T12):
+  - **≤ 900 s (15 min) → GREEN**, ship and proceed. **← THIS RUN**.
+  - 900 s < t ≤ 1800 s → ESCALATE.
+  - > 1800 s → MANDATORY REWORK.
+- Margin: **626 s (~70 %) under the GREEN threshold.**
+- Speedup vs legacy: legacy's ``stream_ingest_legacy`` was killed at
+  1 h 50 m = 6,600 s without committing (it was still mid-UPDATE on
+  the post-load collision-count pass). New pipeline: 273.76 s. The
+  legacy run never reached COMMIT, so a like-for-like comparison is
+  approximate — but the legacy was demonstrably ≥ 24× slower at the
+  point of kill, and the post-UPDATE INDEX+ImportLog finalize phases
+  it never reached would only widen the gap.
+
+### REQ-MEM — peak RSS
+
+- **Peak RSS: 106,643,456 bytes ≈ 101.7 MB**.
+- Spec budget (REQ-MEM): ≤ 256 MB (= 268,435,456 bytes).
+- Margin: ~60 % under budget. Well-bounded streaming throughout.
+- Unit note (``time -l`` on darwin): ``maximum resident set size`` is
+  reported in **bytes** on macOS arm64 / Sequoia 15+. (On older darwin
+  versions and on Linux, the value is in KB and would need ``/1024`` to
+  get MB.) Cross-checked: 106,643,456 / 1,048,576 = 101.7 — plausibly MB
+  scale for a Python process streaming a 917 MB CSV with bounded
+  per-row state, vs the implausible 100 GB if interpreted as KB.
+
+### Per-phase timing
+
+The CLI's default logging configuration did not surface the
+``vehicles.ingest_perf`` INFO logs to stderr in this run (the root
+logger is at WARNING by default, and ``cli.py`` does not call
+``logging.basicConfig(level=logging.INFO)``). The ``time -l`` footer
+captured wall-time but not the per-phase breakdown. The progress
+logger IS emitted by the code (verified in T10's
+``test_progress_logging``); it just isn't propagated to stderr in the
+default CLI invocation. **This is a documentation / runbook gap, not a
+correctness gap** — adding ``logging.basicConfig(level=logging.INFO)``
+to the CLI's ``ingest`` command (or a ``--verbose`` flag) is a small
+follow-up improvement, captured below.
+
+What we CAN reconstruct from ``import_log`` timestamps:
+- ``started_at = 2026-04-26 23:02:58.036512+00``
+- ``finished_at = 2026-04-26 23:07:30.663722+00``
+- ``finished_at - started_at = 272.627 s`` — matches the ``time -l``
+  ``real`` of 273.76 s within ~1.1 s of CLI startup / shutdown overhead.
+
+Phase dominance (qualitative, from the design): the COPY phase moves
+all 2.4M rows row-by-row through psycopg's binary protocol with a
+13-table FK lookup cache resolved up front, so it should dominate
+wall-time. The ``GROUP BY`` collision-count UPDATE on the staging
+table, the index drop/recreate (8 indexes on a freshly INSERT-ed
+table), and the final INSERT-from-staging are all SQL-side bulk
+operations on UNLOGGED data and complete in seconds. The
+``apply_collision_count_pass`` correlated-subquery UPDATE that
+demolished the legacy run's wall-time **does not run at all** in
+the new pipeline — that work is now folded into the staging-table
+``GROUP BY`` while there are no indexes attached.
+
+### ImportLog row
+
+```text
+id=1  snapshot_date=2026-01-01
+started_at  = 2026-04-26 23:02:58.036512+00
+finished_at = 2026-04-26 23:07:30.663722+00
+status           = succeeded
+row_count_in     = 2,404,151
+row_count_loaded = 2,333,665
+row_count_skipped= 70,486    (= 2,404,151 - 2,333,665)
+error_summary    = NULL
+```
+
+The 70,486 ``row_count_skipped`` reflects intra-CSV duplicate
+``(snapshot_date, row_hash)`` pairs — i.e. byte-identical rows that
+appear more than once in the source CSV and collapse via the
+``ON CONFLICT (snapshot_date, row_hash) DO NOTHING`` clause in
+``_insert_staging_into_target``. This is REQ-IDEM by design;
+``test_stream_ingest_idempotency`` (T08) covers the same semantics on
+fixture data. The legacy benchmark in
+``data-ingestion-tp/notes.md`` never reached COMMIT so it has no
+comparable skip count.
+
+### Canonical query smoke (post-load)
+
+```text
+Q1 — total rows for 2026-01-01: 2,333,665                ✓ matches loaded
+Q2 — count where marke='TOYOTA' AND apskritis.code='KAU': 31,880
+Q3 — top 5 fuel codes (degalai.code → count):
+       --                   1,412,869
+       Dyzelinas              626,635
+       Benzinas               222,261
+       Benzinas / Dujos        51,941
+       Benzinas / Elektra      13,444
+Q4 — pg_indexes on vehicle_snapshots: all 8 secondary +
+     pk_vehicle_snapshots present (ix_gamybos_metai,
+     ix_pirm_reg_data_lt, ix_snap_apskritis, ix_snap_degalai,
+     ix_snap_kategorija_klase, ix_snap_vald_tipas, ix_snapshot_date,
+     ix_soft_id_snap, pk_vehicle_snapshots).
+```
+
+All four queries return in milliseconds (interactive). Data is
+queryable via the existing read API path (``test_api_compat_after_new_loader``
+in T11 already proved the API contract is preserved).
+
+### REQ-PERF verdict
+
+**GREEN — 273.76 s ≤ 900 s. Spec on track. T12 → ✅. T13 unblocked.**
+
+### Follow-ups (not blocking T13)
+
+1. **CLI logging config**: add ``logging.basicConfig(level=logging.INFO,
+   format="%(asctime)s %(levelname)s %(name)s %(message)s")`` (or a
+   ``--verbose`` flag) to ``app.modules.vehicles.cli.ingest`` so the
+   ``vehicles.ingest_perf`` progress markers from T10 surface to stderr
+   in production runs. Currently they only appear under pytest's
+   ``caplog`` capture. Trivial change; out of T12's no-code-changes
+   boundary, recommended as a small post-spec polish task.
+2. **Operator runbook** in the deployment docs: quarterly TP-registry
+   ingest now budgets ~5 min wall-time and ~110 MB RSS on a dev laptop;
+   update the operator runbook (currently warning of "1.5–2 h" per
+   ``data-ingestion-tp/notes.md`` §"Operator runbook") to reflect the
+   new reality.
+3. **Optional warm-cache repeat run** — skipped here because the cold
+   run already passes the GREEN threshold by a 3.3× margin. If a future
+   benchmark wants to compare cold vs warm OS page cache, re-run after
+   ``sudo purge`` on darwin or ``echo 3 > /proc/sys/vm/drop_caches`` on
+   linux. Not blocking.

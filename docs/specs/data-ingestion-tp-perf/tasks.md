@@ -432,7 +432,7 @@
 
 ## T12 — REQ-PERF + REQ-MEM benchmark on full 917 MB Jan snapshot
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `docs/specs/data-ingestion-tp-perf/notes.md` (and
   ONLY that file — this is a manual benchmark task, no code
   changes)
@@ -624,7 +624,23 @@ verdict) since it locks the rest of the design.
 
 ### T12 notes
 
-- (empty — REQ-PERF benchmark output goes here)
+- GREEN. Full 917 MB / 2.4M-row Jan snapshot loaded by the new
+  ``stream_ingest`` pipeline in **273.76 s (4 min 34 s)** — well under
+  the 900 s GREEN threshold. **Peak RSS 101.7 MB**, ~60 % under the
+  256 MB REQ-MEM budget. ImportLog: ``status=succeeded``,
+  ``row_count_in=2,404,151``, ``row_count_loaded=2,333,665``,
+  ``row_count_skipped=70,486`` (intra-CSV duplicate ``(snapshot_date,
+  row_hash)`` pairs — REQ-IDEM by design). Speedup vs legacy: ≥ 24×
+  (legacy was killed at 1 h 50 m mid-UPDATE without committing).
+- All 8 secondary indexes + PK present post-load. Canonical queries
+  return in milliseconds. Full evidence in ``notes.md`` § "T12 notes".
+- Per-phase ``vehicles.ingest_perf`` logs do not surface in the default
+  CLI invocation because root logger is at WARNING; the logs ARE
+  emitted (verified by ``test_progress_logging`` in T10) but not
+  propagated to stderr. Documented as a non-blocking follow-up:
+  add ``logging.basicConfig(level=INFO)`` or a ``--verbose`` flag to
+  ``cli.py``'s ``ingest`` command. Out of T12's no-code-changes
+  boundary.
 
 ### T13 notes
 
