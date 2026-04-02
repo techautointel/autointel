@@ -4,9 +4,9 @@
 
 ## Summary
 
-- **Features in flight**: 0
-- **Features done**: 16 (10 foundation + AUTH-1 + settings-foundation + table-foundation + data-ingestion-tp + fleet-overview-dashboard + data-ingestion-tp-perf)
-- **Last activity**: 2026-04-27 02:30 — `data-ingestion-tp-perf` FEATURE DONE 13/13 ✅; full 2.4M-row ingest now takes **4m 34s** (was 1h 50m+ on legacy — **24× speedup**), peak RSS 101.7 MB; 721 backend tests passing; REQ-EQ canary GREEN (75 columns byte-equal vs legacy); both pipelines coexist with `--legacy` runtime escape hatch.
+- **Features in flight**: 1 (chakra-token-sweep — spec phase)
+- **Features done**: 17 (16 prior + vehicle-age-fallback)
+- **Last activity**: 2026-04-27 11:15 — `vehicle-age-fallback` FEATURE DONE 6/6 ✅; vehicle age now derived from a 3-tier fallback (`GAMYBOS_METAI` → `PIRM_REG_DATA` → `PIRM_REG_DATA_LT`) with companion `vehicle_age_years_source` column; Alembic migration `4f0a9c75db47` applied + backfilled 2.33M rows in 3m 11s; **dashboard age-chart "unknown" dropped from 2,208,853 (94.7%) → 9,189 (0.4%)**; 740 backend tests passing.
 
 **Overnight summary**: two major specs shipped between 22:30 (2026-04-26) and 02:30 (2026-04-27): fleet-overview-dashboard delivered the M3 contractual milestone (Fleet Overview dashboard with 5 Recharts visualizations, browser-probe PASS); data-ingestion-tp-perf rewrote the CSV ingest pipeline using psycopg async COPY + collision-count via GROUP BY on staging + drop-and-recreate indexes pattern — confirmed by REQ-EQ to be byte-identical to the legacy loader. 22 commits total this session.
 
@@ -14,7 +14,7 @@
 
 | Feature | Phase | Task | Last update | Status |
 |---|---|---|---|---|
-_(none)_
+| chakra-token-sweep | spec | — | 2026-04-27 | 3 open Qs (token-mapping strategy) — blocks `/plan` until resolved via `/refine` |
 
 ## Done
 
@@ -36,11 +36,14 @@ _(none)_
 | data-ingestion-tp | 13/13 | 2026-04-26 |
 | fleet-overview-dashboard | 9/9 | 2026-04-27 |
 | data-ingestion-tp-perf | 13/13 | 2026-04-27 |
+| vehicle-age-fallback | 6/6 | 2026-04-27 |
 
 ## Log (append-only, newest first, last 50)
 
 <!-- Format: `- YYYY-MM-DDTHH:MMZ  <slug>  <task|phase>  <transition>  <note>` -->
 
+- 2026-04-27T07:55Z  chakra-token-sweep  SPEC  created  4 REQs, 3 open questions (primary: token-mapping strategy A/B/C — blocks /plan)
+- 2026-04-27T07:51Z  architecture  DECIDE  2 ADRs created: 0021 (Chakra UI v3 + theme tokens as frontend UI standard), 0022 (design-reviewer agent as /loop iteration trigger, refines ADR-0002); CLAUDE.md Stack + Agents + loop-safety>Gates updated
 - 2026-04-26T16:00Z  data-ingestion-tp  PLAN  created  13 tasks (T07/T08 HUMAN-GATED migration ship+apply; T12 manual benchmark; soft_identity_hash + 9-field SHA-256 composition is load-bearing for cross-snapshot tracking)
 - 2026-04-26T15:30Z  data-ingestion-tp  SPEC  refined  open Qs resolved + 2 new REQs (snapshot-default semantics, soft_identity_hash + companions); 4 worked-example SQL queries in Background
 - 2026-04-26T15:00Z  data-ingestion-tp  SPEC  created  10 REQs, 2 minor open Qs (lookup descriptions, row_hash algo) — both since resolved
