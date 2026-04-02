@@ -632,3 +632,108 @@ async def test_stats_by_age_returns_404_when_no_snapshots(
     response = await http_client.get(_STATS_BY_AGE)
     assert response.status_code == 404, response.text
     assert response.json() == {"detail": "no snapshots ingested yet"}
+
+
+# ---------------------------------------------------------------------------
+# vehicle-age-fallback T06 — cross-REQ regression test.
+#
+# Proves the 3-tier fallback hierarchy from REQ-1 flows all the way through
+# the dashboard's ``/stats/by-age`` aggregate: a row with ONLY
+# ``PIRM_REG_DATA_LT`` populated (the lowest-precision tier, used as
+# last-resort fallback) MUST land in the correct age bucket — NOT in the
+# ``unknown`` bucket as it would have under the strict-``GAMYBOS_METAI``
+# semantic this spec partially supersedes (see spec.md § "Decision:
+# fallback hierarchy + companion source column").
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_stats_by_age_includes_fallback_derived_ages(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+    tmp_path: Path,
+) -> None:
+    """A ``PIRM_REG_DATA_LT``-only row lands in the correct age bucket.
+
+    Builds a 1-row CSV with ``GAMYBOS_METAI=""``, ``PIRM_REG_DATA=""``,
+    ``PIRM_REG_DATA_LT="2018-05-01"`` and snapshot date ``2026-01-01`` so
+    the row's effective age is ``2026 - 2018 = 8`` (tier-3 fallback fires).
+    Calls ``GET /stats/by-age`` and asserts:
+
+    * The row counts in the ``6-10`` bucket (NOT ``unknown``) — proves
+      the SQL ``CASE WHEN`` in the migration backfill matches the
+      Python if/elif fallback ladder for this tier.
+    * The ``unknown`` bucket count is ``0`` — proves the row did NOT
+      fall through to the residual.
+
+    This is the cross-REQ regression test for the spec: it pins REQ-1
+    (fallback) + REQ-3 (backfill) + REQ-6 (dashboard semantics) together
+    via a single end-to-end assertion. Without the fallback, this row
+    would appear in the ``unknown`` bucket and the test would fail.
+    """
+    import csv
+
+    from app.modules.vehicles.services import stream_ingest_legacy
+
+    # Reuse the canonical 66-column header from ``sample-stats.csv`` so
+    # the inline fixture matches the schema the legacy ingest expects.
+    with _FIXTURE_PATH.open(encoding="utf-8", newline="") as f:
+        header_line = next(csv.reader(f))
+
+    csv_path = tmp_path / "by-age-fallback-row.csv"
+    # Build a single row with only PIRM_REG_DATA_LT populated. All other
+    # columns blank to stay schema-clean. Required minima (M1 category /
+    # Benzinas fuel / DAE_STATUSAS / VALD_TIPAS / APSKRITIS / RIDA) are
+    # set so the foreign-key auto-creation paths don't trip.
+    row_overrides: dict[str, str] = {
+        "MARKE": "BMW",
+        "KOMERCINIS_PAV": "318d",
+        "KATEGORIJA_KLASE": "M1",
+        "DEGALAI": "Dyzelinas",
+        "RIDA": "100000",
+        "GAMYBOS_METAI": "",  # tier-1 source absent
+        "PIRM_REG_DATA": "",  # tier-2 source absent
+        "PIRM_REG_DATA_LT": "2018-05-01",  # tier-3 source — age 8
+        "DAE_STATUSAS": "T",
+        "KILMES_SALIS": "DEU",
+        "VALD_TIPAS": "Fizinis",
+        "APSKRITIS": "VIL",
+    }
+    row = [row_overrides.get(col, "") for col in header_line]
+    with csv_path.open("w", encoding="utf-8", newline="") as f:
+        writer = csv.writer(f, quoting=csv.QUOTE_MINIMAL)
+        writer.writerow(header_line)
+        writer.writerow(row)
+
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await stream_ingest_legacy(
+        async_db_session, csv_path=csv_path, snapshot_date=date(2026, 1, 1)
+    )
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_BY_AGE)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    items = body["items"]
+
+    # Locate the buckets by label (order is fixed per REQ-6 but the
+    # assertion is shape-agnostic to keep this regression focused on the
+    # FALLBACK behaviour, not the bucket-ordering contract that
+    # ``test_stats_by_age_returns_7_fixed_buckets_in_order_after_ingest``
+    # already pins).
+    by_bucket = {item["age_bucket"]: item["count"] for item in items}
+
+    # Tier-3 fallback fired: age=8 → ``6-10`` bucket (NOT ``unknown``).
+    assert by_bucket["6-10"] == 1, (
+        f"PIRM_REG_DATA_LT-only row must land in 6-10 bucket via tier-3 "
+        f"fallback; got distribution: {by_bucket!r}"
+    )
+    # Critically: NOT in unknown. Without the fallback, this is where
+    # the row would have landed under the strict-GAMYBOS_METAI semantic.
+    assert by_bucket["unknown"] == 0, (
+        f"PIRM_REG_DATA_LT-only row must NOT fall through to 'unknown' — "
+        f"the 3-tier fallback hierarchy is broken; distribution: "
+        f"{by_bucket!r}"
+    )
+    # Single-row fixture: total count across all buckets is 1.
+    assert sum(item["count"] for item in items) == 1

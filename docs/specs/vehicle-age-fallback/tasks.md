@@ -262,7 +262,7 @@
 
 ## T06 — Cross-REQ verification + final gate (REQ-6)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/tests/modules/vehicles/test_stats.py` (modify — add a
     single regression test asserting that a row with ONLY
@@ -359,4 +359,14 @@ Appended by implementer/debugger. One section per task.
 
 ### T06 notes
 
-- (empty)
+- See `notes.md` § "T06 final-gate review — vehicle-age-fallback
+  (2026-04-25)" — single-attempt PASS; added cross-REQ regression
+  test `test_stats_by_age_includes_fallback_derived_ages` in
+  `test_stats.py` (1-row inline tmp_path CSV with `PIRM_REG_DATA_LT`
+  only, asserts the row lands in `6-10` bucket via tier-3 fallback,
+  NOT `unknown`). Did not extend `sample-stats.csv` because the
+  existing byte-exact 7-bucket assertion is load-bearing. Per-REQ
+  matrix mapped each of REQ-1..REQ-6 to its passing test;
+  `make check-backend` exit 0 with 740 passed (+1 over the 739 T05
+  baseline); live dev DB age-bucket distribution captured (unknown
+  collapsed from 94.7% → 0.4%). Spec verdict: **SPEC COMPLETE**.

@@ -306,3 +306,85 @@ The unknown bucket dropped from **94.7% → 0.4%**. The Lithuanian fleet's actua
   1 xpassed in ~82s. +2 over the 737 baseline (the 2 new tier-
   coverage ingest tests). ruff / ruff-format / mypy / vulture /
   deptry all clean.
+
+## T06 final-gate review — vehicle-age-fallback (2026-04-25)
+
+- Attempt 1: PASS (single attempt, no retries needed).
+- Added `test_stats_by_age_includes_fallback_derived_ages` in
+  `backend/tests/modules/vehicles/test_stats.py` — the cross-REQ
+  regression test pinning REQ-1 (3-tier fallback) + REQ-3 (backfill
+  semantics) + REQ-6 (dashboard chart) together via a single
+  end-to-end assertion. The test builds a 1-row inline CSV in
+  `tmp_path` with `GAMYBOS_METAI=""`, `PIRM_REG_DATA=""`, and
+  `PIRM_REG_DATA_LT="2018-05-01"`, ingests it via the legacy
+  pipeline against snapshot date `2026-01-01`, then asserts the row
+  lands in the `6-10` bucket (age 8 from 2026 - 2018) with the
+  `unknown` bucket holding 0. Without the fallback this row would
+  have appeared in `unknown` and the test would fail.
+- Did NOT extend `sample-stats.csv` — the existing 10-row fixture is
+  load-bearing for the byte-exact `test_stats_by_age_returns_7_fixed_buckets_in_order_after_ingest`
+  comparison, and adding a fallback row would have shifted the
+  `6-10` bucket's count from 8 to 9 and broken that assertion. The
+  inline-tmp-CSV approach keeps the existing fixture invariant
+  while still exercising the fallback path through the dashboard.
+
+### Per-REQ verification matrix
+
+| REQ | Coverage | Test name(s) |
+|---|---|---|
+| REQ-1 (3-tier fallback in `compute_derived_columns`) | T01 | `test_compute_derived_columns_source_priority_matrix` (8-bucket parametrised) + `test_compute_derived_columns_*` happy/strict tests in `test_parsers.py` |
+| REQ-2 (`vehicle_age_years_source` column on `VehicleSnapshot`) | T02 | `test_vehicle_snapshots_age_source_column_shape` + `test_vehicle_snapshots_total_column_count` + `test_vehicle_snapshots_derived_columns_nullable` in `test_models.py` |
+| REQ-3 (Alembic migration with backfill UP + reversible DOWN) | T03 + T04 applied | `test_up_backfill_sets_age_and_source_per_row`, `test_up_backfill_overwrites_sentinel_values`, `test_down_backfill_restores_strict_gamybos_semantic`, `test_migration_up_sql_uses_three_tier_case_when`, `test_migration_down_sql_restores_strict_gamybos`, `test_migration_chains_to_vehicles_revision`, `test_migration_file_has_required_structure` in `test_age_fallback_migration.py` |
+| REQ-4 (both ingest paths populate the new column) | T05 | `test_stream_ingest_legacy_populates_vehicle_age_years_source` in `test_cli_ingest.py` + `test_stream_ingest_populates_vehicle_age_years_source` in `test_stream_ingest_perf.py` + `test_stream_ingest_equivalence` (auto-iterates `VehicleSnapshot.__table__.columns`); idempotency preserved by `test_stream_ingest_legacy_idempotent_on_second_run` and `test_stream_ingest_idempotency` |
+| REQ-5 (per-row read endpoints surface the source column) | T02 | `VehicleSnapshot` class docstring captures the contract verbatim; reviewer enforces it against future per-row endpoint specs (e.g. QB-1 dynamic query builder). No per-row endpoints ship in this spec — the contract is dormant but pinned. |
+| REQ-6 (dashboard sees fallback-derived ages) | T06 | `test_stats_by_age_includes_fallback_derived_ages` in `test_stats.py` (this task) — proves a `PIRM_REG_DATA_LT`-only row reaches the correct dashboard bucket end-to-end. Existing `test_stats_by_age_returns_7_fixed_buckets_in_order_after_ingest` continues to pass against the fixture (which has GAMYBOS_METAI populated on every row, so the fallback never fires there). |
+
+### Gate results
+
+- `cd backend && uv run pytest tests/modules/vehicles/ -v`: 449 passed in 45.32s.
+- `make check-backend`: EXIT 0 — 740 passed, 1 skipped, 2 xfailed, 1 xpassed in 78.89s. +1 over the 739 baseline (the new T06 regression test). ruff / ruff format --check / mypy / vulture / deptry / pytest all clean.
+- `cd backend && uv run alembic current`: `4f0a9c75db47 (head)` — the vehicle-age-fallback migration is the live HEAD on the dev DB.
+
+### Live dev-DB `/stats/by-age` distribution (post-backfill, 2.33M rows, snapshot 2026-01-01)
+
+Captured via `docker compose exec db psql ...` with the same `CASE WHEN`
+expression the API endpoint uses:
+
+| Age bucket | Count | % of fleet |
+|---|---:|---:|
+| `>20` | 777,576 | 33.4% |
+| `16-20` | 545,216 | 23.4% |
+| `11-15` | 367,468 | 15.8% |
+| `6-10` | 337,882 | 14.5% |
+| `3-5` | 181,375 | 7.8% |
+| `<3 yrs` | 114,959 | 4.9% |
+| `unknown` | 9,189 | 0.4% |
+
+Pre-migration (strict `GAMYBOS_METAI` semantic, captured in T04 notes
+above): `unknown` = 2,208,853 / 94.7%. Post-migration: `unknown` = 9,189
+/ 0.4%. Headline win: **the dashboard's age chart went from showing
+"94.7% unknown" — useless — to showing the fleet's actual age
+distribution in 6 meaningful buckets.** Older vehicles dominate (>20 +
+16-20 = 1.32M, ~57%), consistent with the Lithuanian imported-fleet
+reality.
+
+### Spec verdict
+
+**SPEC COMPLETE.** All 6 REQs satisfied; all 6 tasks (T01-T06) ✅; live
+dev DB carrying the 4f0a9c75db47 head; `make check-backend` exit 0;
+`/stats/by-age` dashboard endpoint serves meaningful aggregates for
+99.6% of the fleet (up from 5.3%).
+
+### Followups outside this spec's scope
+
+- **AI-1 parts demand prediction** (in `docs/features.md`) can now train
+  on the high-precision subset (`vehicle_age_years_source = 'gamybos_metai'`,
+  ~125k rows) and predict over the full fleet (~2.3M rows) using the
+  `pirm_reg_data` / `pirm_reg_data_lt` fallback ages.
+- **QB-1 dynamic query builder**: when the per-row read endpoint lands,
+  it MUST surface `vehicle_age_years_source` alongside `vehicle_age_years`
+  per the `VehicleSnapshot` model docstring (REQ-5 contract). Reviewer
+  enforces this during QB-1 review.
+- **Multi-source confidence weighting** (deferred to AI-1): a future
+  ML model may want to weight `gamybos_metai`-derived ages higher than
+  `pirm_reg_data_lt`-derived ages. Out of scope for this spec.
