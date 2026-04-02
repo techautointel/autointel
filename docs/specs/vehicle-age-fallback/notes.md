@@ -170,3 +170,54 @@
   upgrade head` against the dev DB and captures wall-time + sanity
   query distributions in this notes file under
   `## Backfill sanity check — 2026-04-25 dev DB`.
+
+## T04 backfill sanity check — 2026-04-27 dev DB
+
+**Migration applied**: `a278cfc66b69 → 4f0a9c75db47` ("vehicle age fallback source column").
+**Wall-time**: 3m 11s (longer than the 30s estimate; the UPDATE on 2.33M rows with 8 indexes + WAL writes is dominated by index maintenance, not the SQL itself).
+**Alembic head after**: `4f0a9c75db47` (verified via `SELECT version_num FROM alembic_version`).
+
+### `vehicle_age_years_source` distribution
+
+| Source | Count | % of 2.33M |
+|---|---:|---:|
+| `pirm_reg_data` | 2,086,485 | 89.4% |
+| `gamybos_metai` | 124,812 | 5.3% |
+| `pirm_reg_data_lt` | 113,179 | 4.9% |
+| NULL (truly unknown) | 9,189 | 0.4% |
+
+Matches predicted distribution from the morning's investigation (94.7% sparsity on GAMYBOS_METAI confirmed; PIRM_REG_DATA fallback covers the bulk of the unknown rows; PIRM_REG_DATA_LT picks up the imports that had no global registration date).
+
+### Age-bucket distribution (the dashboard's chart)
+
+**Before backfill** (strict GAMYBOS_METAI semantic):
+
+| Bucket | Count |
+|---|---:|
+| unknown | 2,208,853 |
+| >20 | 105,878 |
+| 16-20 | 15,220 |
+| 11-15 | 3,297 |
+| 6-10 | 265 |
+| 3-5 | 89 |
+| <3 yrs | 63 |
+
+**After backfill** (3-tier fallback):
+
+| Bucket | Count |
+|---|---:|
+| >20 | 777,576 |
+| 16-20 | 545,216 |
+| 11-15 | 367,468 |
+| 6-10 | 337,882 |
+| 3-5 | 181,375 |
+| <3 yrs | 114,959 |
+| unknown | 9,189 |
+
+The unknown bucket dropped from **94.7% → 0.4%**. The Lithuanian fleet's actual age distribution is now visible: dominated by older vehicles (>20 yrs and 16-20 yrs together = 1.32M, ~57% of the fleet), reasonable tapering for younger vehicles. Sanity-consistent with anecdotal Lithuanian vehicle-age expectations (older imported fleet).
+
+### What this unblocks
+
+- The `/api/v1/vehicles/stats/by-age` dashboard endpoint now serves meaningful aggregates.
+- Future parts-demand prediction models (AI-1 in features.md) get usable age data for ~99.6% of the fleet.
+- Analysts who need the highest-precision subset can filter on `vehicle_age_years_source = 'gamybos_metai'`.

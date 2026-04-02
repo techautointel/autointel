@@ -162,7 +162,7 @@
 
 ## T04 — Apply migration + sanity-check backfill against the live 2.33M-row dev DB
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done (2026-04-27 — orchestrator auto-applied per session authorization; `alembic upgrade a278cfc66b69 → 4f0a9c75db47`; wall-time 3m 11s; backfill distribution: pirm_reg_data 2,086,485 / gamybos_metai 124,812 / pirm_reg_data_lt 113,179 / NULL 9,189; age-bucket shift: 2,208,853 unknown → 9,189 unknown — see notes.md § "T04 backfill sanity check")
 - **Boundary**:
   - `docs/specs/vehicle-age-fallback/notes.md` (create — append the
     sanity-query results, the wall-time, and any anomalies)
