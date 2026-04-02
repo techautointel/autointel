@@ -2385,6 +2385,108 @@ async def test_stream_ingest_equivalence(
 
 
 # ---------------------------------------------------------------------------
+# vehicle-age-fallback T05 — REQ-4 perf-path source-column wiring.
+# ---------------------------------------------------------------------------
+#
+# The COPY-based ``stream_ingest`` derives ``column_order`` and
+# ``column_types`` from ``VehicleSnapshot.__table__.columns`` (see
+# ``services.py`` § "stream_ingest"), so the new ``vehicle_age_years_source``
+# column added by vehicle-age-fallback T02 is auto-picked up by the COPY
+# pipeline with no production code change. This test pins the
+# auto-pickup claim end-to-end: ingest the ``tp_fixture_csv`` fixture
+# (which carries rows mapped to all 3 source tiers + the all-NULL
+# residual case) via ``stream_ingest`` and assert each row's
+# ``vehicle_age_years_source`` matches the expected fallback.
+
+
+@pytest.mark.asyncio
+async def test_stream_ingest_populates_vehicle_age_years_source(
+    async_db_session: AsyncSession,
+    async_test_db_url: str,
+    tp_fixture_csv: Callable[..., tuple[Path, int]],
+) -> None:
+    """vehicle-age-fallback REQ-4 (perf ingest path).
+
+    The COPY-based ``stream_ingest`` must populate
+    ``vehicle_age_years_source`` per row, picking the correct tier from
+    the 3-tier fallback hierarchy in ``compute_derived_columns``.
+    Asserts coverage on all 3 source tiers + the all-NULL residual:
+
+    * **tier 1 — gamybos_metai**: VW Passat row has ``GAMYBOS_METAI=2016``
+      so source = ``'gamybos_metai'`` and
+      ``vehicle_age_years = 2026 - 2016 = 10``.
+    * **tier 2 — pirm_reg_data**: INFINITI Q50 row has ``GAMYBOS_METAI=""``
+      and ``PIRM_REG_DATA=2019-04-01`` so source = ``'pirm_reg_data'``
+      and ``vehicle_age_years = 2026 - 2019 = 7``.
+    * **tier 3 — pirm_reg_data_lt**: JAGUAR XF row has ``GAMYBOS_METAI=""``
+      and ``PIRM_REG_DATA=""`` and ``PIRM_REG_DATA_LT=2018-05-01`` so
+      source = ``'pirm_reg_data_lt'`` and
+      ``vehicle_age_years = 2026 - 2018 = 8``.
+    * **tier 4 — all sources NULL**: OPEL ASTRA row has none of the three
+      sources populated, so source = ``None`` and ``vehicle_age_years``
+      is also ``None``.
+
+    The cross-pipeline equivalence (``stream_ingest`` ==
+    ``stream_ingest_legacy`` for the new column) is already covered by
+    ``test_stream_ingest_equivalence`` which loops over every column in
+    ``VehicleSnapshot.__table__.columns`` and asserts twin equality.
+    """
+    from sqlalchemy import select as sa_select
+
+    from app.modules.vehicles.models import VehicleSnapshot
+    from app.modules.vehicles.services import stream_ingest
+
+    csv_path, _ = tp_fixture_csv()
+    snapshot_date = date(2026, 1, 1)
+
+    await stream_ingest(
+        async_db_session,
+        csv_path=csv_path,
+        snapshot_date=snapshot_date,
+    )
+
+    # Cross-fixture testcontainer keep-alive (mirrors the pattern in
+    # the perf-path tests above).
+    _ = async_test_db_url
+
+    # tier 1 — gamybos_metai (production year wins).
+    stmt = sa_select(VehicleSnapshot).where(
+        VehicleSnapshot.snapshot_date == snapshot_date,
+        VehicleSnapshot.marke == "VOLKSWAGEN. VW",
+    )
+    passat = (await async_db_session.execute(stmt)).scalars().one()
+    assert passat.vehicle_age_years_source == "gamybos_metai"
+    assert passat.vehicle_age_years == 10
+
+    # tier 2 — pirm_reg_data (first registration anywhere).
+    stmt = sa_select(VehicleSnapshot).where(
+        VehicleSnapshot.snapshot_date == snapshot_date,
+        VehicleSnapshot.marke == "INFINITI",
+    )
+    infiniti = (await async_db_session.execute(stmt)).scalars().one()
+    assert infiniti.vehicle_age_years_source == "pirm_reg_data"
+    assert infiniti.vehicle_age_years == 7
+
+    # tier 3 — pirm_reg_data_lt (last-resort: first LT registration).
+    stmt = sa_select(VehicleSnapshot).where(
+        VehicleSnapshot.snapshot_date == snapshot_date,
+        VehicleSnapshot.marke == "JAGUAR",
+    )
+    jaguar = (await async_db_session.execute(stmt)).scalars().one()
+    assert jaguar.vehicle_age_years_source == "pirm_reg_data_lt"
+    assert jaguar.vehicle_age_years == 8
+
+    # tier 4 — all sources NULL → both age and source are NULL.
+    stmt = sa_select(VehicleSnapshot).where(
+        VehicleSnapshot.snapshot_date == snapshot_date,
+        VehicleSnapshot.marke == "OPEL",
+    )
+    opel = (await async_db_session.execute(stmt)).scalars().one()
+    assert opel.vehicle_age_years_source is None
+    assert opel.vehicle_age_years is None
+
+
+# ---------------------------------------------------------------------------
 # T09 — REQ-VERIFY-OPT integration (CLI flag + verifier wrapper).
 # ---------------------------------------------------------------------------
 #

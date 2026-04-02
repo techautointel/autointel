@@ -438,6 +438,78 @@ async def test_stream_ingest_legacy_computes_derived_columns(
 
 
 @pytest.mark.asyncio
+async def test_stream_ingest_legacy_populates_vehicle_age_years_source(
+    async_db_session: AsyncSession,
+    tp_fixture_csv: Callable[..., tuple[Path, int]],
+) -> None:
+    """vehicle-age-fallback REQ-4 (legacy ingest path).
+
+    The legacy `stream_ingest_legacy` pipeline must populate
+    ``vehicle_age_years_source`` per row, picking the right tier from the
+    3-tier fallback hierarchy in ``compute_derived_columns``. Asserts
+    coverage on all 3 source tiers via three fixture rows:
+
+    * **tier 1 — gamybos_metai**: VW Passat row has ``GAMYBOS_METAI=2016``
+      so the source is ``'gamybos_metai'`` and
+      ``vehicle_age_years = 2026 - 2016 = 10``.
+    * **tier 2 — pirm_reg_data**: INFINITI Q50 row has ``GAMYBOS_METAI=""``
+      and ``PIRM_REG_DATA=2019-04-01`` so the source is ``'pirm_reg_data'``
+      and ``vehicle_age_years = 2026 - 2019 = 7``.
+    * **tier 3 — pirm_reg_data_lt**: JAGUAR XF row has ``GAMYBOS_METAI=""``
+      and ``PIRM_REG_DATA=""`` and ``PIRM_REG_DATA_LT=2018-05-01`` so the
+      source is ``'pirm_reg_data_lt'`` and
+      ``vehicle_age_years = 2026 - 2018 = 8``.
+    * **tier 4 — all sources NULL**: OPEL ASTRA row has none of the three
+      sources populated, so source is ``None`` and ``vehicle_age_years``
+      is also ``None`` (the residual ~0.5%-of-fleet that lands in the
+      ``"unknown"`` age bucket).
+    """
+    from app.modules.vehicles.services import stream_ingest_legacy
+
+    csv_path, _ = tp_fixture_csv()
+    snapshot_date = date(2026, 1, 1)
+    await stream_ingest_legacy(
+        async_db_session, csv_path=csv_path, snapshot_date=snapshot_date
+    )
+
+    # tier 1 — gamybos_metai (production year wins).
+    stmt = select(VehicleSnapshot).where(
+        VehicleSnapshot.snapshot_date == snapshot_date,
+        VehicleSnapshot.marke == "VOLKSWAGEN. VW",
+    )
+    passat = (await async_db_session.execute(stmt)).scalars().one()
+    assert passat.vehicle_age_years_source == "gamybos_metai"
+    assert passat.vehicle_age_years == 10
+
+    # tier 2 — pirm_reg_data (first registration anywhere).
+    stmt = select(VehicleSnapshot).where(
+        VehicleSnapshot.snapshot_date == snapshot_date,
+        VehicleSnapshot.marke == "INFINITI",
+    )
+    infiniti = (await async_db_session.execute(stmt)).scalars().one()
+    assert infiniti.vehicle_age_years_source == "pirm_reg_data"
+    assert infiniti.vehicle_age_years == 7
+
+    # tier 3 — pirm_reg_data_lt (last-resort: first LT registration).
+    stmt = select(VehicleSnapshot).where(
+        VehicleSnapshot.snapshot_date == snapshot_date,
+        VehicleSnapshot.marke == "JAGUAR",
+    )
+    jaguar = (await async_db_session.execute(stmt)).scalars().one()
+    assert jaguar.vehicle_age_years_source == "pirm_reg_data_lt"
+    assert jaguar.vehicle_age_years == 8
+
+    # tier 4 — all sources NULL → both age and source are NULL.
+    stmt = select(VehicleSnapshot).where(
+        VehicleSnapshot.snapshot_date == snapshot_date,
+        VehicleSnapshot.marke == "OPEL",
+    )
+    opel = (await async_db_session.execute(stmt)).scalars().one()
+    assert opel.vehicle_age_years_source is None
+    assert opel.vehicle_age_years is None
+
+
+@pytest.mark.asyncio
 async def test_stream_ingest_legacy_populates_identity_columns(
     async_db_session: AsyncSession,
     tp_fixture_csv: Callable[..., tuple[Path, int]],

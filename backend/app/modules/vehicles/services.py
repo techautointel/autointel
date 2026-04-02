@@ -333,6 +333,14 @@ _SOFT_IDENTITY_FIELDS: tuple[str, ...] = (
 # order is **load-bearing** — re-runs of the same CSV must produce the same
 # ``row_hash`` so the ``ON CONFLICT (snapshot_date, row_hash) DO NOTHING``
 # idempotency contract from REQ-4 holds.
+#
+# vehicle-age-fallback REQ-4: derived columns (``vehicle_age_years``,
+# ``vehicle_age_years_source``, ``years_on_lt_roads``, ``imported_as_used``)
+# are intentionally NOT part of ``_ROW_HASH_FIELDS``. The hash composes
+# only the 69 publisher source columns; adding the source column to the
+# row dict in ``_build_row_dict`` does not change the hash, so re-ingesting
+# a snapshot that previously landed via ``data-ingestion-tp`` (3 derived
+# columns) is still a clean no-op via ON CONFLICT DO NOTHING.
 _ROW_HASH_FIELDS: tuple[str, ...] = (
     "MARKE",
     "KOMERCINIS_PAV",

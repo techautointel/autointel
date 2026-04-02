@@ -378,6 +378,45 @@ _FIXTURE_ROWS: list[dict[str, str]] = [
         "VAIRAS_DESINEJE": "N",
         "VALD_GIM_DAT_INT": "1990-1994",
     },
+    # --- Row 16: GAMYBOS_METAI empty + PIRM_REG_DATA populated. Triggers
+    # the tier-2 fallback (vehicle_age_years_source = 'pirm_reg_data') in
+    # ``compute_derived_columns``, exercised by vehicle-age-fallback REQ-4
+    # ingest-path tests. PIRM_REG_DATA_LT is also populated (and != PIRM_REG_DATA)
+    # so the row stays a normal "imported_as_used" sample as well.
+    {
+        "MARKE": "INFINITI",
+        "KOMERCINIS_PAV": "Q50",
+        "KATEGORIJA_KLASE": "M1",
+        "DEGALAI": "Benzinas",
+        "DAE_STATUSAS": "T",
+        "VALD_TIPAS": "Fizinis",
+        "APSKRITIS": "VIL",
+        "KILMES_SALIS": "JPN",
+        "GAMYBOS_METAI": "",  # tier-1 source absent
+        "PIRM_REG_DATA": "2019-04-01",  # tier-2 source — wins the fallback
+        "PIRM_REG_DATA_LT": "2022-06-15",
+        "RIDA": "60000",
+        "VAIRAS_DESINEJE": "N",
+    },
+    # --- Row 17: GAMYBOS_METAI + PIRM_REG_DATA both empty, PIRM_REG_DATA_LT
+    # populated. Triggers the tier-3 fallback (vehicle_age_years_source =
+    # 'pirm_reg_data_lt'). Cross-checks vehicle-age-fallback REQ-4 for the
+    # last-resort source tier on both ingest paths.
+    {
+        "MARKE": "JAGUAR",
+        "KOMERCINIS_PAV": "XF",
+        "KATEGORIJA_KLASE": "M1",
+        "DEGALAI": "Dyzelinas",
+        "DAE_STATUSAS": "T",
+        "VALD_TIPAS": "Fizinis",
+        "APSKRITIS": "KAU",
+        "KILMES_SALIS": "GBR",
+        "GAMYBOS_METAI": "",  # tier-1 source absent
+        "PIRM_REG_DATA": "",  # tier-2 source absent
+        "PIRM_REG_DATA_LT": "2018-05-01",  # tier-3 source — wins the fallback
+        "RIDA": "120000",
+        "VAIRAS_DESINEJE": "N",
+    },
 ]
 
 

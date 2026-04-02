@@ -207,7 +207,7 @@
 
 ## T05 — Pipe `vehicle_age_years_source` through both ingest paths (REQ-4)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/services.py` (modify — confirm
     `_build_row_dict` writes the new column AND verify the perf
@@ -342,7 +342,20 @@ Appended by implementer/debugger. One section per task.
 
 ### T05 notes
 
-- (empty)
+- See `notes.md` § "T05 notes" — single-attempt PASS; perf-path
+  auto-pickup VERIFIED (no production code change beyond a single
+  reaffirming comment on `_ROW_HASH_FIELDS`); fixture extended with 2
+  new rows (INFINITI tier-2, JAGUAR tier-3) covering the full 4-tier
+  source matrix (existing VW Passat + OPEL rows cover tiers 1 + 4); 2
+  new integration tests added (`test_stream_ingest_legacy_populates_
+  vehicle_age_years_source` in `test_cli_ingest.py` and
+  `test_stream_ingest_populates_vehicle_age_years_source` in
+  `test_stream_ingest_perf.py`); cross-pipeline equivalence
+  auto-covered by the existing `test_stream_ingest_equivalence` loop
+  over `VehicleSnapshot.__table__.columns`; idempotency preserved
+  (existing `test_stream_ingest_*_idempoten*` tests still green with
+  the larger fixture); `make check-backend` GREEN — 739 passed, +2
+  over the 737 baseline.
 
 ### T06 notes
 

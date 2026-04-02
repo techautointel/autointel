@@ -221,3 +221,88 @@ The unknown bucket dropped from **94.7% → 0.4%**. The Lithuanian fleet's actua
 - The `/api/v1/vehicles/stats/by-age` dashboard endpoint now serves meaningful aggregates.
 - Future parts-demand prediction models (AI-1 in features.md) get usable age data for ~99.6% of the fleet.
 - Analysts who need the highest-precision subset can filter on `vehicle_age_years_source = 'gamybos_metai'`.
+
+## T05 notes
+
+- Attempt 1: PASS (single attempt, no retries needed).
+- **Perf-path auto-pickup VERIFIED**: `stream_ingest` derives
+  `column_order` and `column_types` from
+  `VehicleSnapshot.__table__.columns` (services.py:2139-2142). The
+  T02 model addition automatically propagates: the new
+  `vehicle_age_years_source` Text column appears in the COPY column
+  list, `_sqlalchemy_to_psycopg_type` returns `"text"` for it
+  (services.py:1198-1201, the existing `isinstance(sa_type, (String,
+  Text))` branch), and `_build_row_dict` writes the source value
+  into the dict key `vehicle_age_years_source` (T02 wiring). NO
+  production code changes required for the perf path beyond what
+  T01/T02 already shipped.
+- **Legacy-path verification**: `stream_ingest_legacy` calls
+  `_build_row_dict` directly (services.py:1588) for batched
+  `pg_insert(VehicleSnapshot).values(batch)` calls; the new key is
+  passed through to the ORM-level INSERT. Confirmed via the new
+  integration test below.
+- **Fixture extension** (`tests/modules/vehicles/conftest.py`):
+  added 2 rows to `_FIXTURE_ROWS` per the T05 task description's
+  "extend the ingest test fixture CSV" hint:
+  1. **Row 16 — INFINITI Q50** (tier-2 source: `pirm_reg_data`).
+     `GAMYBOS_METAI=""`, `PIRM_REG_DATA="2019-04-01"`,
+     `PIRM_REG_DATA_LT="2022-06-15"`. Expected output:
+     `vehicle_age_years=7`,
+     `vehicle_age_years_source='pirm_reg_data'`.
+  2. **Row 17 — JAGUAR XF** (tier-3 source: `pirm_reg_data_lt`).
+     `GAMYBOS_METAI=""`, `PIRM_REG_DATA=""`,
+     `PIRM_REG_DATA_LT="2018-05-01"`. Expected output:
+     `vehicle_age_years=8`,
+     `vehicle_age_years_source='pirm_reg_data_lt'`.
+  The existing **OPEL ASTRA** row (row 5) covers the all-NULL
+  tier-4 case (every source absent, both age and source NULL). The
+  canonical **VW Passat** row (row 1, `GAMYBOS_METAI=2016`) covers
+  the tier-1 case. All 4 source-tier outcomes are now exercised by
+  the fixture without a separate dedicated CSV.
+- **Tests added** (2):
+  1. `test_stream_ingest_legacy_populates_vehicle_age_years_source`
+     in `tests/modules/vehicles/test_cli_ingest.py` — ingests via
+     the legacy path; asserts the source label and age value for
+     all 4 tiers (gamybos_metai, pirm_reg_data, pirm_reg_data_lt,
+     and the all-NULL residual).
+  2. `test_stream_ingest_populates_vehicle_age_years_source` in
+     `tests/modules/vehicles/test_stream_ingest_perf.py` — ingests
+     the SAME fixture via the COPY-based perf path; asserts the
+     same per-tier outcomes. This is the load-bearing test that
+     pins the perf-path auto-pickup claim above.
+- **Cross-pipeline equivalence**: the existing
+  `test_stream_ingest_equivalence` test loops over every column in
+  `VehicleSnapshot.__table__.columns` and asserts row-by-row
+  equality between legacy and perf snapshots (excluding only
+  snapshot-date-dependent columns). It already covers
+  `vehicle_age_years_source` for free since the column was
+  auto-added to its iteration set when T02 widened the table —
+  confirmed green in the full test run.
+- **Idempotency / row_hash**: `_ROW_HASH_FIELDS` was NOT touched
+  semantically; a comment was appended just above the constant
+  reaffirming that derived columns (including the new source
+  column) are NOT part of the hash, so re-ingesting a snapshot
+  loaded under `data-ingestion-tp`'s 3-derived-column world is
+  still a clean ON-CONFLICT-DO-NOTHING no-op. The existing
+  `test_stream_ingest_legacy_idempotent_on_second_run` and
+  `test_stream_ingest_idempotency` tests passed with the new
+  fixture — both still report `row_count_loaded == 0` and
+  `row_count_skipped == row_count_in` on the second run.
+- **No production code change** to `services.py` beyond the
+  `_ROW_HASH_FIELDS` comment block (REQ-4 idempotency
+  re-affirmation). T01 + T02 already shipped the actual wiring
+  (`compute_derived_columns` 4-tuple + `_build_row_dict` writes
+  the source key). T05 is verification + fixture-coverage
+  extension.
+- **Surprise**: none. The auto-pickup story panned out exactly as
+  the planner predicted — both pipelines absorbed the new column
+  with zero ingest-orchestration changes. The `Text` mapping that
+  T02 fixed in `_sqlalchemy_to_psycopg_type` was the only
+  load-bearing prerequisite.
+- **Followups**: T06 final-gate test (regression in `test_stats.py`
+  asserting a `pirm_reg_data_lt`-only row lands in a known age
+  bucket via `/stats/by-age`).
+- `make check-backend`: GREEN — 739 passed, 1 skipped, 2 xfailed,
+  1 xpassed in ~82s. +2 over the 737 baseline (the 2 new tier-
+  coverage ingest tests). ruff / ruff-format / mypy / vulture /
+  deptry all clean.
