@@ -95,3 +95,78 @@
   `from app.modules.vehicles.models import VehicleSnapshot; col =
   VehicleSnapshot.__table__.columns['vehicle_age_years_source']; assert
   col.nullable and col.type.python_type is str` exits 0.
+
+## T03 notes
+
+- Attempt 1: PASS (single attempt, no retries needed).
+- Created `backend/alembic/versions/4f0a9c75db47_vehicle_age_fallback_source_column.py`
+  via `uv run alembic revision -m "vehicle age fallback source column"`
+  (no `--autogenerate` — backfill SQL is hand-written). Hand-edited the
+  body to:
+  1. `op.add_column("vehicle_snapshots", sa.Column("vehicle_age_years_source",
+     sa.Text(), nullable=True))` in `upgrade()`.
+  2. `op.execute(UP_BACKFILL_SQL)` running the 3-tier
+     `gamybos_metai → pirm_reg_data → pirm_reg_data_lt → NULL`
+     CASE-WHEN UPDATE on both `vehicle_age_years` and
+     `vehicle_age_years_source`.
+  3. `op.execute(DOWN_BACKFILL_SQL)` followed by
+     `op.drop_column("vehicle_snapshots", "vehicle_age_years_source")`
+     in `downgrade()` — DOWN restores strict-`gamybos_metai`-only
+     semantic on `vehicle_age_years` per REQ-2 acceptance.
+- The UP and DOWN SQL bodies are exposed as module-level constants
+  `UP_BACKFILL_SQL` and `DOWN_BACKFILL_SQL` so the migration test
+  imports byte-identical SQL to what production runs. Drift between
+  the two surfaces as a red test, not a silent data discrepancy.
+- Created `backend/tests/modules/vehicles/test_age_fallback_migration.py`
+  with 7 tests using the `async_db_session` testcontainer fixture:
+  1. `test_up_backfill_sets_age_and_source_per_row` — 10-row truth
+     table covering all 8 source-presence combinations + 2 cross-year
+     edge cases (late-2025 pirm_reg_data → age 1; 2026-01-01
+     pirm_reg_data_lt → age 0). Asserts per-row
+     `(vehicle_age_years, vehicle_age_years_source)` matches expected
+     AND `count(*) before == count(*) after`.
+  2. `test_up_backfill_overwrites_sentinel_values` — sets
+     pre-migration sentinels (-999 / 'pre-migration-marker'), runs
+     UP, asserts no row still holds them. Defends against the
+     "expected output by chance" failure mode.
+  3. `test_down_backfill_restores_strict_gamybos_semantic` — applies
+     UP then DOWN, asserts `vehicle_age_years IS NULL` for rows where
+     `gamybos_metai IS NULL` and `vehicle_age_years = snap_year -
+     gamybos_metai` otherwise. Then drops the column and asserts it
+     disappears from `information_schema.columns`.
+  4. `test_migration_file_has_required_structure` — text-level
+     assertion that the file contains `UP_BACKFILL_SQL`,
+     `DOWN_BACKFILL_SQL`, the `op.add_column(...)` /
+     `op.drop_column(...)` calls, and `sa.Text()`. Quote-style and
+     whitespace-agnostic via collapsed-whitespace substring match.
+  5. `test_migration_up_sql_uses_three_tier_case_when` — semantic
+     assertion that the UP SQL's CASE-WHEN ordering is gamybos →
+     pirm_reg_data → pirm_reg_data_lt and that all 3 source labels
+     appear, AND that snapshot_year is derived per-row from
+     `EXTRACT(YEAR FROM snapshot_date)` (REQ-3 acceptance).
+  6. `test_migration_down_sql_restores_strict_gamybos` — semantic
+     assertion that DOWN does NOT mention `pirm_reg_data*` (strict
+     semantic only).
+  7. `test_migration_chains_to_vehicles_revision` — `down_revision`
+     points at `a278cfc66b69` (the vehicles ingestion migration).
+- Surprise: `make check-backend` flagged the new test file with one
+  ruff E501 (line 493 of the test file's docstring) and one
+  `ruff format` reformat. Both fixed (docstring shortened; ran
+  `uv run ruff format`).
+- `alembic check` exits **non-zero** with `Target database is not up
+  to date` — this is the expected/documented state per the briefing
+  ("acceptable: 0 OR non-zero with 'target not up to date'") because
+  T04 hasn't applied the migration to the live dev DB yet. NO
+  `alembic upgrade head` run in this task per orchestrator override.
+- `make check-backend`: GREEN — 737 passed, 1 skipped, 2 xfailed,
+  1 xpassed in ~78s. +7 over the 730 baseline (the 7 new migration
+  tests).
+- The SQL CASE-WHEN branch order is locked to
+  `compute_derived_columns`' Python if/elif ladder
+  (gamybos_metai → pirm_reg_data → pirm_reg_data_lt → NULL) and the
+  test pins the equivalence — reviewer enforces this load-bearing
+  cross-implementation check during T03 review.
+- Followups for T04: orchestrator runs `cd backend && uv run alembic
+  upgrade head` against the dev DB and captures wall-time + sanity
+  query distributions in this notes file under
+  `## Backfill sanity check — 2026-04-25 dev DB`.

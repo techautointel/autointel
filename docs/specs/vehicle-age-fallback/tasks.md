@@ -101,7 +101,7 @@
 
 ## T03 — Alembic migration: add column + backfill via single UPDATE (REQ-2, REQ-3, REQ-6)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/alembic/versions/<rev>_vehicle_age_fallback_source_column.py`
     (create — generated via `alembic revision -m "vehicle age fallback
@@ -323,7 +323,18 @@ Appended by implementer/debugger. One section per task.
 
 ### T03 notes
 
-- (empty)
+- See `notes.md` § "T03 notes" — single-attempt PASS; revision
+  `4f0a9c75db47_vehicle_age_fallback_source_column.py` adds the
+  `vehicle_age_years_source` Text NULL column and runs the 3-tier
+  CASE-WHEN UPDATE for backfill (UP) plus the strict-semantic restore
+  + DROP COLUMN (DOWN); UP/DOWN SQL exposed as module-level constants
+  so the migration test imports byte-identical SQL; 7 new tests added
+  in `tests/modules/vehicles/test_age_fallback_migration.py` covering
+  the 10-row truth table, sentinel overwrite, DOWN restore, and the
+  CASE-WHEN ordering equivalence; `make check-backend` green
+  (737 passed, +7 over 730 baseline); `alembic check` exits non-zero
+  with "Target database is not up to date" (expected — T04 ships the
+  apply step).
 
 ### T04 notes
 
