@@ -417,6 +417,75 @@ _FIXTURE_ROWS: list[dict[str, str]] = [
         "RIDA": "120000",
         "VAIRAS_DESINEJE": "N",
     },
+    # --- Row 18: trailer — KATEGORIJA_KLASE='O3'. Exercises fuel-category-
+    # derivation REQ-1 / REQ-4 tier-1 (no_engine) precedence-edge: the row
+    # carries a stray ``DARBINIS_TURIS`` to confirm that the trailer
+    # category WINS over the ice_unspecified tier (the precedence ladder's
+    # top tier is no_engine; tiers below should not fire).
+    {
+        "MARKE": "SCHMITZ",
+        "KOMERCINIS_PAV": "S.CS",
+        "KATEGORIJA_KLASE": "O3",  # trailer — drives no_engine bucket
+        "DEGALAI": "",  # no fuel signal
+        "DARBINIS_TURIS": "2000",  # stray displacement; precedence-edge bait
+        "DAE_STATUSAS": "T",
+        "VALD_TIPAS": "Juridinis",
+        "APSKRITIS": "KLA",
+        "KILMES_SALIS": "DEU",
+        "GAMYBOS_METAI": "2019",
+        "PIRM_REG_DATA": "2019-06-01",
+        "PIRM_REG_DATA_LT": "2019-07-01",
+        "MAKS_MASE": "32000",
+        "RIDA": "0",
+        "VAIRAS_DESINEJE": "N",
+    },
+    # --- Row 19: pure hybrid — HIBRIDINES_TP_KATEGORIJA populated, no
+    # ELEKTRINE_TP=Y. Exercises fuel-category-derivation REQ-1 / REQ-4
+    # tier-4 (hybrid) bucket. The row carries DEGALAI='Benzinas' to
+    # confirm precedence: hybrid WINS over the diesel/petrol tiers below.
+    {
+        "MARKE": "LEXUS",
+        "KOMERCINIS_PAV": "RX 450h",
+        "KATEGORIJA_KLASE": "M1",
+        "DEGALAI": "Benzinas",  # precedence-edge bait — should NOT win
+        "DEGALU_REZIMAS": "M",
+        "ELEKTRINE_TP": "N",
+        "HIBRIDINES_TP_KATEGORIJA": "NOVC-HEV",  # drives hybrid bucket
+        "PAVARU_DEZES_TIPAS": "ATMTCT",
+        "VAIRAS_DESINEJE": "N",
+        "DAE_STATUSAS": "T",
+        "VALD_TIPAS": "Fizinis",
+        "APSKRITIS": "VIL",
+        "KILMES_SALIS": "JPN",
+        "GAMYBOS_METAI": "2022",
+        "PIRM_REG_DATA": "2022-09-12",
+        "PIRM_REG_DATA_LT": "2023-02-04",
+        "DARBINIS_TURIS": "3456",
+        "GALIA": "230",
+        "GALIA_ELEKTR": "123",
+        "RIDA": "32000",
+    },
+    # --- Row 20: ice_unspecified — combustion engine present (positive
+    # DARBINIS_TURIS) but no clean DEGALAI label (sentinel "--").
+    # Exercises fuel-category-derivation REQ-1 / REQ-4 tier-8
+    # (ice_unspecified) bucket — the residual ~44% of the production
+    # fleet that the future ``fuel-prediction-llm`` spec will target.
+    {
+        "MARKE": "LADA",
+        "KOMERCINIS_PAV": "NIVA",
+        "KATEGORIJA_KLASE": "M1",
+        "DEGALAI": "--",  # publisher sentinel → None → no clean label
+        "DARBINIS_TURIS": "1690",  # engine present
+        "DAE_STATUSAS": "T",
+        "VALD_TIPAS": "Fizinis",
+        "APSKRITIS": "VIL",
+        "KILMES_SALIS": "RUS",
+        "GAMYBOS_METAI": "2008",
+        "PIRM_REG_DATA": "2008-04-22",
+        "PIRM_REG_DATA_LT": "2010-08-15",
+        "RIDA": "190000",
+        "VAIRAS_DESINEJE": "N",
+    },
 ]
 
 

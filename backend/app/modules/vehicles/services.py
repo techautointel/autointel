@@ -519,6 +519,14 @@ _SOFT_IDENTITY_FIELDS: tuple[str, ...] = (
 # row dict in ``_build_row_dict`` does not change the hash, so re-ingesting
 # a snapshot that previously landed via ``data-ingestion-tp`` (3 derived
 # columns) is still a clean no-op via ON CONFLICT DO NOTHING.
+#
+# fuel-category-derivation REQ-4: same contract for ``fuel_category`` +
+# ``fuel_category_source``. These two derived columns (added by T02 of
+# this spec) are also NOT part of ``_ROW_HASH_FIELDS`` — the hash still
+# composes only the 69 publisher source columns. Re-ingesting a snapshot
+# that previously landed via ``vehicle-age-fallback`` (4 derived columns)
+# is still a clean no-op via ON CONFLICT DO NOTHING after the schema
+# widens to 6 derived columns.
 _ROW_HASH_FIELDS: tuple[str, ...] = (
     "MARKE",
     "KOMERCINIS_PAV",

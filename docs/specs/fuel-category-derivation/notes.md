@@ -36,6 +36,7 @@
 - T01 attempt 1 — PASS
 - T02 attempt 1 — PASS
 - T03 attempt 1 — PASS
+- T05 attempt 1 — PASS
 
 ### T01 notes
 
@@ -187,7 +188,56 @@
 
 ### T05 notes
 
-- (empty)
+- **Perf-path auto-pickup CONFIRMED.** The COPY-based ``stream_ingest``
+  derives ``column_order`` and ``column_types`` from
+  ``VehicleSnapshot.__table__.columns`` (services.py L2507-2510). T02
+  added ``fuel_category`` + ``fuel_category_source`` to the ORM model;
+  these columns therefore auto-pick-up in the COPY pipeline with zero
+  further code change. The existing ``test_stream_ingest_equivalence``
+  cross-pipeline test loops over every column in
+  ``VehicleSnapshot.__table__.columns`` and asserts twin equality between
+  the legacy and perf paths — so any future divergence between the two
+  paths on the new columns would already be caught. T05 adds two
+  end-to-end ingest tests that pin the *correctness* of the values
+  written by both pipelines (not just their equivalence) on a 5-bucket
+  fixture coverage matrix.
+- **Fixture coverage extended.** ``conftest.py``'s ``_FIXTURE_ROWS``
+  grew from 17 → 20 rows. Added rows: SCHMITZ trailer
+  (``KATEGORIJA_KLASE='O3'`` → ``no_engine``/``kategorija_klase`` —
+  with stray ``DARBINIS_TURIS=2000`` precedence-edge bait), LEXUS
+  RX 450h (``HIBRIDINES_TP_KATEGORIJA='NOVC-HEV'`` → ``hybrid``/
+  ``hibridines_tp_kategorija`` — with stray ``DEGALAI='Benzinas'``
+  precedence-edge bait), LADA NIVA (``DEGALAI='--'`` AND
+  ``DARBINIS_TURIS='1690'`` → ``ice_unspecified``/``darbinis_turis``).
+  The existing fixture already covered ``diesel`` (Passat) and
+  ``electric`` (Tesla — ``ELEKTRINE_TP='Y'`` precedes the stray
+  ``HIBRIDINES_TP_KATEGORIJA='OVC-HEV'``).
+- **Two new integration tests added** (1 per ingest path):
+  - ``test_stream_ingest_legacy_populates_fuel_category`` in
+    ``test_cli_ingest.py`` — asserts ``fuel_category`` +
+    ``fuel_category_source`` on 5 buckets via the legacy ORM path.
+  - ``test_stream_ingest_populates_fuel_category`` in
+    ``test_stream_ingest_perf.py`` — same 5-bucket assertion via the
+    perf COPY pipeline.
+- **``_ROW_HASH_FIELDS`` comment extended** to reaffirm the REQ-4
+  idempotency contract: ``fuel_category`` + ``fuel_category_source``
+  are NOT in the hash, mirroring the comment vehicle-age-fallback added
+  for ``vehicle_age_years_source``. Re-ingesting a snapshot from before
+  this spec lands is still a clean no-op via
+  ``ON CONFLICT (snapshot_date, row_hash) DO NOTHING``. The existing
+  ``test_stream_ingest_legacy_idempotent_on_second_run`` and
+  ``test_stream_ingest_idempotency`` tests transitively confirm this on
+  the new fixture.
+- ``make check-backend`` GREEN: 828 passed (baseline 826 + 2 new tests),
+  1 skipped, 2 xfailed, 1 xpassed. All 6 stages pass (ruff check / ruff
+  format --check / mypy / vulture / deptry / pytest --cov).
+- Surprise: none. The wiring did all the right things automatically:
+  ``_build_row_dict`` was already populating the keys (T02), and the
+  perf path's ``column_order`` / ``column_types`` lists are derived from
+  ``VehicleSnapshot.__table__.columns`` so no code change was needed in
+  ``services.py`` beyond the comment update on ``_ROW_HASH_FIELDS``. T05
+  is purely a TDD verification step — the contract was already correct;
+  the tests now pin it against future drift.
 
 ### T06 notes
 

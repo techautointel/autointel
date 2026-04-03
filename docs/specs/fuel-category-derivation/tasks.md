@@ -297,7 +297,7 @@
 
 ## T05 — Pipe `fuel_category` through both ingest paths (REQ-4)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/services.py` (modify — confirm
     `_build_row_dict` writes the new columns AND verify the perf

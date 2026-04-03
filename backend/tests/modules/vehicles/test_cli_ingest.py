@@ -670,3 +670,83 @@ async def test_cli_ingest_via_runner_succeeds(
     )
     count = (await async_db_session.execute(stmt)).scalar_one()
     assert count == n_rows - 1
+
+
+# ---------------------------------------------------------------------------
+# fuel-category-derivation T05 — REQ-4 legacy-path fuel_category wiring.
+# ---------------------------------------------------------------------------
+#
+# Mirrors the perf-path test in ``test_stream_ingest_perf.py``. The shared
+# ``_build_row_dict`` invokes ``compute_fuel_category`` and writes the
+# resulting ``(fuel_category, fuel_category_source)`` pair to the row dict;
+# this end-to-end test pins that contract on the legacy ingest path.
+#
+# Bucket coverage (5 of 8 buckets — the 3 not exercised here are
+# ``electric`` via galia_elektr fallback, ``petrol_gas``, and ``unknown``;
+# those are exhaustively covered by ``test_parsers.py`` and
+# ``test_fuel_category_migration.py``):
+#
+# * ``diesel``           — VW Passat (DEGALAI='Dyzelinas')
+# * ``electric``         — Tesla MODEL 3 (ELEKTRINE_TP='Y')
+# * ``hybrid``           — Lexus RX 450h (HIBRIDINES_TP_KATEGORIJA='NOVC-HEV')
+# * ``no_engine``        — Schmitz S.CS trailer (KATEGORIJA_KLASE='O3')
+# * ``ice_unspecified``  — Lada Niva (DEGALAI='--' AND DARBINIS_TURIS=1690)
+
+
+@pytest.mark.asyncio
+async def test_stream_ingest_legacy_populates_fuel_category(
+    async_db_session: AsyncSession,
+    tp_fixture_csv: Callable[..., tuple[Path, int]],
+) -> None:
+    """fuel-category-derivation REQ-4 (legacy ingest path).
+
+    The legacy ``stream_ingest_legacy`` pipeline must populate
+    ``fuel_category`` + ``fuel_category_source`` per row, picking the
+    correct bucket from the 8-bucket precedence ladder in
+    ``compute_fuel_category``. Asserts coverage on five representative
+    buckets via fixture rows:
+
+    * **diesel** — VW Passat (DEGALAI='Dyzelinas') →
+      bucket=``diesel``, source=``degalai``.
+    * **electric** — Tesla MODEL 3 (ELEKTRINE_TP='Y' precedes the
+      stray HIBRIDINES_TP_KATEGORIJA='OVC-HEV'; tier 2 wins) →
+      bucket=``electric``, source=``elektrine_tp``.
+    * **hybrid** — Lexus RX 450h (HIBRIDINES_TP_KATEGORIJA='NOVC-HEV',
+      DEGALAI='Benzinas' precedence-edge bait — hybrid still wins
+      over diesel/petrol tiers) →
+      bucket=``hybrid``, source=``hibridines_tp_kategorija``.
+    * **no_engine** — Schmitz trailer (KATEGORIJA_KLASE='O3' precedes
+      the stray DARBINIS_TURIS=2000 ice_unspecified bait; tier 1 wins) →
+      bucket=``no_engine``, source=``kategorija_klase``.
+    * **ice_unspecified** — Lada Niva (DEGALAI='--' → no clean label,
+      DARBINIS_TURIS=1690 → engine present) →
+      bucket=``ice_unspecified``, source=``darbinis_turis``.
+    """
+    from app.modules.vehicles.services import stream_ingest_legacy
+
+    csv_path, _ = tp_fixture_csv()
+    snapshot_date = date(2026, 1, 1)
+    await stream_ingest_legacy(
+        async_db_session, csv_path=csv_path, snapshot_date=snapshot_date
+    )
+
+    expected = {
+        "VOLKSWAGEN. VW": ("diesel", "degalai"),
+        "TESLA": ("electric", "elektrine_tp"),
+        "LEXUS": ("hybrid", "hibridines_tp_kategorija"),
+        "SCHMITZ": ("no_engine", "kategorija_klase"),
+        "LADA": ("ice_unspecified", "darbinis_turis"),
+    }
+    for marke, (cat, src) in expected.items():
+        stmt = select(VehicleSnapshot).where(
+            VehicleSnapshot.snapshot_date == snapshot_date,
+            VehicleSnapshot.marke == marke,
+        )
+        row = (await async_db_session.execute(stmt)).scalars().one()
+        assert row.fuel_category == cat, (
+            f"{marke}: expected fuel_category={cat!r}; got {row.fuel_category!r}"
+        )
+        assert row.fuel_category_source == src, (
+            f"{marke}: expected fuel_category_source={src!r}; "
+            f"got {row.fuel_category_source!r}"
+        )

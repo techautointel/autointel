@@ -2491,6 +2491,93 @@ async def test_stream_ingest_populates_vehicle_age_years_source(
 
 
 # ---------------------------------------------------------------------------
+# fuel-category-derivation T05 — REQ-4 perf-path fuel_category wiring.
+# ---------------------------------------------------------------------------
+#
+# The COPY-based ``stream_ingest`` derives ``column_order`` and
+# ``column_types`` from ``VehicleSnapshot.__table__.columns`` (see
+# ``services.py`` § "stream_ingest"), so the new ``fuel_category`` /
+# ``fuel_category_source`` columns added by fuel-category-derivation T02
+# are auto-picked up by the COPY pipeline with no production code change.
+# This test pins the auto-pickup claim end-to-end on the same fixture
+# coverage matrix used by the legacy-path mirror in ``test_cli_ingest.py``.
+#
+# Cross-pipeline equivalence (``stream_ingest`` == ``stream_ingest_legacy``
+# for the new columns) is already covered by ``test_stream_ingest_equivalence``
+# above which loops over every column in ``VehicleSnapshot.__table__.columns``
+# and asserts twin equality.
+
+
+@pytest.mark.asyncio
+async def test_stream_ingest_populates_fuel_category(
+    async_db_session: AsyncSession,
+    async_test_db_url: str,
+    tp_fixture_csv: Callable[..., tuple[Path, int]],
+) -> None:
+    """fuel-category-derivation REQ-4 (perf ingest path).
+
+    The COPY-based ``stream_ingest`` must populate ``fuel_category`` +
+    ``fuel_category_source`` per row, picking the correct bucket from
+    the 8-bucket precedence ladder in ``compute_fuel_category``. Asserts
+    coverage on five representative buckets via fixture rows:
+
+    * **diesel** — VW Passat (DEGALAI='Dyzelinas') →
+      bucket=``diesel``, source=``degalai``.
+    * **electric** — Tesla MODEL 3 (ELEKTRINE_TP='Y' precedes the
+      stray HIBRIDINES_TP_KATEGORIJA='OVC-HEV'; tier 2 wins) →
+      bucket=``electric``, source=``elektrine_tp``.
+    * **hybrid** — Lexus RX 450h (HIBRIDINES_TP_KATEGORIJA='NOVC-HEV',
+      DEGALAI='Benzinas' precedence-edge bait — hybrid still wins
+      over diesel/petrol tiers) →
+      bucket=``hybrid``, source=``hibridines_tp_kategorija``.
+    * **no_engine** — Schmitz trailer (KATEGORIJA_KLASE='O3' precedes
+      the stray DARBINIS_TURIS=2000 ice_unspecified bait; tier 1 wins) →
+      bucket=``no_engine``, source=``kategorija_klase``.
+    * **ice_unspecified** — Lada Niva (DEGALAI='--' → no clean label,
+      DARBINIS_TURIS=1690 → engine present) →
+      bucket=``ice_unspecified``, source=``darbinis_turis``.
+    """
+    from sqlalchemy import select as sa_select
+
+    from app.modules.vehicles.models import VehicleSnapshot
+    from app.modules.vehicles.services import stream_ingest
+
+    csv_path, _ = tp_fixture_csv()
+    snapshot_date = date(2026, 1, 1)
+
+    await stream_ingest(
+        async_db_session,
+        csv_path=csv_path,
+        snapshot_date=snapshot_date,
+    )
+
+    # Cross-fixture testcontainer keep-alive (mirrors the pattern in the
+    # other perf-path tests above).
+    _ = async_test_db_url
+
+    expected = {
+        "VOLKSWAGEN. VW": ("diesel", "degalai"),
+        "TESLA": ("electric", "elektrine_tp"),
+        "LEXUS": ("hybrid", "hibridines_tp_kategorija"),
+        "SCHMITZ": ("no_engine", "kategorija_klase"),
+        "LADA": ("ice_unspecified", "darbinis_turis"),
+    }
+    for marke, (cat, src) in expected.items():
+        stmt = sa_select(VehicleSnapshot).where(
+            VehicleSnapshot.snapshot_date == snapshot_date,
+            VehicleSnapshot.marke == marke,
+        )
+        row = (await async_db_session.execute(stmt)).scalars().one()
+        assert row.fuel_category == cat, (
+            f"{marke}: expected fuel_category={cat!r}; got {row.fuel_category!r}"
+        )
+        assert row.fuel_category_source == src, (
+            f"{marke}: expected fuel_category_source={src!r}; "
+            f"got {row.fuel_category_source!r}"
+        )
+
+
+# ---------------------------------------------------------------------------
 # T09 — REQ-VERIFY-OPT integration (CLI flag + verifier wrapper).
 # ---------------------------------------------------------------------------
 #
