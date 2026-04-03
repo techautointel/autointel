@@ -47,7 +47,9 @@ from datetime import date
 import pytest
 
 from app.modules.vehicles.services import (
+    _FUEL_CATEGORY_DESCRIPTIONS,
     compute_derived_columns,
+    compute_fuel_category,
     parse_date,
     parse_float,
     parse_int,
@@ -445,3 +447,570 @@ def test_compute_derived_columns_source_priority_matrix(
     assert source == expected_source, (
         f"bucket {bucket_id}: expected source {expected_source!r}"
     )
+
+
+# --- compute_fuel_category (REQ-1, REQ-6) ----------------------------------
+#
+# fuel-category-derivation T01: 8-bucket parametrized test matrix asserting
+# the precedence ladder and the per-bucket source label. The buckets are
+# numbered 1..8 in the spec table — the parametrize IDs below match that
+# ordering for traceability. Each bucket has at least one positive case
+# AND at least one "would be misclassified by simpler logic" precedence
+# edge case per REQ-6 acceptance.
+#
+# Precedence (top-to-bottom, first match wins):
+#   1. KATEGORIJA_KLASE in {O1, O2, O3, O4} -> no_engine / kategorija_klase
+#   2. ELEKTRINE_TP == 'Y'                  -> electric / elektrine_tp
+#   3. GALIA_ELEKTR > 0 AND DARBINIS_TURIS in (None, 0)
+#                                           -> electric / galia_elektr
+#   4. HIBRIDINES_TP_KATEGORIJA non-null    -> hybrid / hibridines_tp_kategorija
+#   5. DEGALAI == 'Dyzelinas'               -> diesel / degalai
+#   6. DEGALAI == 'Benzinas'                -> petrol / degalai
+#   7. DEGALAI contains Dujos / Suskystintos_dujos / Gamtinės_dujos
+#                                           -> petrol_gas / degalai
+#   8. DARBINIS_TURIS > 0                   -> ice_unspecified / darbinis_turis
+#   else                                    -> unknown / None
+
+
+_FUEL_CATEGORY_WHITELIST: frozenset[str] = frozenset(
+    {
+        "no_engine",
+        "electric",
+        "hybrid",
+        "diesel",
+        "petrol",
+        "petrol_gas",
+        "ice_unspecified",
+        "unknown",
+    }
+)
+
+_FUEL_CATEGORY_SOURCE_WHITELIST: frozenset[str] = frozenset(
+    {
+        "kategorija_klase",
+        "elektrine_tp",
+        "galia_elektr",
+        "hibridines_tp_kategorija",
+        "degalai",
+        "darbinis_turis",
+    }
+)
+
+
+@pytest.mark.parametrize(
+    (
+        "case_id",
+        "kategorija_klase_code",
+        "elektrine_tp_code",
+        "hibridines_tp_kategorija_code",
+        "degalai_code",
+        "darbinis_turis",
+        "galia_elektr",
+        "expected_category",
+        "expected_source",
+    ),
+    [
+        # --- bucket 1: no_engine (KATEGORIJA_KLASE in O1..O4) ---
+        # 1a: positive — O1 trailer with everything else blank.
+        (
+            "1a-no_engine-O1",
+            "O1",
+            None,
+            None,
+            None,
+            None,
+            None,
+            "no_engine",
+            "kategorija_klase",
+        ),
+        # 1b: positive — O2.
+        (
+            "1b-no_engine-O2",
+            "O2",
+            None,
+            None,
+            None,
+            None,
+            None,
+            "no_engine",
+            "kategorija_klase",
+        ),
+        # 1c: positive — O3.
+        (
+            "1c-no_engine-O3",
+            "O3",
+            None,
+            None,
+            None,
+            None,
+            None,
+            "no_engine",
+            "kategorija_klase",
+        ),
+        # 1d: positive — O4.
+        (
+            "1d-no_engine-O4",
+            "O4",
+            None,
+            None,
+            None,
+            None,
+            None,
+            "no_engine",
+            "kategorija_klase",
+        ),
+        # 1e: precedence edge — O1 trailer with stray ELEKTRINE_TP=Y must
+        # still bucket as no_engine (no_engine fires FIRST).
+        (
+            "1e-no_engine-precedence-vs-elektrine_tp",
+            "O2",
+            "Y",
+            None,
+            None,
+            None,
+            None,
+            "no_engine",
+            "kategorija_klase",
+        ),
+        # 1f: precedence edge — O2 trailer with stray DARBINIS_TURIS > 0
+        # must still bucket as no_engine.
+        (
+            "1f-no_engine-precedence-vs-darbinis_turis",
+            "O2",
+            None,
+            None,
+            None,
+            2000,
+            None,
+            "no_engine",
+            "kategorija_klase",
+        ),
+        # 1g: precedence edge — O3 trailer with DEGALAI='Dyzelinas' (data
+        # oddity) must still bucket as no_engine.
+        (
+            "1g-no_engine-precedence-vs-degalai",
+            "O3",
+            None,
+            None,
+            "Dyzelinas",
+            None,
+            None,
+            "no_engine",
+            "kategorija_klase",
+        ),
+        # --- bucket 2: electric via ELEKTRINE_TP='Y' flag ---
+        # 2a: positive — M1 with ELEKTRINE_TP='Y'.
+        (
+            "2a-electric-elektrine_tp",
+            "M1",
+            "Y",
+            None,
+            None,
+            None,
+            None,
+            "electric",
+            "elektrine_tp",
+        ),
+        # 2b: precedence edge — EV with stray DARBINIS_TURIS=2000 (still
+        # electric because flag wins over the displacement signal).
+        (
+            "2b-electric-precedence-vs-darbinis_turis",
+            "M1",
+            "Y",
+            None,
+            None,
+            2000,
+            None,
+            "electric",
+            "elektrine_tp",
+        ),
+        # 2c: precedence edge — EV with stray DEGALAI='Benzinas' must
+        # still bucket as electric.
+        (
+            "2c-electric-precedence-vs-degalai",
+            "M1",
+            "Y",
+            None,
+            "Benzinas",
+            None,
+            None,
+            "electric",
+            "elektrine_tp",
+        ),
+        # --- bucket 3: electric via GALIA_ELEKTR > 0 AND no displacement ---
+        # 3a: positive — GALIA_ELEKTR=85 with DARBINIS_TURIS=None.
+        (
+            "3a-electric-galia_elektr",
+            "M1",
+            None,
+            None,
+            None,
+            None,
+            85.0,
+            "electric",
+            "galia_elektr",
+        ),
+        # 3b: boundary — DARBINIS_TURIS=0 (zero, not None) must still
+        # trigger the galia_elektr branch (per design: "in (None, 0)").
+        (
+            "3b-electric-galia_elektr-darbinis_turis-zero",
+            "M1",
+            None,
+            None,
+            None,
+            0,
+            150.0,
+            "electric",
+            "galia_elektr",
+        ),
+        # 3c: negative — GALIA_ELEKTR > 0 BUT DARBINIS_TURIS > 0 means a
+        # combustion engine is also present; this is NOT pure-EV and
+        # must fall through to a later bucket. Expected: ice_unspecified
+        # (no DEGALAI label, displacement > 0).
+        (
+            "3c-not-electric-when-displacement-present",
+            "M1",
+            None,
+            None,
+            None,
+            1968,
+            85.0,
+            "ice_unspecified",
+            "darbinis_turis",
+        ),
+        # --- bucket 4: hybrid (HIBRIDINES_TP_KATEGORIJA non-null) ---
+        # 4a: positive — NOVC-HEV.
+        (
+            "4a-hybrid-NOVC-HEV",
+            "M1",
+            None,
+            "NOVC-HEV",
+            None,
+            None,
+            None,
+            "hybrid",
+            "hibridines_tp_kategorija",
+        ),
+        # 4b: positive — OVC-HEV.
+        (
+            "4b-hybrid-OVC-HEV",
+            "M1",
+            None,
+            "OVC-HEV",
+            None,
+            None,
+            None,
+            "hybrid",
+            "hibridines_tp_kategorija",
+        ),
+        # 4c: precedence edge — hybrid with DEGALAI='Benzinas' must still
+        # bucket as hybrid (hybrid fires before degalai).
+        (
+            "4c-hybrid-precedence-vs-degalai",
+            "M1",
+            None,
+            "NOVC-HEV",
+            "Benzinas",
+            None,
+            None,
+            "hybrid",
+            "hibridines_tp_kategorija",
+        ),
+        # 4d: precedence edge — hybrid with DEGALAI='Dyzelinas' must
+        # still bucket as hybrid.
+        (
+            "4d-hybrid-precedence-vs-diesel",
+            "M1",
+            None,
+            "OVC-HEV",
+            "Dyzelinas",
+            None,
+            None,
+            "hybrid",
+            "hibridines_tp_kategorija",
+        ),
+        # --- bucket 5: diesel (DEGALAI='Dyzelinas') ---
+        # 5a: positive — clean Dyzelinas.
+        (
+            "5a-diesel",
+            "M1",
+            None,
+            None,
+            "Dyzelinas",
+            None,
+            None,
+            "diesel",
+            "degalai",
+        ),
+        # 5b: precedence edge — diesel with DARBINIS_TURIS > 0 still
+        # buckets as diesel (degalai fires before darbinis_turis).
+        (
+            "5b-diesel-with-darbinis_turis",
+            "M1",
+            None,
+            None,
+            "Dyzelinas",
+            2000,
+            None,
+            "diesel",
+            "degalai",
+        ),
+        # --- bucket 6: petrol (DEGALAI='Benzinas') ---
+        # 6a: positive — clean Benzinas.
+        (
+            "6a-petrol",
+            "M1",
+            None,
+            None,
+            "Benzinas",
+            None,
+            None,
+            "petrol",
+            "degalai",
+        ),
+        # 6b: precedence edge — petrol with DARBINIS_TURIS > 0 still
+        # buckets as petrol.
+        (
+            "6b-petrol-with-darbinis_turis",
+            "M1",
+            None,
+            None,
+            "Benzinas",
+            1600,
+            None,
+            "petrol",
+            "degalai",
+        ),
+        # --- bucket 7: petrol_gas (Dujos / Suskystintos_dujos / Gamtinės_dujos) ---
+        # 7a: positive — Benzinas / Dujos.
+        (
+            "7a-petrol_gas-benzinas-dujos",
+            "M1",
+            None,
+            None,
+            "Benzinas / Dujos",
+            None,
+            None,
+            "petrol_gas",
+            "degalai",
+        ),
+        # 7b: positive — Benzinas / Suskystintos_dujos.
+        (
+            "7b-petrol_gas-suskystintos_dujos",
+            "M1",
+            None,
+            None,
+            "Benzinas / Suskystintos_dujos",
+            None,
+            None,
+            "petrol_gas",
+            "degalai",
+        ),
+        # 7c: positive — bare Suskystintos_dujos (rare but valid).
+        (
+            "7c-petrol_gas-bare-suskystintos_dujos",
+            "M1",
+            None,
+            None,
+            "Suskystintos_dujos",
+            None,
+            None,
+            "petrol_gas",
+            "degalai",
+        ),
+        # 7d: positive — Gamtinės_dujos (Lithuanian collation check;
+        # contains the ė character — load-bearing for the SQL substring
+        # match in T03's migration).
+        (
+            "7d-petrol_gas-gamtines_dujos",
+            "M1",
+            None,
+            None,
+            "Gamtinės_dujos",
+            None,
+            None,
+            "petrol_gas",
+            "degalai",
+        ),
+        # 7e: positive — bare Dujos.
+        (
+            "7e-petrol_gas-bare-dujos",
+            "M1",
+            None,
+            None,
+            "Dujos",
+            None,
+            None,
+            "petrol_gas",
+            "degalai",
+        ),
+        # --- bucket 8: ice_unspecified (DARBINIS_TURIS > 0, no clean DEGALAI) ---
+        # 8a: positive — DARBINIS_TURIS=1968, no DEGALAI label.
+        (
+            "8a-ice_unspecified",
+            "M1",
+            None,
+            None,
+            None,
+            1968,
+            None,
+            "ice_unspecified",
+            "darbinis_turis",
+        ),
+        # 8b: positive — DARBINIS_TURIS=2000 with publisher sentinel
+        # DEGALAI='--' must NOT be passed in here (caller normalises to
+        # None first via _str_or_none); but if a stray empty string
+        # leaks in we still expect ice_unspecified.
+        (
+            "8b-ice_unspecified-with-empty-degalai",
+            "M1",
+            None,
+            None,
+            "",
+            2000,
+            None,
+            "ice_unspecified",
+            "darbinis_turis",
+        ),
+        # --- bucket 9: unknown (no signal) ---
+        # 9a: positive — every field None / empty.
+        (
+            "9a-unknown-all-none",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            "unknown",
+            None,
+        ),
+        # 9b: edge — DARBINIS_TURIS=0 (zero displacement, not > 0) and
+        # no other signal: must NOT match ice_unspecified, must fall
+        # through to unknown.
+        (
+            "9b-unknown-darbinis_turis-zero",
+            None,
+            None,
+            None,
+            None,
+            0,
+            None,
+            "unknown",
+            None,
+        ),
+        # 9c: edge — GALIA_ELEKTR=0 (not > 0) with no other signal must
+        # bucket as unknown (zero electric power is no signal).
+        (
+            "9c-unknown-galia_elektr-zero",
+            None,
+            None,
+            None,
+            None,
+            None,
+            0.0,
+            "unknown",
+            None,
+        ),
+    ],
+    ids=lambda v: v if isinstance(v, str) and "-" in v else repr(v),
+)
+def test_compute_fuel_category_precedence_matrix(
+    case_id: str,
+    kategorija_klase_code: str | None,
+    elektrine_tp_code: str | None,
+    hibridines_tp_kategorija_code: str | None,
+    degalai_code: str | None,
+    darbinis_turis: int | None,
+    galia_elektr: float | None,
+    expected_category: str,
+    expected_source: str | None,
+) -> None:
+    """REQ-1 + REQ-6: 8-bucket precedence ladder + source-label matrix.
+
+    Every (KATEGORIJA_KLASE x ELEKTRINE_TP x HIBRIDINES_TP_KATEGORIJA x
+    DEGALAI x DARBINIS_TURIS x GALIA_ELEKTR) presence combination resolves
+    to a known ``fuel_category`` bucket and a known
+    ``fuel_category_source`` label (or ``None`` for the ``'unknown'``
+    bucket). Includes precedence edge cases that would be misclassified
+    by simpler logic (trailers with stray ELEKTRINE_TP / DEGALAI / etc.).
+    """
+
+    category, source = compute_fuel_category(
+        kategorija_klase_code=kategorija_klase_code,
+        elektrine_tp_code=elektrine_tp_code,
+        hibridines_tp_kategorija_code=hibridines_tp_kategorija_code,
+        degalai_code=degalai_code,
+        darbinis_turis=darbinis_turis,
+        galia_elektr=galia_elektr,
+    )
+    assert category == expected_category, (
+        f"case {case_id}: expected category {expected_category!r}, got {category!r}"
+    )
+    assert source == expected_source, (
+        f"case {case_id}: expected source {expected_source!r}, got {source!r}"
+    )
+
+
+def test_compute_fuel_category_returns_closed_set_values() -> None:
+    """REQ-6 closed-set membership: every returned ``fuel_category`` is
+    in the 8-string whitelist; every ``fuel_category_source`` is in the
+    6-string whitelist or ``None`` (only for the ``'unknown'`` bucket).
+    """
+
+    # Sample a representative slice of input combinations; the parametrized
+    # matrix above exhaustively covers the buckets so this is a defensive
+    # spot-check that no out-of-whitelist value can leak through.
+    samples = [
+        # bucket 1
+        ("O1", None, None, None, None, None),
+        ("O4", "Y", None, "Dyzelinas", 2000, 100.0),
+        # bucket 2
+        ("M1", "Y", None, None, None, None),
+        # bucket 3
+        ("M1", None, None, None, None, 85.0),
+        # bucket 4
+        ("M1", None, "NOVC-HEV", None, None, None),
+        # bucket 5 / 6 / 7
+        ("M1", None, None, "Dyzelinas", None, None),
+        ("M1", None, None, "Benzinas", None, None),
+        ("M1", None, None, "Benzinas / Dujos", None, None),
+        # bucket 8
+        ("M1", None, None, None, 1968, None),
+        # bucket 9
+        (None, None, None, None, None, None),
+    ]
+    for kk, etp, hyb, dg, dt, ge in samples:
+        category, source = compute_fuel_category(
+            kategorija_klase_code=kk,
+            elektrine_tp_code=etp,
+            hibridines_tp_kategorija_code=hyb,
+            degalai_code=dg,
+            darbinis_turis=dt,
+            galia_elektr=ge,
+        )
+        assert category in _FUEL_CATEGORY_WHITELIST, (
+            f"out-of-whitelist category {category!r} for sample "
+            f"{(kk, etp, hyb, dg, dt, ge)!r}"
+        )
+        if category == "unknown":
+            assert source is None, f"unknown bucket must have source None, got {source!r}"
+        else:
+            assert source in _FUEL_CATEGORY_SOURCE_WHITELIST, (
+                f"out-of-whitelist source {source!r} for sample "
+                f"{(kk, etp, hyb, dg, dt, ge)!r}"
+            )
+
+
+def test_fuel_category_descriptions_cover_all_buckets() -> None:
+    """REQ-6: ``_FUEL_CATEGORY_DESCRIPTIONS`` must have an entry for
+    every one of the 8 buckets (used by T06's stats endpoint to surface
+    a non-null description per response item).
+    """
+
+    assert set(_FUEL_CATEGORY_DESCRIPTIONS.keys()) == _FUEL_CATEGORY_WHITELIST
+    # Every description is a non-empty string (no NULL leak into the API).
+    for bucket, description in _FUEL_CATEGORY_DESCRIPTIONS.items():
+        assert isinstance(description, str) and description, (
+            f"bucket {bucket!r} has empty / non-string description {description!r}"
+        )

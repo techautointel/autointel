@@ -52,10 +52,11 @@ from __future__ import annotations
 import csv
 import hashlib
 import logging
+import re
 import time
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from sqlalchemy import (
     BigInteger,
@@ -303,6 +304,179 @@ def compute_derived_columns(
         years_on_lt_roads,
         imported_as_used,
     )
+
+
+# --- fuel-category-derivation REQ-1: compute_fuel_category --------------------
+#
+# Closed-set Literal aliases — mypy enforces the whitelist at the type
+# layer (REQ-2 acceptance: "value whitelist via a Pydantic Literal type
+# at the API layer"). The canonical 8-bucket / 6-source closed sets are
+# duplicated in:
+#   - the SQL CASE-WHEN ladder in T03's migration (load-bearing mirror
+#     of the if/elif precedence below — drift would silently produce
+#     different categories for backfilled rows vs. freshly-ingested
+#     rows; T03's byte-equivalence test enforces parity);
+#   - the frontend ``FuelStatItem`` interface in
+#     ``frontend/src/lib/dashboard.ts`` (T06).
+FuelCategory = Literal[
+    "no_engine",
+    "electric",
+    "hybrid",
+    "diesel",
+    "petrol",
+    "petrol_gas",
+    "ice_unspecified",
+    "unknown",
+]
+FuelCategorySource = Literal[
+    "kategorija_klase",
+    "elektrine_tp",
+    "galia_elektr",
+    "hibridines_tp_kategorija",
+    "degalai",
+    "darbinis_turis",
+]
+
+
+# Canonical English-prose description per bucket — surfaced by T06's
+# ``/api/v1/vehicles/stats/by-fuel`` endpoint as
+# ``fuel_category_description_en`` so the frontend can render a
+# human-readable axis label without hard-coding strings. Frozen
+# wording — T06's tests reference these strings verbatim.
+_FUEL_CATEGORY_DESCRIPTIONS: dict[FuelCategory, str] = {
+    "no_engine": "No engine (trailer)",
+    "electric": "Pure electric",
+    "hybrid": "Hybrid",
+    "diesel": "Diesel",
+    "petrol": "Petrol",
+    "petrol_gas": "Petrol / gas",
+    "ice_unspecified": "ICE — fuel unspecified",
+    "unknown": "Unknown",
+}
+
+
+# Trailer codes per ``KATEGORIJA_KLASE`` (rows 15 of findings.md). Frozen
+# — adding a new trailer code (e.g. ``O5``) is an EU regulator decision
+# upstream of this codebase.
+_TRAILER_CATEGORIJA_KLASE_CODES: frozenset[str] = frozenset({"O1", "O2", "O3", "O4"})
+
+# ``DEGALAI`` substrings that flag a gas-fuelled (LPG / CNG) variant.
+# Substring match (not exact equality) because the publisher emits
+# composite labels like ``"Benzinas / Dujos"`` and ``"Benzinas /
+# Suskystintos_dujos"`` for bi-fuel vehicles. Order does not matter at
+# the Python layer — any one substring match triggers the bucket. The
+# SQL mirror in T03 uses ``LIKE '%Dujos%' OR LIKE '%Suskystintos_dujos%'
+# OR LIKE '%Gamtinės_dujos%'``.
+_PETROL_GAS_DEGALAI_SUBSTRINGS: tuple[str, ...] = (
+    "Dujos",
+    "Suskystintos_dujos",
+    "Gamtinės_dujos",
+)
+
+
+def compute_fuel_category(
+    *,
+    kategorija_klase_code: str | None,
+    elektrine_tp_code: str | None,
+    hibridines_tp_kategorija_code: str | None,
+    degalai_code: str | None,
+    darbinis_turis: int | None,
+    galia_elektr: float | None,
+) -> tuple[FuelCategory, FuelCategorySource | None]:
+    """Compute ``(fuel_category, fuel_category_source)`` per the locked
+    8-bucket precedence ladder (fuel-category-derivation REQ-1).
+
+    Categories (closed set):
+        ``'no_engine'`` | ``'electric'`` | ``'hybrid'`` | ``'diesel'`` |
+        ``'petrol'`` | ``'petrol_gas'`` | ``'ice_unspecified'`` |
+        ``'unknown'``.
+
+    Sources (closed set):
+        ``'kategorija_klase'`` | ``'elektrine_tp'`` | ``'galia_elektr'``
+        | ``'hibridines_tp_kategorija'`` | ``'degalai'`` |
+        ``'darbinis_turis'`` | ``None`` (only for the ``'unknown'``
+        bucket).
+
+    Precedence (top-to-bottom, **first match wins**):
+
+    1. ``kategorija_klase_code in {'O1','O2','O3','O4'}`` → ``'no_engine'``
+       — trailers; checked FIRST so a trailer with stray
+       ``ELEKTRINE_TP`` / displacement still classifies as ``'no_engine'``.
+    2. ``elektrine_tp_code == 'Y'`` → ``'electric'`` (source
+       ``'elektrine_tp'``) — confirmed pure-EV.
+    3. ``galia_elektr is not None and galia_elektr > 0`` AND
+       (``darbinis_turis`` is ``None`` OR ``darbinis_turis == 0``) →
+       ``'electric'`` (source ``'galia_elektr'``) — has electric motor
+       power AND no combustion engine.
+    4. ``hibridines_tp_kategorija_code is not None`` → ``'hybrid'``
+       (source ``'hibridines_tp_kategorija'``) — confirmed hybrid (any
+       non-null hybrid category).
+    5. ``degalai_code == 'Dyzelinas'`` → ``'diesel'``.
+    6. ``degalai_code == 'Benzinas'`` → ``'petrol'``.
+    7. ``degalai_code`` is a string AND contains one of
+       ``{'Dujos', 'Suskystintos_dujos', 'Gamtinės_dujos'}`` →
+       ``'petrol_gas'``.
+    8. ``darbinis_turis is not None and darbinis_turis > 0`` →
+       ``'ice_unspecified'`` — combustion engine present but
+       ``DEGALAI`` not labeled.
+    9. else → ``'unknown'`` with source ``None``.
+
+    The if/elif ladder is **load-bearing**: it MUST stay byte-equivalent
+    to the SQL ``CASE WHEN`` ladder in T03's migration
+    (``UP_BACKFILL_SQL`` constant in
+    ``backend/alembic/versions/<rev>_fuel_category_derivation.py``).
+    Drift would silently produce different categories for backfilled
+    rows vs. freshly-ingested rows — T03's
+    ``test_fuel_category_migration.py`` enforces the parity.
+
+    Pure function — no DB, no I/O, no logging. Safe to invoke per row in
+    the streaming hot loop.
+    """
+
+    # Tier 1: no_engine (trailers). Checked FIRST — a trailer with
+    # stray ELEKTRINE_TP / displacement / DEGALAI still classifies here.
+    if (
+        kategorija_klase_code is not None
+        and kategorija_klase_code in _TRAILER_CATEGORIJA_KLASE_CODES
+    ):
+        return "no_engine", "kategorija_klase"
+
+    # Tier 2: electric via ELEKTRINE_TP=Y flag (confirmed pure-EV).
+    if elektrine_tp_code == "Y":
+        return "electric", "elektrine_tp"
+
+    # Tier 3: electric via GALIA_ELEKTR > 0 AND no combustion engine.
+    # ``darbinis_turis in (None, 0)`` is the explicit guard — a vehicle
+    # with both electric motor power AND non-zero displacement is a
+    # hybrid (or an ICE with auxiliary motor) and should fall through.
+    if (
+        galia_elektr is not None
+        and galia_elektr > 0
+        and (darbinis_turis is None or darbinis_turis == 0)
+    ):
+        return "electric", "galia_elektr"
+
+    # Tier 4: hybrid (any non-null HIBRIDINES_TP_KATEGORIJA value).
+    if hibridines_tp_kategorija_code is not None:
+        return "hybrid", "hibridines_tp_kategorija"
+
+    # Tier 5-7: DEGALAI label parses (clean strings).
+    if degalai_code == "Dyzelinas":
+        return "diesel", "degalai"
+    if degalai_code == "Benzinas":
+        return "petrol", "degalai"
+    if isinstance(degalai_code, str) and any(
+        substring in degalai_code for substring in _PETROL_GAS_DEGALAI_SUBSTRINGS
+    ):
+        return "petrol_gas", "degalai"
+
+    # Tier 8: ice_unspecified — combustion engine present (positive
+    # displacement) but no clean DEGALAI label.
+    if darbinis_turis is not None and darbinis_turis > 0:
+        return "ice_unspecified", "darbinis_turis"
+
+    # Tier 9: unknown — no signal in any of the six fields.
+    return "unknown", None
 
 
 # --- REQ-13 / REQ-3: hash composition (load-bearing) ---
@@ -666,6 +840,163 @@ _STRING_COLUMNS: tuple[tuple[str, str], ...] = (
 )
 
 
+# ---------------------------------------------------------------------------
+# Cross-dashboard authoritative helpers (fleet-overview-emissions-widgets T01).
+#
+# Both helpers below are the **canonical Python implementation** of two
+# rules that ALSO live as SQL ``CASE WHEN`` expressions in
+# ``app.modules.vehicles.stats``: ``stats_by_powertrain`` (T02) +
+# ``stats_by_emission_standard`` (T03). The Python copies are imported
+# directly by ``dashboard-fuel-emissions`` (DB-4), so any drift here
+# silently breaks a downstream consumer. See spec § "Authoritative
+# across the dashboard family" + design.md § "Authoritative endpoint +
+# helper (cross-dashboard contract)".
+#
+# Stability rule: the powertrain enum (``BEV``, ``Hybrid``, ``ICE``,
+# ``Unknown``), the 8-bucket emission-standard scheme, the byte-exact
+# display labels, and the precedence / branch order are **frozen**
+# cross-dashboard contracts. Any change requires a coordinated
+# ``/refine`` of every consuming spec.
+# ---------------------------------------------------------------------------
+
+# Compiled once at import time — case-insensitive ``^EURO\s*N`` for each
+# digit 1..6. The Euro 6 anchor is deliberately NOT ``\b``-terminated so
+# sub-classes (``EURO6 AP``, ``EURO 6 AG``, ``EURO6AJ``, …) all collapse
+# into the single ``Euro 6`` bucket per spec REQ-2.
+#
+# ``EmissionStandardLabel`` is the byte-exact closed-set return type of
+# :func:`bucket_emission_standard` — pinned as a ``Literal`` so mypy
+# enforces the cross-dashboard contract (no surprise labels can leak in
+# even if the pattern table grows).
+EmissionStandardLabel = Literal[
+    "Euro 1", "Euro 2", "Euro 3", "Euro 4", "Euro 5", "Euro 6", "Other", "Unknown"
+]
+_EURO_BUCKET_PATTERNS: tuple[tuple[re.Pattern[str], EmissionStandardLabel], ...] = (
+    (re.compile(r"^\s*EURO\s*1\b", re.IGNORECASE), "Euro 1"),
+    (re.compile(r"^\s*EURO\s*2\b", re.IGNORECASE), "Euro 2"),
+    (re.compile(r"^\s*EURO\s*3\b", re.IGNORECASE), "Euro 3"),
+    (re.compile(r"^\s*EURO\s*4\b", re.IGNORECASE), "Euro 4"),
+    (re.compile(r"^\s*EURO\s*5\b", re.IGNORECASE), "Euro 5"),
+    # No \b after the 6 — collapses sub-classes (``EURO6 AP`` etc.) into Euro 6.
+    (re.compile(r"^\s*EURO\s*6", re.IGNORECASE), "Euro 6"),
+)
+
+# Sentinel raw values that mean "publisher gave us no value at all" —
+# mapped to the ``Unknown`` bucket. ``--`` is the publisher's missing-
+# value marker. Whitespace-only strings collapse here too via the
+# pre-strip in :func:`bucket_emission_standard`.
+_EMISSION_STANDARD_NULL_SENTINELS: frozenset[str] = frozenset({"", "--"})
+
+
+def derive_powertrain(
+    row: Mapping[str, Any],
+) -> Literal["BEV", "Hybrid", "ICE", "Unknown"]:
+    """Return the byte-exact powertrain bucket for a single row.
+
+    **Canonical implementation** for the ``BEV → Hybrid → ICE → Unknown``
+    precedence over the publisher's ``ELEKTRINE_TP`` /
+    ``HIBRIDINES_TP_KATEGORIJA`` / ``DEGALAI`` columns. Imported by
+    ``dashboard-fuel-emissions`` (DB-4) — any change to the precedence
+    or to the four byte-exact label strings is a cross-dashboard
+    contract break.
+
+    Precedence (mirrors regulator usage — a vehicle with
+    ``ELEKTRINE_TP=Y`` has zero ICE emissions regardless of any hybrid
+    annotation):
+
+    1. ``ELEKTRINE_TP == 'Y'`` → ``"BEV"``
+    2. else if ``HIBRIDINES_TP_KATEGORIJA`` is non-empty (after strip)
+       → ``"Hybrid"``
+    3. else if ``DEGALAI`` is set to a real fuel
+       (non-empty + not the ``--`` sentinel after strip) → ``"ICE"``
+    4. else → ``"Unknown"``
+
+    Pure function — no DB, no I/O, no logging. ``row`` is a
+    ``Mapping[str, Any]`` keyed by the publisher's column names (same
+    shape :func:`compute_derived_columns` callers use). Missing keys
+    default to empty / falsy.
+
+    The SQL mirror (``stats_by_powertrain`` in ``stats.py``, T02)
+    encodes the same precedence with a ``CASE WHEN`` over the joined
+    lookup-table ``code`` columns; the integration tests in
+    ``tests/vehicles/test_stats_emissions.py`` (T02) assert SQL +
+    Python agree on the per-bucket counts produced from the same
+    fixture.
+    """
+    # Tier 1: BEV — ``ELEKTRINE_TP == 'Y'`` short-circuits everything.
+    if str(row.get("ELEKTRINE_TP", "")).strip() == "Y":
+        return "BEV"
+
+    # Tier 2: Hybrid — non-empty hybrid category after strip.
+    hybrid = str(row.get("HIBRIDINES_TP_KATEGORIJA", "")).strip()
+    if hybrid != "" and hybrid != "--":
+        return "Hybrid"
+
+    # Tier 3: ICE — real fuel value (non-empty, not the publisher
+    # sentinel ``--``).
+    fuel = str(row.get("DEGALAI", "")).strip()
+    if fuel != "" and fuel != "--":
+        return "ICE"
+
+    # Tier 4: Unknown — no signal in any of the three columns.
+    return "Unknown"
+
+
+def bucket_emission_standard(value: str | None) -> EmissionStandardLabel:
+    """Return the byte-exact 8-bucket label for a ``TERSALU_LYGIS`` value.
+
+    **Canonical implementation** of the case-insensitive
+    ``^EURO\\s*([1-6])`` regex normalisation used by the
+    ``/api/v1/vehicles/stats/by-emission-standard`` endpoint and reused
+    by ``dashboard-fuel-emissions`` (DB-4). The 8-bucket scheme aligned
+    with ``dashboard-fuel-emissions`` is a cross-dashboard contract —
+    any change to the bucket boundaries or to the byte-exact display
+    labels breaks downstream consumers.
+
+    Branch order (load-bearing — mirrors design.md § "Emission-standard
+    bucketing"):
+
+    1. NULL / empty / whitespace-only / ``--`` → ``"Unknown"`` FIRST,
+       so the regex never sees a sentinel.
+    2. Six Euro-N regex branches: ``^EURO\\s*N`` (case-insensitive,
+       ``\\b``-terminated for N ∈ {1..5}; NOT ``\\b``-terminated for
+       N = 6 so sub-classes ``EURO6 AP`` / ``EURO 6 AG`` / ``EURO6AJ``
+       all collapse into the single ``"Euro 6"`` bucket).
+    3. Catch-all ``"Other"`` for any non-empty value that did NOT
+       match a Euro pattern (vendor tags, national standards,
+       hyphen/underscore-separated misformats, etc.).
+
+    Returns one of the 8 byte-exact labels: ``"Euro 1"``, ``"Euro 2"``,
+    ``"Euro 3"``, ``"Euro 4"``, ``"Euro 5"``, ``"Euro 6"``, ``"Other"``,
+    ``"Unknown"``. Asserted byte-exact by the cross-dashboard contract.
+
+    Pure function — no DB, no I/O. The SQL mirror
+    (``stats_by_emission_standard`` in ``stats.py``, T03) uses the same
+    branch order via a SQLAlchemy ``CASE WHEN`` with Postgres
+    case-insensitive regex (``~*``) operators; the parity test in
+    ``tests/vehicles/test_stats_emissions.py`` (T03) asserts the two
+    implementations agree on every fixture row.
+    """
+    # Tier 1: Unknown — NULL / empty / whitespace / ``--`` sentinel.
+    # Evaluated FIRST so the regex never sees a sentinel.
+    if value is None:
+        return "Unknown"
+    stripped = value.strip()
+    if stripped in _EMISSION_STANDARD_NULL_SENTINELS:
+        return "Unknown"
+
+    # Tier 2: Euro 1..Euro 6 regex match.
+    for pattern, label in _EURO_BUCKET_PATTERNS:
+        if pattern.match(value):
+            return label
+
+    # Tier 3: Other — non-empty, non-Euro vendor / national-standard
+    # tags. Explicit signal for "publisher gave us a real value that
+    # doesn't fit a Euro 1..6 bucket"; replaces the prior failure mode
+    # of silently masquerading as Unknown.
+    return "Other"
+
+
 # Default insert batch size per REQ-3. The batch list is preallocated
 # and ``clear()``-ed every flush so peak memory is bounded by
 # (batch_size * row_dict_size) regardless of input file size.
@@ -811,6 +1142,24 @@ def _build_row_dict(
     out["vehicle_age_years_source"] = source
     out["years_on_lt_roads"] = lt_years
     out["imported_as_used"] = used
+
+    # fuel-category-derivation T01: invoke compute_fuel_category and
+    # discard the result. T01 introduces the helper + its tests; T02
+    # adds the matching ORM columns to ``VehicleSnapshot`` and flips
+    # these discards to real ``out["fuel_category"] = ...`` assignments.
+    # Splitting the wiring across two tasks keeps each commit
+    # independently revertable (mirrors the same atomicity pattern used
+    # in vehicle-age-fallback T01 → T02).
+    _fuel_cat, _fuel_src = compute_fuel_category(
+        kategorija_klase_code=_str_or_none(raw.get("KATEGORIJA_KLASE", "")),
+        elektrine_tp_code=_str_or_none(raw.get("ELEKTRINE_TP", "")),
+        hibridines_tp_kategorija_code=_str_or_none(
+            raw.get("HIBRIDINES_TP_KATEGORIJA", "")
+        ),
+        degalai_code=_str_or_none(raw.get("DEGALAI", "")),
+        darbinis_turis=out["darbinis_turis"],
+        galia_elektr=out["galia_elektr"],
+    )
 
     # Identity columns (REQ-13). Hashes use raw CSV strings (not the
     # parsed values) so the hash composition is stable regardless of
@@ -2381,9 +2730,11 @@ __all__ = [
     "LOOKUP_TABLE_MAP",
     "ImportLogResult",
     "apply_collision_count_pass",
+    "bucket_emission_standard",
     "compute_derived_columns",
     "compute_row_hash",
     "compute_soft_identity_hash",
+    "derive_powertrain",
     "get_latest_snapshot",
     "get_or_create_lookup",
     "list_lookup",

@@ -1,0 +1,93 @@
+# Implementation notes — fuel-category-derivation
+
+> Appended by implementer / debugger during the autonomous loop. One section
+> per task. Risk register seeded at T01 start.
+
+## Risk register (from design.md § "Risks & rollback")
+
+1. **SQL/Python drift** — migration backfill SQL drifts from
+   `compute_fuel_category` Python implementation. Mitigation:
+   `test_fuel_category_migration.py` (T03) byte-equivalence assertion.
+2. **Precedence ordering reversal** — e.g. trailer with `ELEKTRINE_TP=Y`
+   misclassified as `electric` if `no_engine` doesn't fire FIRST.
+   Mitigation: REQ-6 acceptance demands per-bucket precedence-edge tests;
+   T01's parametrized matrix covers each.
+3. **Lithuanian collation `ė` quirks** — `petrol_gas` substring match
+   against `'Gamtinės_dujos'` (with `ė`) may fail at the SQL `LIKE` layer.
+   Mitigation: T03 byte-equivalence test inserts a fixture row with the
+   exact code; if SQL diverges swap to `ILIKE` or explicit code list.
+4. **Frontend type-rename cascade** — `FuelStatItem` field rename may
+   break chart consumers that hard-coded the old field names. Mitigation:
+   T06 boundary explicitly includes the chart consumer file(s);
+   `make check-frontend` (tsc) catches any missed rename at compile time.
+5. **2.33M-row UPDATE perf** — backfill on local Postgres may exceed the
+   2-min alarm threshold. Mitigation: this UPDATE only writes two new
+   un-indexed columns; T04 records actual wall-time.
+6. **`'ice_unspecified'` reads opaquely on chart** — ~1.13M rows in this
+   bucket. Mitigation: API response includes `fuel_category_description_en`
+   from `_FUEL_CATEGORY_DESCRIPTIONS`; frontend MAY surface it.
+7. **Dashboard regression** — fleet-overview's existing by-fuel test
+   fixtures populate `DEGALAI` and assert `degalai_code` strings.
+   Mitigation: T06 updates assertions to new field names + new bucket
+   distribution.
+
+## Attempt log
+
+- T01 attempt 1 — PASS
+
+### T01 notes
+
+- Added `compute_fuel_category(*, kategorija_klase_code, elektrine_tp_code,
+  hibridines_tp_kategorija_code, degalai_code, darbinis_turis,
+  galia_elektr) -> tuple[FuelCategory, FuelCategorySource | None]` pure
+  helper to `backend/app/modules/vehicles/services.py` per the orchestrator
+  override's keyword-only signature. Helper sits next to
+  `compute_derived_columns` above the `# --- REQ-13 / REQ-3: hash composition`
+  marker. Added the `FuelCategory` / `FuelCategorySource` `Literal` aliases
+  + `_FUEL_CATEGORY_DESCRIPTIONS: dict[FuelCategory, str]` constant
+  (canonical English-prose description per bucket — used by T06).
+- Added 33 parametrized tests in `tests/modules/vehicles/test_parsers.py`
+  covering 31 precedence-matrix cases + closed-set whitelist membership +
+  description-coverage. Matrix exceeds the 16-case target via per-bucket
+  positive + edge cases (bucket 1 alone has 7 cases — O1/O2/O3/O4 positives
+  + 3 precedence edges). The Lithuanian collation `Gamtinės_dujos`
+  positive case is included (case 7d).
+- Followed the orchestrator's atomicity override: `_build_row_dict` now
+  invokes `compute_fuel_category(...)` but discards the result via
+  `_fuel_cat, _fuel_src = ...`. T02 will flip the discards to
+  `out["fuel_category"] = ...` after the ORM columns ship. This keeps the
+  T01 commit independently revertable (mirrors vehicle-age-fallback T01 →
+  T02).
+- `make check-backend` GREEN: 818 passed, 1 skipped, 2 xfailed, 1 xpassed.
+  All 6 stages pass (ruff check / ruff format --check / mypy / vulture /
+  deptry / pytest --cov).
+- Surprise: `_str_or_none` is the right way to feed lookup-coded fields
+  (KATEGORIJA_KLASE / ELEKTRINE_TP / HIBRIDINES_TP_KATEGORIJA / DEGALAI)
+  into the helper from `_build_row_dict` because those are LOOKUP-FK
+  columns (resolved via `lookup_ids`), not part of `_STRING_COLUMNS`.
+  Reading them from `raw` and applying `_str_or_none` is the same shape
+  the lookup-FK path already uses upstream.
+
+### T02 notes
+
+- (empty)
+
+### T03 notes
+
+- (empty)
+
+### T04 notes
+
+- (empty)
+
+### T05 notes
+
+- (empty)
+
+### T06 notes
+
+- (empty)
+
+### T07 notes
+
+- (empty)
