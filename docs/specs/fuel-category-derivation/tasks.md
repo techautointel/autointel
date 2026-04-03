@@ -168,7 +168,7 @@
 
 ## T03 — Alembic migration: add columns + backfill via single UPDATE (REQ-2, REQ-3, REQ-6)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/alembic/versions/<rev>_fuel_category_derivation.py`
     (create — generated via `cd backend && uv run alembic revision -m

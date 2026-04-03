@@ -35,6 +35,7 @@
 
 - T01 attempt 1 — PASS
 - T02 attempt 1 — PASS
+- T03 attempt 1 — PASS
 
 ### T01 notes
 
@@ -118,7 +119,67 @@
 
 ### T03 notes
 
-- (empty)
+- Generated revision `f4f825345ec7_fuel_category_derivation.py` via
+  `cd backend && uv run alembic revision -m "fuel category derivation"`
+  and hand-edited the body. `down_revision = "4f0a9c75db47"` chains off
+  the vehicle-age-fallback head; the new revision becomes the head once
+  T04 applies it.
+- `upgrade()` adds two `sa.Text()` nullable columns (`fuel_category` +
+  `fuel_category_source`) via `op.add_column`, then runs the
+  `UP_BACKFILL_SQL` module-level constant (a single `UPDATE
+  vehicle_snapshots vs SET ... FROM (SELECT ... LEFT JOIN <lookups>) sub
+  WHERE vs.snapshot_date = sub.snapshot_date AND vs.row_hash =
+  sub.row_hash` form). The CASE-WHEN ladder in the subquery mirrors
+  `compute_fuel_category`'s if/elif chain line-by-line:
+  no_engine → electric (elektrine_tp) → electric (galia_elektr) →
+  hybrid → diesel → petrol → petrol_gas → ice_unspecified → unknown.
+- `downgrade()` is the additive-reversal: two `op.drop_column` calls in
+  reverse-declaration order (`fuel_category_source` first, then
+  `fuel_category`). No DOWN_BACKFILL_SQL constant needed because the
+  migration is purely additive — there is no pre-existing column data
+  to restore on rollback.
+- Chose the LEFT-JOIN-in-subquery SQL form (orchestrator override)
+  rather than the `IN (SELECT ...)` form sketched in design.md §
+  "Backfill SQL". Both forms are semantically equivalent on the locked
+  precedence ladder; the JOIN form is the single-pass shape the
+  orchestrator prescribed for clarity. Postgres' planner converts both
+  to hash joins against the tiny lookup tables (≤30 rows total) — not
+  nested-loop hot paths even on the 2.33M-row snapshot.
+- Authored 7 tests in
+  `tests/modules/vehicles/test_fuel_category_migration.py` covering:
+  (1) per-row UP correctness across all 8 buckets + 7 precedence edges
+  (16 fixture rows total — 1 each for buckets 1/2/9, 2 for buckets
+  3/4/5/6/7, 1 for bucket 8 with sentinel "--"); (2) sentinel
+  overwrite check; (3) byte-equivalence: every fixture row's SQL
+  output equals `compute_fuel_category(...)` Python helper output;
+  (4) DOWN drops both columns from `information_schema.columns`;
+  (5) structural assertions on the migration file (UP_BACKFILL_SQL
+  constant, two `op.add_column` + two `op.drop_column` calls,
+  sa.Text() type, both column names mentioned);
+  (6) `down_revision = "4f0a9c75db47"` chain assertion;
+  (7) CASE-WHEN branch order assertion via anchor-substring index
+  comparison + presence of all 6 source-label literals + Lithuanian
+  `Gamtinės_dujos` precedence anchor.
+- The Lithuanian-collation fixture row (`Gamtinės_dujos` with the `ė`
+  character) classifies as `petrol_gas` from the SQL `LIKE
+  '%Gamtinės_dujos%'` branch — confirms risk #3 (collation quirks) is
+  not an actual issue for the testcontainer Postgres 16 default
+  collation. T04's live-DB sanity check will re-confirm against the
+  prod-flavoured Postgres.
+- `cd backend && uv run alembic check` exits 255 with "Target database
+  is not up to date" — expected per the orchestrator override (this
+  is the additive-migration-not-yet-applied state; T04 owns the apply
+  step).
+- `make check-backend` GREEN: 826 passed (819 baseline + 7 new tests),
+  1 skipped, 2 xfailed, 1 xpassed. All 6 stages pass (ruff check / ruff
+  format --check / mypy / vulture / deptry / pytest --cov).
+- One ruff S608 warning required `# noqa: S608` on a single
+  f-string-formatted INSERT against an internal whitelist dict
+  (`table_name` is a hardcoded literal from the test's own `lookups`
+  dict — not user input). The narrow noqa scope avoids broadening the
+  whitelist for unrelated SQL injection vectors.
+- Did NOT run `cd backend && uv run alembic upgrade head` — that's
+  T04's explicit step.
 
 ### T04 notes
 
