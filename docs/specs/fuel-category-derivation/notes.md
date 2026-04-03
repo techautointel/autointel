@@ -196,3 +196,52 @@
 ### T07 notes
 
 - (empty)
+
+## T04 backfill sanity check — 2026-04-27 dev DB
+
+**Migration applied**: `4f0a9c75db47 → f4f825345ec7` ("fuel category derivation").
+**Wall-time**: 10m 34s. Longer than vehicle-age-fallback's 3m 11s because the backfill UPDATE includes 4 LEFT JOINs to lookup tables (`kategorija_klase`, `elektrine_tp`, `hibridines_tp_kategorija`, `degalai`) compared to the simpler date-arithmetic CASE-WHEN of vehicle-age-fallback. The CASE evaluation per row is heavier; the JOIN cardinality is correct (no row multiplication; one matching row per FK in the lookup tables).
+**Alembic head after**: `f4f825345ec7` (verified).
+
+### `fuel_category` distribution
+
+| Bucket | Count | % of 2.33M |
+|---|---:|---:|
+| `ice_unspecified` | 1,029,824 | 44.1% |
+| `diesel` | 626,635 | 26.8% |
+| `no_engine` | 236,064 | 10.1% |
+| `petrol` | 222,261 | 9.5% |
+| `hybrid` | 121,267 | 5.2% |
+| `petrol_gas` | 53,935 | 2.3% |
+| `electric` | 26,164 | 1.1% |
+| `unknown` | 17,515 | 0.8% |
+
+### `fuel_category_source` distribution
+
+| Source | Count |
+|---|---:|
+| `darbinis_turis` | 1,029,824 |
+| `degalai` | 902,831 |
+| `kategorija_klase` | 236,064 |
+| `hibridines_tp_kategorija` | 121,267 |
+| `elektrine_tp` | 26,158 |
+| NULL (truly unknown) | 17,515 |
+| `galia_elektr` | 6 |
+
+### What this unblocks for the parts-demand model
+
+- **Diesel (626k)** + **petrol (222k)** + **petrol_gas (54k)** = ~903k vehicles with a confidently-known combustion fuel — full parts-demand precision possible (different oil filters, spark plugs vs glow plugs, exhaust components, etc.).
+- **ice_unspecified (1.03M)** — combustion engines but petrol-vs-diesel unknown. Common engine-side parts can still be derived (oil filters, alternator belts, cooling components). Petrol-vs-diesel-specific parts (e.g., glow plugs, AdBlue) need the `fuel-prediction-llm` follow-up spec.
+- **hybrid (121k)** + **electric (26k)** = ~147k vehicles where parts demand is fundamentally different (battery cells, regenerative-braking components, motor-related parts) and combustion-engine parts don't apply.
+- **no_engine (236k)** — trailers; brake/axle parts only.
+- **unknown (18k)** — too sparse a residual to model; can be excluded from any part-by-part forecasting.
+
+### What this means for the dashboard
+
+The `/api/v1/vehicles/stats/by-fuel` endpoint (currently grouping by `degalai_id`) needs to switch to grouping by `fuel_category` per REQ-5 — that's T06. After T06, the chart will replace its single 60% `"--"` bar with 8 meaningful slices. The morning's concern is resolved.
+
+### Cross-reference
+
+- The spec's 8-bucket precedence ladder is implemented in `services.py:compute_fuel_category` (T01 of this spec).
+- The backfill UPDATE in `alembic/versions/f4f825345ec7_*.py` mirrors the precedence line-by-line.
+- The byte-equivalence test `test_up_backfill_matches_python_helper_byte_for_byte` (T03 of this spec) guards drift.

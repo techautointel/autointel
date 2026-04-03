@@ -243,7 +243,7 @@
 
 ## T04 — Apply migration + sanity-check backfill against the live 2.33M-row dev DB (REQ-3)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done (2026-04-27 — orchestrator auto-applied per session authorization; `alembic upgrade 4f0a9c75db47 → f4f825345ec7`; wall-time 10m 34s; 8-bucket distribution: ice_unspecified 1,029,824 / diesel 626,635 / no_engine 236,064 / petrol 222,261 / hybrid 121,267 / petrol_gas 53,935 / electric 26,164 / unknown 17,515 — see notes.md § "T04 backfill sanity check")
 - **Boundary**:
   - `docs/specs/fuel-category-derivation/notes.md` (modify — append
     the sanity-query results, the wall-time, and any anomalies under
