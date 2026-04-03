@@ -13,6 +13,10 @@ This module ships the **pure-function** helpers used during CSV ingest:
   a three-tier fallback hierarchy per ``vehicle-age-fallback`` REQ-1
   (which partially supersedes ``data-ingestion-tp`` REQ-1's strict
   ``GAMYBOS_METAI`` semantic); see the function docstring for details.
+- ``compute_fuel_category`` — two derived values (``fuel_category`` +
+  ``fuel_category_source``) computed from a precedence ladder over six
+  source signals per ``fuel-category-derivation`` REQ-1 / REQ-2; see the
+  function docstring for details.
 - ``compute_soft_identity_hash`` — REQ-13's nine-field SHA-256 raw
   digest used for cross-snapshot vehicle identity.
 - ``compute_row_hash`` — REQ-3's full-69-column SHA-256 raw digest used
@@ -1003,18 +1007,20 @@ def bucket_emission_standard(value: str | None) -> EmissionStandardLabel:
 #
 # T12 mitigation (orchestrator-authorised, "single-line change"): the
 # asyncpg driver inherits Postgres' wire-protocol cap of 32 767 query
-# parameters per statement (signed int16). ``vehicle_snapshots`` has 78
-# columns (69 source + 4 derived + 3 identity + ``snapshot_date`` +
-# ``row_hash``); the derived count was widened from 3 to 4 by
-# ``vehicle-age-fallback`` T02 (added ``vehicle_age_years_source``).
-# 78 x 5 000 = 390 000 >> 32 767 → the original 5 000-row batch crashed
+# parameters per statement (signed int16). ``vehicle_snapshots`` has 80
+# columns (69 source + 6 derived + 3 identity + ``snapshot_date`` +
+# ``row_hash``); the derived count was widened from 3 -> 4 by
+# ``vehicle-age-fallback`` T02 (added ``vehicle_age_years_source``) then
+# from 4 -> 6 by ``fuel-category-derivation`` T02 (added
+# ``fuel_category`` + ``fuel_category_source``).
+# 80 x 5 000 = 400 000 >> 32 767 → the original 5 000-row batch crashed
 # the very first flush against asyncpg's real driver with
 # ``InterfaceError: the number of query arguments cannot exceed 32767``.
 # The T05 / T06 integration tests didn't catch this because they each
 # ingested ~50 rows, well below a single batch's worth. Setting the
-# batch to **400** keeps each flush at 400 x 78 = 31 200 parameters,
-# ~5% under the cap, leaving headroom for ~3 more column additions
-# before the batch size has to drop. See
+# batch to **400** keeps each flush at 400 x 80 = 32 000 parameters,
+# ~2% under the cap. Headroom is now tighter — any further column
+# addition will require dropping the batch size below 400. See
 # ``docs/specs/data-ingestion-tp/notes.md`` § "T12 benchmark" for the
 # full mitigation log.
 _DEFAULT_BATCH_SIZE: int = 400
@@ -1102,9 +1108,11 @@ def _build_row_dict(
     * 6 Float via ``parse_float`` (NULL on un-parseable).
     * 4 Date via ``parse_date`` (NULL on un-parseable).
     * 13 lookup FK ids (already resolved by the caller).
-    * 4 derived columns from ``compute_derived_columns`` (the 4th —
+    * 6 derived columns: 4 from ``compute_derived_columns`` (the 4th —
       ``vehicle_age_years_source`` — was added by ``vehicle-age-fallback``
-      REQ-1 / REQ-2).
+      REQ-1 / REQ-2) + 2 from ``compute_fuel_category``
+      (``fuel_category`` + ``fuel_category_source``, added by
+      ``fuel-category-derivation`` REQ-1 / REQ-2).
     * 3 identity columns (REQ-13: soft_identity_hash, is_anonymized,
       soft_identity_collision_count=1 default; T06 corrects).
     * 2 metadata columns (snapshot_date, row_hash).
@@ -1143,14 +1151,15 @@ def _build_row_dict(
     out["years_on_lt_roads"] = lt_years
     out["imported_as_used"] = used
 
-    # fuel-category-derivation T01: invoke compute_fuel_category and
-    # discard the result. T01 introduces the helper + its tests; T02
-    # adds the matching ORM columns to ``VehicleSnapshot`` and flips
-    # these discards to real ``out["fuel_category"] = ...`` assignments.
-    # Splitting the wiring across two tasks keeps each commit
-    # independently revertable (mirrors the same atomicity pattern used
-    # in vehicle-age-fallback T01 → T02).
-    _fuel_cat, _fuel_src = compute_fuel_category(
+    # fuel-category-derivation T02: invoke compute_fuel_category and
+    # write the precedence-ladder bucket + source signal to the row
+    # dict. T01 added the helper + its tests with discarded return
+    # values; T02 adds the matching ORM columns to ``VehicleSnapshot``
+    # and flips the discards to real assignments. Both ingest paths
+    # (``stream_ingest`` perf / COPY and ``stream_ingest_legacy``)
+    # auto-pick-up the columns via the shared ``_build_row_dict``
+    # call site.
+    fuel_category, fuel_category_source = compute_fuel_category(
         kategorija_klase_code=_str_or_none(raw.get("KATEGORIJA_KLASE", "")),
         elektrine_tp_code=_str_or_none(raw.get("ELEKTRINE_TP", "")),
         hibridines_tp_kategorija_code=_str_or_none(
@@ -1160,6 +1169,8 @@ def _build_row_dict(
         darbinis_turis=out["darbinis_turis"],
         galia_elektr=out["galia_elektr"],
     )
+    out["fuel_category"] = fuel_category
+    out["fuel_category_source"] = fuel_category_source
 
     # Identity columns (REQ-13). Hashes use raw CSV strings (not the
     # parsed values) so the hash composition is stable regardless of

@@ -105,7 +105,7 @@
 
 ## T02 — Add `fuel_category` + `fuel_category_source` columns to `VehicleSnapshot` (REQ-2)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/models.py` (modify — add TWO column
     declarations + extend the class docstring's derived-column count

@@ -34,6 +34,7 @@
 ## Attempt log
 
 - T01 attempt 1 — PASS
+- T02 attempt 1 — PASS
 
 ### T01 notes
 
@@ -70,7 +71,50 @@
 
 ### T02 notes
 
-- (empty)
+- Added two derived columns to `VehicleSnapshot` adjacent to the
+  `vehicle_age_years_source` sibling:
+  ```
+  fuel_category: Mapped[str | None] = mapped_column(Text, nullable=True)
+  fuel_category_source: Mapped[str | None] = mapped_column(Text, nullable=True)
+  ```
+  Both Text + nullable + no default. Closed-set whitelists are
+  documented inline + in the class docstring; whitelist enforcement is
+  application-layer (no Postgres ENUM) per the precedence-ladder pattern
+  inherited from `vehicle-age-fallback`.
+- Flipped `_build_row_dict` from T01's discard
+  (`_fuel_cat, _fuel_src = compute_fuel_category(...)`) to real
+  assignments (`out["fuel_category"] = ...`,
+  `out["fuel_category_source"] = ...`). Bumped the docstring's "4
+  derived columns" count to "6 derived columns".
+- Updated incidental column-count references inside services.py (the
+  T12-mitigation comment block above `_DEFAULT_BATCH_SIZE = 400`):
+  77 -> 78 -> 80 columns. Sanity-check: `400 x 80 = 32000` ≤ `32 767`
+  asyncpg cap, ~2% headroom. Any further column addition will require
+  dropping the batch size below 400.
+- Test changes:
+  - `test_models.py`: bumped `78 -> 80` column-count assertion;
+    extended `test_vehicle_snapshots_derived_columns_nullable` to
+    cover both new columns; added new
+    `test_vehicle_snapshots_fuel_category_columns_shape` per the
+    REQ-2 acceptance contract (Text, nullable, no defaults, no PK,
+    `python_type is str`).
+  - `test_stream_ingest_perf.py`: bumped the parity-test sanity
+    assertion `78 -> 80` and updated the surrounding docstring
+    + the "78 columns" decorative comment.
+- `make check-backend` GREEN: 819 passed (baseline 818 + 1 new test),
+  1 skipped, 2 xfailed, 1 xpassed. All 6 stages pass (ruff check / ruff
+  format --check / mypy / vulture / deptry / pytest --cov).
+- Inline accept-criterion check: `python -c "from
+  app.modules.vehicles.models import VehicleSnapshot; ..."` exits 0 —
+  both columns nullable + python_type is str.
+- Architectural sanity: the perf-path `column_order` / `column_types`
+  lists in `services.py` are derived from
+  `VehicleSnapshot.__table__.columns` so the two new columns auto-pick-up
+  in the COPY pipeline with zero further code change. T05 will verify
+  this against an end-to-end ingest.
+- Surprise: ruff format wanted to reflow the test_models.py module
+  docstring (no semantic change, just a single auto-format pass).
+  Applied via `uv run ruff format`; the gate is now green.
 
 ### T03 notes
 

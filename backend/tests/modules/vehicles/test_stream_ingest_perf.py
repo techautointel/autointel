@@ -344,7 +344,7 @@ async def test_create_staging_table_column_types_match_vehicle_snapshot(
     types 1:1 we keep the cast-free SELECT-INSERT contract.
 
     Asserts the bytea / int / date / boolean / float / text mapping for
-    a representative sample of the 78 columns. The lookup-FK columns
+    a representative sample of the 80 columns. The lookup-FK columns
     stay ``integer NULL`` (no FK constraints — staging is detached).
     """
     _ = async_test_engine
@@ -2267,16 +2267,18 @@ async def test_stream_ingest_equivalence(
 
     # Per-column equivalence — for every twin, every column except a
     # locked exclusion set is byte-equal between the two pipelines. The
-    # 78 columns of VehicleSnapshot comprise:
+    # 80 columns of VehicleSnapshot comprise:
     # - 22 strings + 24 BigIntegers + 6 Floats + 4 Dates (= 56 source
     #   typed columns; 13 are folded into FK ids below)
     # - 13 lookup-FK ids
-    # - 4 derived cols (vehicle_age_years, vehicle_age_years_source,
-    #   years_on_lt_roads, imported_as_used) — widened from 3 to 4 by
-    #   ``vehicle-age-fallback`` T02.
+    # - 6 derived cols (vehicle_age_years, vehicle_age_years_source,
+    #   years_on_lt_roads, imported_as_used, fuel_category,
+    #   fuel_category_source) — widened from 3 -> 4 by
+    #   ``vehicle-age-fallback`` T02 then 4 -> 6 by
+    #   ``fuel-category-derivation`` T02.
     # - 3 identity cols (soft_identity_hash, is_anonymized,
     #   soft_identity_collision_count)
-    # - 1 row_hash + 1 snapshot_date = 78 total.
+    # - 1 row_hash + 1 snapshot_date = 80 total.
     #
     # ``snapshot_date`` differs by design (2026-01-01 vs 2026-04-01).
     # ``years_on_lt_roads`` is also snapshot-date-dependent by REQ-1
@@ -2298,8 +2300,10 @@ async def test_stream_ingest_equivalence(
     column_names = [c.name for c in VehicleSnapshot.__table__.columns]
     # vehicle-age-fallback T02 widened the column count from 77 -> 78
     # by adding ``vehicle_age_years_source`` (Text NULL).
-    assert len(column_names) == 78, (
-        f"sanity: expected 78 VehicleSnapshot columns; got {len(column_names)}"
+    # fuel-category-derivation T02 widened it again from 78 -> 80 by
+    # adding ``fuel_category`` + ``fuel_category_source`` (Text NULL pair).
+    assert len(column_names) == 80, (
+        f"sanity: expected 80 VehicleSnapshot columns; got {len(column_names)}"
     )
 
     snapshot_dependent_cols: frozenset[str] = frozenset(

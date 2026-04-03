@@ -4,15 +4,17 @@ T01 asserts the 13 lookup-table classes (uniform shape:
 ``id``/``code``/``description_en``/``description_lt``/``sort_order``).
 
 T02 extends this file with column-shape assertions for the big
-``VehicleSnapshot`` (69 source + 4 derived + 3 identity + 2 metadata =
-78 columns, PK ``(snapshot_date, row_hash)``) and the ``ImportLog`` audit
+``VehicleSnapshot`` (69 source + 6 derived + 3 identity + 2 metadata =
+80 columns, PK ``(snapshot_date, row_hash)``) and the ``ImportLog`` audit
 table (10 columns including ``id``), plus a ``Base.metadata.create_all``
 smoke test against the testcontainer Postgres.
 
 The ``vehicle-age-fallback`` spec (T02 of that spec) widens the derived
 column count from 3 -> 4 by adding ``vehicle_age_years_source`` (Text,
 nullable) to record which fallback tier supplied ``vehicle_age_years``
-per row.
+per row. The ``fuel-category-derivation`` spec (T02) widens the derived
+column count further from 4 -> 6 by adding ``fuel_category`` (Text NULL)
++ ``fuel_category_source`` (Text NULL).
 
 The tests use ``Base.metadata`` introspection (``<Model>.__table__.columns``)
 so they assert the *materialized SQL shape* — not just Python class
@@ -268,12 +270,17 @@ def test_vehicle_snapshots_table_registered() -> None:
 
 
 def test_vehicle_snapshots_total_column_count() -> None:
-    """REQ-1: 69 source + 4 derived + 3 identity + 2 metadata = 78 columns.
+    """REQ-1: 69 source + 6 derived + 3 identity + 2 metadata = 80 columns.
 
     The 4th derived column ``vehicle_age_years_source`` was added by the
     ``vehicle-age-fallback`` spec (T02) to record which fallback tier
     (``gamybos_metai`` / ``pirm_reg_data`` / ``pirm_reg_data_lt`` / NULL)
     supplied ``vehicle_age_years`` for each row.
+
+    The 5th + 6th derived columns ``fuel_category`` /
+    ``fuel_category_source`` were added by the ``fuel-category-derivation``
+    spec (T02) to record the precedence-ladder bucket each row falls
+    into and the source signal that fired for the bucket.
     """
     columns = {c.name for c in VehicleSnapshot.__table__.columns}
     # 69 source = 24 bigint + 6 float + 4 date + 13 lookup-fk + 22 string.
@@ -295,6 +302,8 @@ def test_vehicle_snapshots_total_column_count() -> None:
         "vehicle_age_years_source",
         "years_on_lt_roads",
         "imported_as_used",
+        "fuel_category",
+        "fuel_category_source",
     }
     expected_identity = {
         "soft_identity_hash",
@@ -303,7 +312,7 @@ def test_vehicle_snapshots_total_column_count() -> None:
     }
     expected_metadata = {"snapshot_date", "row_hash"}
     expected = expected_source | expected_derived | expected_identity | expected_metadata
-    assert len(expected) == 78
+    assert len(expected) == 80
     assert columns == expected, (
         f"missing: {expected - columns!r}; extra: {columns - expected!r}"
     )
@@ -389,7 +398,8 @@ def test_vehicle_snapshots_metadata_columns() -> None:
 
 
 def test_vehicle_snapshots_derived_columns_nullable() -> None:
-    """REQ-1 + vehicle-age-fallback REQ-2: 4 derived columns are all nullable."""
+    """REQ-1 + vehicle-age-fallback REQ-2 + fuel-category-derivation REQ-2:
+    6 derived columns are all nullable."""
     cols = VehicleSnapshot.__table__.columns
 
     age = cols["vehicle_age_years"]
@@ -408,6 +418,46 @@ def test_vehicle_snapshots_derived_columns_nullable() -> None:
     age_source = cols["vehicle_age_years_source"]
     assert isinstance(age_source.type, Text)
     assert age_source.nullable is True
+
+    # fuel-category-derivation REQ-2: bucket + source signal pair, both
+    # Text + nullable. NULL on ``fuel_category`` is semantically equivalent
+    # to the ``'unknown'`` bucket.
+    fuel_cat = cols["fuel_category"]
+    assert isinstance(fuel_cat.type, Text)
+    assert fuel_cat.nullable is True
+
+    fuel_src = cols["fuel_category_source"]
+    assert isinstance(fuel_src.type, Text)
+    assert fuel_src.nullable is True
+
+
+def test_vehicle_snapshots_fuel_category_columns_shape() -> None:
+    """fuel-category-derivation REQ-2: ``fuel_category`` +
+    ``fuel_category_source`` shape contract.
+
+    Asserts the column-shape contract from spec § REQ-2 acceptance:
+    - both columns exist on ``VehicleSnapshot.__table__.columns``;
+    - both are SQLAlchemy ``Text`` (no Postgres ENUM — whitelist enforced
+      at the application layer in ``compute_fuel_category`` per REQ-1);
+    - both ``nullable=True`` (NULL means no signal at all — the
+      ``'unknown'`` bucket; the source companion is also NULL in that case);
+    - neither has a ``server_default`` nor a Python-side ``default``
+      (the columns are written explicitly per row by ``_build_row_dict``);
+    - ``python_type is str`` for both;
+    - ``primary_key is False`` for both.
+    """
+    cols = VehicleSnapshot.__table__.columns
+
+    for name in ("fuel_category", "fuel_category_source"):
+        col = cols[name]
+        assert isinstance(col.type, Text), (
+            f"{name} must be Text, got {type(col.type).__name__}"
+        )
+        assert col.type.python_type is str
+        assert col.nullable is True, f"{name} must be nullable per REQ-2"
+        assert col.server_default is None, f"{name} must have no server_default per REQ-2"
+        assert col.default is None, f"{name} must have no Python default per REQ-2"
+        assert col.primary_key is False
 
 
 def test_vehicle_snapshots_age_source_column_shape() -> None:

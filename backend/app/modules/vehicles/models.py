@@ -7,7 +7,7 @@ This module ships the **15 ORM classes** for the publisher's TP
   ``description_lt``/``sort_order`` shape, one per low-cardinality enum-grade
   column.
 - **``VehicleSnapshot``** (T02) — the big fact table (69 source columns +
-  4 derived + 3 identity + 2 metadata = 78 columns). PK is
+  6 derived + 3 identity + 2 metadata = 80 columns). PK is
   ``(snapshot_date, row_hash)`` so the same physical snapshot can be loaded
   multiple times idempotently and historical snapshots co-exist namespaced
   by ``snapshot_date``. Identity columns (``soft_identity_hash``,
@@ -15,7 +15,10 @@ This module ships the **15 ORM classes** for the publisher's TP
   cross-snapshot vehicle-tracking primitives. The ``vehicle-age-fallback``
   spec (T02) widened the derived-column set from 3 -> 4 by adding
   ``vehicle_age_years_source`` (Text NULL) — the companion column that
-  records which fallback tier supplied ``vehicle_age_years``.
+  records which fallback tier supplied ``vehicle_age_years``. The
+  ``fuel-category-derivation`` spec (T02) widens it again from 4 -> 6 by
+  adding ``fuel_category`` + ``fuel_category_source`` (Text NULL pair) —
+  the precedence-ladder bucket and the source signal that fired for it.
 - **``ImportLog``** (T02) — per-run audit row capturing
   start / finish timestamps, row counters, terminal status (running /
   succeeded / failed), and a single-line error summary on failure.
@@ -199,13 +202,26 @@ class VehicleSnapshot(Base):
        ``galiojimo_laik``). All nullable because the source CSV has many
        empty values; FK columns to lookups are also nullable for the same
        reason.
-    2. **4 derived columns** (REQ-1, spec § Pre-resolved #1; widened to 4
-       by ``vehicle-age-fallback`` REQ-1 / REQ-2) — computed at ingest
-       time, all nullable when source dates are missing.
+    2. **6 derived columns** (REQ-1, spec § Pre-resolved #1; widened to 4
+       by ``vehicle-age-fallback`` REQ-1 / REQ-2; widened to 6 by
+       ``fuel-category-derivation`` REQ-1 / REQ-2) — computed at ingest
+       time, all nullable when the upstream signals are missing.
        ``vehicle_age_years_source`` records which fallback tier supplied
        ``vehicle_age_years`` per row; values are drawn from the closed
        set ``{'gamybos_metai', 'pirm_reg_data', 'pirm_reg_data_lt',
        NULL}`` enforced at the application layer (no Postgres ENUM).
+       ``fuel_category`` is the precedence-ladder bucket from
+       ``compute_fuel_category``; values are drawn from the closed
+       8-string whitelist ``{'no_engine', 'electric', 'hybrid', 'diesel',
+       'petrol', 'petrol_gas', 'ice_unspecified', 'unknown'}`` (NULL is
+       semantically equivalent to ``'unknown'``). ``fuel_category_source``
+       records which signal in the precedence ladder fired; values are
+       drawn from the closed 6-string whitelist ``{'kategorija_klase',
+       'elektrine_tp', 'galia_elektr', 'hibridines_tp_kategorija',
+       'degalai', 'darbinis_turis', NULL}``. Both whitelists are
+       enforced at the application layer (no Postgres ENUM) — the
+       precedence-ladder pattern is inherited from
+       ``vehicle-age-fallback``.
     3. **3 identity columns** (REQ-13) — ``soft_identity_hash`` (32-byte
        SHA-256 raw, NOT NULL), ``is_anonymized`` (boolean NOT NULL),
        ``soft_identity_collision_count`` (integer NOT NULL, default=1; the
@@ -352,9 +368,10 @@ class VehicleSnapshot(Base):
         ForeignKey("vald_gim_dat_int.id"), nullable=True
     )
 
-    # --- Derived columns: 4 (spec § Pre-resolved decisions #1; widened to
-    # 4 by vehicle-age-fallback REQ-1 / REQ-2) ---
-    # All nullable when the corresponding source dates are missing.
+    # --- Derived columns: 6 (spec § Pre-resolved decisions #1; widened to
+    # 4 by vehicle-age-fallback REQ-1 / REQ-2; widened to 6 by
+    # fuel-category-derivation REQ-1 / REQ-2) ---
+    # All nullable when the corresponding source signals are missing.
     vehicle_age_years: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # vehicle-age-fallback REQ-1 / REQ-2: companion source column for
     # ``vehicle_age_years``. One of the closed set
@@ -365,6 +382,22 @@ class VehicleSnapshot(Base):
     # ``compute_derived_columns`` (Python layer) — no Postgres ENUM per
     # spec § REQ-2 acceptance.
     vehicle_age_years_source: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # fuel-category-derivation REQ-1 / REQ-2: precedence-ladder bucket from
+    # ``compute_fuel_category``. One of the closed 8-string set
+    # ``{'no_engine', 'electric', 'hybrid', 'diesel', 'petrol',
+    # 'petrol_gas', 'ice_unspecified', 'unknown'}`` or NULL. NULL is
+    # semantically equivalent to ``'unknown'`` — both indicate no signal.
+    # Whitelist enforced in ``compute_fuel_category`` (Python layer) — no
+    # Postgres ENUM per the precedence-ladder pattern inherited from
+    # ``vehicle-age-fallback``.
+    fuel_category: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # fuel-category-derivation REQ-1 / REQ-2: companion source column for
+    # ``fuel_category`` — which signal in the precedence ladder fired.
+    # One of ``{'kategorija_klase', 'elektrine_tp', 'galia_elektr',
+    # 'hibridines_tp_kategorija', 'degalai', 'darbinis_turis', NULL}``.
+    # NULL means no signal at all (the row falls into the ``'unknown'``
+    # bucket).
+    fuel_category_source: Mapped[str | None] = mapped_column(Text, nullable=True)
     years_on_lt_roads: Mapped[int | None] = mapped_column(Integer, nullable=True)
     imported_as_used: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
 
