@@ -79,26 +79,33 @@ afterEach(() => {
   Element.prototype.getBoundingClientRect = originalGetBoundingClientRect
 })
 
-function makeItem(code: string, count: number): FuelStatItem {
+function makeItem(category: string, description: string, count: number): FuelStatItem {
   return {
-    degalai_code: code,
-    degalai_description_en: null,
+    fuel_category: category,
+    fuel_category_description_en: description,
     count,
   }
 }
 
 describe("FuelChart — T06", () => {
-  it("renders one bar per fuel row (5-row input -> 5 bars)", () => {
+  it("renders one bar per fuel-category bucket (8-row input -> 8 bars)", () => {
+    // fuel-category-derivation REQ-5: backend always returns 8 buckets in
+    // fixed order including zero-count buckets. The chart MUST emit a bar
+    // for every item — even zero-count ones — so the bar layout stays
+    // stable across snapshots.
     const data: FuelStatItem[] = [
-      makeItem("Dyzelinas", 50),
-      makeItem("Benzinas", 40),
-      makeItem("Hibridas", 7),
-      makeItem("Elektra", 2),
-      makeItem("Dujos", 1),
+      makeItem("no_engine", "No engine (trailer)", 235),
+      makeItem("electric", "Pure electric", 28),
+      makeItem("hybrid", "Hybrid", 121),
+      makeItem("diesel", "Diesel", 626),
+      makeItem("petrol", "Petrol", 222),
+      makeItem("petrol_gas", "Petrol / gas", 54),
+      makeItem("ice_unspecified", "ICE — fuel unspecified", 1029),
+      makeItem("unknown", "Unknown", 17),
     ]
     const { container } = renderWithProviders(<FuelChart data={data} />)
 
     expect(container.querySelector(".recharts-surface")).toBeInTheDocument()
-    expect(container.querySelectorAll(".recharts-bar-rectangle")).toHaveLength(5)
+    expect(container.querySelectorAll(".recharts-bar-rectangle")).toHaveLength(8)
   })
 })

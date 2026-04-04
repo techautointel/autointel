@@ -38,7 +38,6 @@ from sqlalchemy import case, desc, func, select
 from app.modules.vehicles.models import (
     Apskritis,
     DaeStatusas,
-    Degalai,
     KategorijaKlase,
     ValdTipas,
     VehicleSnapshot,
@@ -49,6 +48,8 @@ if TYPE_CHECKING:
     from datetime import date
 
     from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.modules.vehicles.services import FuelCategory
 
 
 async def stats_total(
@@ -168,24 +169,103 @@ async def stats_by_category(
     )
 
 
+# fuel-category-derivation REQ-5 fixed bucket order — load-bearing: the
+# response items list MUST be returned in this exact order with all 8
+# items present, even when some buckets have zero rows in the snapshot.
+# Mirrors the precedence ladder in
+# :func:`app.modules.vehicles.services.compute_fuel_category` (T01) and
+# the SQL CASE-WHEN ladder in alembic revision ``f4f825345ec7`` (T03)
+# — chosen for visual stability of the chart (bars don't reshuffle
+# between snapshots as bucket counts cross each other). The 8-string
+# closed set is also enforced upstream by
+# :data:`app.modules.vehicles.services.FuelCategory` (mypy ``Literal``).
+_FUEL_CATEGORY_BUCKETS_ORDER: tuple[FuelCategory, ...] = (
+    "no_engine",
+    "electric",
+    "hybrid",
+    "diesel",
+    "petrol",
+    "petrol_gas",
+    "ice_unspecified",
+    "unknown",
+)
+
+
 async def stats_by_fuel(
     session: AsyncSession,
     snapshot_date: date,
 ) -> list[dict[str, Any]]:
-    """Per-``DEGALAI`` counts for ``snapshot_date`` (REQ-3).
+    """Per-``fuel_category`` counts for ``snapshot_date``
+    (fuel-category-derivation REQ-5).
 
-    Same shape as :func:`stats_by_category` — see its docstring for the
-    NULL-FK ``"Unknown"`` collapse rule.
+    Reshaped at fuel-category-derivation T06: the endpoint now groups by
+    the 8-bucket derived ``fuel_category`` column populated by
+    :func:`app.modules.vehicles.services.compute_fuel_category` (REQ-1)
+    and backfilled in-place by the T03 migration (REQ-3) — NOT by the
+    raw ``degalai_id`` lookup-FK. The lookup table itself is untouched
+    (still queryable via direct SQL by analysts) but the dashboard hot
+    path now reads the derived column directly — no JOIN to ``degalai``
+    on this endpoint.
+
+    Bucket order is FIXED — the items list is ALWAYS 8 entries long in
+    the ``_FUEL_CATEGORY_BUCKETS_ORDER`` order, including zero-count
+    buckets. This mirrors the stable-bucket pattern from
+    :func:`stats_by_age` so the chart can render 8 stable slots
+    regardless of the snapshot's distribution. Choosing fixed order
+    over count-desc keeps visual stability across snapshots (the
+    chart's bar positions don't reshuffle as buckets cross over each
+    other in count).
+
+    Single round-trip: one ``SELECT fuel_category, COUNT(*) ... GROUP
+    BY fuel_category`` query against ``vehicle_snapshots``. No JOINs —
+    the bucketing is purely over the materialized ``fuel_category``
+    column. Each result row is mapped to a dict keyed by
+    ``fuel_category`` / ``fuel_category_description_en`` (looked up
+    from the frozen ``_FUEL_CATEGORY_DESCRIPTIONS`` map) / ``count``;
+    missing buckets are post-padded with ``count=0``.
+
+    Defensive: any NULL ``fuel_category`` value (theoretically
+    impossible after T04's backfill since ``'unknown'`` is itself a
+    bucket, not NULL) collapses into the ``'unknown'`` bucket so the
+    response stays well-formed even if a future ingest skips writing
+    the column.
     """
 
-    return await _grouped_stats_with_lookup(
-        session,
-        snapshot_date,
-        lookup_model=Degalai,
-        fk_column=VehicleSnapshot.degalai_id,
-        code_key="degalai_code",
-        description_key="degalai_description_en",
+    # Avoid a hot-path circular import (services depends on stats's
+    # neighbour module ``models``; importing _FUEL_CATEGORY_DESCRIPTIONS
+    # at module top-level would risk pulling services into the import
+    # graph). Local import keeps stats.py importable in any context.
+    from app.modules.vehicles.services import _FUEL_CATEGORY_DESCRIPTIONS
+
+    row_count_col = func.count().label("row_count")
+    stmt = (
+        select(
+            VehicleSnapshot.fuel_category.label("fuel_category"),
+            row_count_col,
+        )
+        .where(VehicleSnapshot.snapshot_date == snapshot_date)
+        .group_by(VehicleSnapshot.fuel_category)
     )
+
+    result = await session.execute(stmt)
+    counts: dict[str, int] = dict.fromkeys(_FUEL_CATEGORY_BUCKETS_ORDER, 0)
+    for row in result.all():
+        # Defensive NULL collapse: a NULL ``fuel_category`` (post-T04
+        # this should never happen — the ``'unknown'`` bucket is the
+        # explicit catch-all) folds into ``'unknown'`` so the response
+        # stays well-formed.
+        bucket = row.fuel_category if row.fuel_category is not None else "unknown"
+        if bucket in counts:
+            counts[bucket] += int(row.row_count or 0)
+
+    return [
+        {
+            "fuel_category": label,
+            "fuel_category_description_en": _FUEL_CATEGORY_DESCRIPTIONS[label],
+            "count": counts[label],
+        }
+        for label in _FUEL_CATEGORY_BUCKETS_ORDER
+    ]
 
 
 async def stats_by_owner_type(

@@ -365,7 +365,7 @@
 
 ## T06 — Reshape `/stats/by-fuel` endpoint + frontend type update (REQ-5, REQ-6)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/stats.py` (modify — replace
     `stats_by_fuel`'s LEFT-JOIN-through-Degalai shape with a direct

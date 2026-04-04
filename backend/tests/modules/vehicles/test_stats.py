@@ -343,20 +343,57 @@ async def test_stats_by_category_returns_404_when_no_snapshots(
     assert response.json() == {"detail": "no snapshots ingested yet"}
 
 
-# REQ-3: populated → 200 with per-DEGALAI counts sorted desc.
+# REQ-5 (fuel-category-derivation): populated → 200 with per-fuel-category
+# counts. Endpoint groups by the derived ``fuel_category`` column (8-bucket
+# closed set) instead of the raw ``degalai_id`` lookup-FK. Items list MUST
+# always be 8 entries in the FIXED bucket order, including zero-count
+# buckets, mirroring the stable-bucket pattern from ``stats_by_age`` /
+# ``stats_by_powertrain`` / ``stats_by_emission_standard``.
+
+
+# Frozen bucket order — load-bearing: the response items list MUST be
+# returned in this exact order with all 8 items present. Mirrors
+# ``stats._FUEL_CATEGORY_BUCKETS_ORDER``. Reading the constant verbatim
+# here is intentional — if the production constant ever drifts, this
+# test fails and surfaces the mismatch.
+_FUEL_CATEGORY_BUCKETS_ORDER = (
+    "no_engine",
+    "electric",
+    "hybrid",
+    "diesel",
+    "petrol",
+    "petrol_gas",
+    "ice_unspecified",
+    "unknown",
+)
+
+# Canonical English descriptions per bucket — frozen at T01 of
+# fuel-category-derivation in ``services._FUEL_CATEGORY_DESCRIPTIONS``.
+# Asserted verbatim so the API contract surfaces drift loudly.
+_FUEL_CATEGORY_DESCRIPTIONS_EXPECTED = {
+    "no_engine": "No engine (trailer)",
+    "electric": "Pure electric",
+    "hybrid": "Hybrid",
+    "diesel": "Diesel",
+    "petrol": "Petrol",
+    "petrol_gas": "Petrol / gas",
+    "ice_unspecified": "ICE — fuel unspecified",
+    "unknown": "Unknown",
+}
 
 
 @pytest.mark.asyncio
-async def test_stats_by_fuel_returns_per_fuel_counts_after_ingest(
+async def test_stats_by_fuel_returns_per_fuel_category_counts_after_ingest(
     async_db_session: AsyncSession,
     http_client: AsyncClient,
 ) -> None:
-    """Populated fixture → 200 with per-fuel counts sorted desc.
+    """Populated fixture → 200 with per-fuel-category counts (REQ-5).
 
-    Fixture split: Dyzelinas = 5, Benzinas = 5 — tie. The endpoint MUST
-    still return both items with count 5; tie-breakers are unspecified by
-    the spec so we assert membership + counts, not strict order between
-    the two tied items.
+    Fixture split: 5 ``DEGALAI=Dyzelinas`` rows → ``diesel`` bucket and
+    5 ``DEGALAI=Benzinas`` rows → ``petrol`` bucket via
+    ``compute_fuel_category``'s precedence ladder. The remaining 6
+    buckets are EMPTY in this fixture and MUST appear with ``count=0`` —
+    fuel-category-derivation REQ-5 + design.md fixed-bucket-order rule.
     """
     from app.modules.vehicles.services import stream_ingest_legacy
 
@@ -374,19 +411,188 @@ async def test_stats_by_fuel_returns_per_fuel_counts_after_ingest(
     assert body["snapshot_date"] == "2026-01-01"
 
     items = body["items"]
-    assert len(items) == 2
+    # All 8 buckets included in fixed order — zero-count buckets appear
+    # with count=0 so the chart renders 8 stable slots regardless of
+    # snapshot state (REQ-5 + design § "Stats endpoint").
+    assert len(items) == 8
+    assert [item["fuel_category"] for item in items] == list(_FUEL_CATEGORY_BUCKETS_ORDER)
+
+    # Schema shape: every row has exactly 3 keys with the new field names.
+    # ``fuel_category_description_en`` is NON-nullable here because every
+    # one of the 8 buckets has a canonical description in
+    # ``_FUEL_CATEGORY_DESCRIPTIONS`` (REQ-5).
     for item in items:
         assert set(item.keys()) == {
-            "degalai_code",
-            "degalai_description_en",
+            "fuel_category",
+            "fuel_category_description_en",
             "count",
         }
-    by_code = {item["degalai_code"]: item["count"] for item in items}
-    assert by_code == {"Dyzelinas": 5, "Benzinas": 5}
-    # Counts sum to fixture size.
+        assert isinstance(item["fuel_category_description_en"], str)
+        assert (
+            item["fuel_category_description_en"]
+            == _FUEL_CATEGORY_DESCRIPTIONS_EXPECTED[item["fuel_category"]]
+        )
+
+    # Counts: the 5 Dyzelinas + 5 Benzinas fixture rows bucket to diesel
+    # + petrol respectively; everything else is empty.
+    by_bucket = {item["fuel_category"]: item["count"] for item in items}
+    assert by_bucket == {
+        "no_engine": 0,
+        "electric": 0,
+        "hybrid": 0,
+        "diesel": 5,
+        "petrol": 5,
+        "petrol_gas": 0,
+        "ice_unspecified": 0,
+        "unknown": 0,
+    }
     assert sum(item["count"] for item in items) == 10
-    # No Unknown bucket since fixture has no NULL FKs.
-    assert all(item["degalai_code"] != "Unknown" for item in items)
+
+
+@pytest.mark.asyncio
+async def test_stats_by_fuel_returns_8_bucket_distribution(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+    tmp_path,
+) -> None:
+    """Per-bucket regression (REQ-5 / REQ-6 acceptance): 8 fixture rows
+    each landing in a DISTINCT fuel_category bucket → response surfaces
+    all 8 buckets with count=1.
+
+    Builds an inline CSV with 8 hand-crafted rows, each engineered to
+    trigger exactly one branch of the precedence ladder. Confirms the
+    SQL ``GROUP BY fuel_category`` end-to-end correctly differentiates
+    every bucket via the live ingest path (which writes
+    ``fuel_category`` per ``compute_fuel_category``).
+    """
+    import csv
+
+    from app.modules.vehicles.services import stream_ingest_legacy
+
+    # Reuse the canonical 66-column header from ``sample-stats.csv`` so
+    # the inline fixture matches the schema the legacy ingest expects.
+    with _FIXTURE_PATH.open(encoding="utf-8", newline="") as f:
+        header_line = next(csv.reader(f))
+
+    csv_path = tmp_path / "by-fuel-8-buckets.csv"
+
+    # 8 rows, one per bucket. Each row sets only the columns required to
+    # trigger its target branch + the foreign-key minima the ingest
+    # auto-creates lookups for. ``KILMES_SALIS`` / ``DAE_STATUSAS`` /
+    # ``VALD_TIPAS`` / ``APSKRITIS`` set so the lookup-resolver path
+    # doesn't trip. ``GAMYBOS_METAI`` / ``RIDA`` / ``PIRM_REG_DATA*``
+    # left blank — irrelevant for the by-fuel test.
+    rows: list[dict[str, str]] = [
+        # Bucket 1: no_engine — KATEGORIJA_KLASE in (O1..O4).
+        {
+            "MARKE": "SCHMITZ",
+            "KOMERCINIS_PAV": "TRAILER",
+            "KATEGORIJA_KLASE": "O2",
+            # No DEGALAI / DARBINIS_TURIS — defaults to no_engine.
+            "DAE_STATUSAS": "T",
+            "KILMES_SALIS": "DEU",
+            "VALD_TIPAS": "Juridinis",
+            "APSKRITIS": "VIL",
+        },
+        # Bucket 2: electric — ELEKTRINE_TP=Y.
+        {
+            "MARKE": "TESLA",
+            "KOMERCINIS_PAV": "MODEL3",
+            "KATEGORIJA_KLASE": "M1",
+            "ELEKTRINE_TP": "Y",
+            "DAE_STATUSAS": "T",
+            "KILMES_SALIS": "USA",
+            "VALD_TIPAS": "Fizinis",
+            "APSKRITIS": "VIL",
+        },
+        # Bucket 3: hybrid — HIBRIDINES_TP_KATEGORIJA non-null.
+        {
+            "MARKE": "TOYOTA",
+            "KOMERCINIS_PAV": "PRIUS",
+            "KATEGORIJA_KLASE": "M1",
+            "HIBRIDINES_TP_KATEGORIJA": "NOVC-HEV",
+            "DAE_STATUSAS": "T",
+            "KILMES_SALIS": "JPN",
+            "VALD_TIPAS": "Fizinis",
+            "APSKRITIS": "VIL",
+        },
+        # Bucket 4: diesel — DEGALAI=Dyzelinas, no other signals.
+        {
+            "MARKE": "VW",
+            "KOMERCINIS_PAV": "PASSAT",
+            "KATEGORIJA_KLASE": "M1",
+            "DEGALAI": "Dyzelinas",
+            "DAE_STATUSAS": "T",
+            "KILMES_SALIS": "DEU",
+            "VALD_TIPAS": "Fizinis",
+            "APSKRITIS": "VIL",
+        },
+        # Bucket 5: petrol — DEGALAI=Benzinas.
+        {
+            "MARKE": "RENAULT",
+            "KOMERCINIS_PAV": "CLIO",
+            "KATEGORIJA_KLASE": "M1",
+            "DEGALAI": "Benzinas",
+            "DAE_STATUSAS": "T",
+            "KILMES_SALIS": "FRA",
+            "VALD_TIPAS": "Fizinis",
+            "APSKRITIS": "VIL",
+        },
+        # Bucket 6: petrol_gas — DEGALAI substring matches "Dujos".
+        {
+            "MARKE": "DACIA",
+            "KOMERCINIS_PAV": "DUSTER",
+            "KATEGORIJA_KLASE": "M1",
+            "DEGALAI": "Suskystintos_dujos",
+            "DAE_STATUSAS": "T",
+            "KILMES_SALIS": "ROU",
+            "VALD_TIPAS": "Fizinis",
+            "APSKRITIS": "VIL",
+        },
+        # Bucket 7: ice_unspecified — DARBINIS_TURIS > 0, no clean DEGALAI.
+        {
+            "MARKE": "LADA",
+            "KOMERCINIS_PAV": "NIVA",
+            "KATEGORIJA_KLASE": "M1",
+            "DARBINIS_TURIS": "1690",
+            # No DEGALAI / no electric / no hybrid signal.
+            "DAE_STATUSAS": "T",
+            "KILMES_SALIS": "RUS",
+            "VALD_TIPAS": "Fizinis",
+            "APSKRITIS": "VIL",
+        },
+        # Bucket 8: unknown — no signals at all (just the FK minima).
+        {
+            "MARKE": "MYSTERY",
+            "KOMERCINIS_PAV": "MACHINE",
+            "KATEGORIJA_KLASE": "M1",
+            "DAE_STATUSAS": "T",
+            "KILMES_SALIS": "XXX",
+            "VALD_TIPAS": "Fizinis",
+            "APSKRITIS": "VIL",
+        },
+    ]
+    with csv_path.open("w", encoding="utf-8", newline="") as f:
+        writer = csv.writer(f, quoting=csv.QUOTE_MINIMAL)
+        writer.writerow(header_line)
+        for overrides in rows:
+            writer.writerow([overrides.get(col, "") for col in header_line])
+
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await stream_ingest_legacy(
+        async_db_session, csv_path=csv_path, snapshot_date=date(2026, 1, 1)
+    )
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_BY_FUEL)
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    items = body["items"]
+    assert len(items) == 8
+    by_bucket = {item["fuel_category"]: item["count"] for item in items}
+    # Every bucket has exactly 1 row from the inline fixture.
+    assert by_bucket == dict.fromkeys(_FUEL_CATEGORY_BUCKETS_ORDER, 1)
 
 
 # REQ-7: empty DB → 404 + byte-exact body for /stats/by-fuel.

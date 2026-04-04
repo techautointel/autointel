@@ -18,29 +18,37 @@ import {
   dashboardStatsByAgeQueryOptions,
   dashboardStatsByCategoryQueryOptions,
   dashboardStatsByCountyQueryOptions,
+  dashboardStatsByEmissionStandardQueryOptions,
   dashboardStatsByFuelQueryOptions,
   dashboardStatsByOwnerTypeQueryOptions,
+  dashboardStatsByPowertrainQueryOptions,
   dashboardStatsQueryKeyPrefix,
   dashboardStatsTotalQueryOptions,
   DashboardEmptyError,
   dashboardSnapshotPointerQueryOptions,
   DashboardNetworkError,
   DashboardUnauthorizedError,
+  type EmissionStandardStatItem,
   fetchSnapshotPointer,
   fetchStatsByAge,
   fetchStatsByCategory,
   fetchStatsByCounty,
+  fetchStatsByEmissionStandard,
   fetchStatsByFuel,
   fetchStatsByOwnerType,
+  fetchStatsByPowertrain,
   fetchStatsTotal,
   type FuelStatItem,
   type LatestSnapshotPointer,
   type OwnerTypeStatItem,
+  type PowertrainStatItem,
   type StatsByAge,
   type StatsByCategory,
   type StatsByCounty,
+  type StatsByEmissionStandard,
   type StatsByFuel,
   type StatsByOwnerType,
+  type StatsByPowertrain,
   type StatsTotal,
 } from "./dashboard"
 
@@ -95,11 +103,14 @@ const endpoints: EndpointCase[] = [
     name: "fetchStatsByFuel",
     url: "/api/v1/vehicles/stats/by-fuel",
     fetcher: fetchStatsByFuel,
+    // fuel-category-derivation REQ-5 reshape: items are now keyed by the
+    // derived 8-bucket `fuel_category` enum, NOT the raw `DEGALAI` code.
+    // `fuel_category_description_en` is non-nullable.
     samplePayload: {
       snapshot_date: "2026-01-01",
       items: [
-        { degalai_code: "Dyzelinas", degalai_description_en: null, count: 5 },
-        { degalai_code: "Benzinas", degalai_description_en: null, count: 5 },
+        { fuel_category: "diesel", fuel_category_description_en: "Diesel", count: 5 },
+        { fuel_category: "petrol", fuel_category_description_en: "Petrol", count: 5 },
       ],
     },
   },
@@ -141,6 +152,38 @@ const endpoints: EndpointCase[] = [
         { age_bucket: "16-20", count: 0 },
         { age_bucket: ">20", count: 0 },
         { age_bucket: "unknown", count: 0 },
+      ],
+    },
+  },
+  {
+    name: "fetchStatsByPowertrain",
+    url: "/api/v1/vehicles/stats/by-powertrain",
+    fetcher: fetchStatsByPowertrain,
+    samplePayload: {
+      snapshot_date: "2026-01-01",
+      items: [
+        { powertrain: "BEV", count: 1 },
+        { powertrain: "Hybrid", count: 2 },
+        { powertrain: "ICE", count: 7 },
+        { powertrain: "Unknown", count: 0 },
+      ],
+    },
+  },
+  {
+    name: "fetchStatsByEmissionStandard",
+    url: "/api/v1/vehicles/stats/by-emission-standard",
+    fetcher: fetchStatsByEmissionStandard,
+    samplePayload: {
+      snapshot_date: "2026-01-01",
+      items: [
+        { emission_standard: "Euro 1", count: 0 },
+        { emission_standard: "Euro 2", count: 0 },
+        { emission_standard: "Euro 3", count: 1 },
+        { emission_standard: "Euro 4", count: 2 },
+        { emission_standard: "Euro 5", count: 3 },
+        { emission_standard: "Euro 6", count: 4 },
+        { emission_standard: "Other", count: 0 },
+        { emission_standard: "Unknown", count: 0 },
       ],
     },
   },
@@ -302,6 +345,18 @@ describe("stats *QueryOptions() factories", () => {
       expectedKey: ["vehicles", "stats", "by-age"],
       expectedUrl: "/api/v1/vehicles/stats/by-age",
     },
+    {
+      name: "dashboardStatsByPowertrainQueryOptions",
+      factory: dashboardStatsByPowertrainQueryOptions,
+      expectedKey: ["vehicles", "stats", "by-powertrain"],
+      expectedUrl: "/api/v1/vehicles/stats/by-powertrain",
+    },
+    {
+      name: "dashboardStatsByEmissionStandardQueryOptions",
+      factory: dashboardStatsByEmissionStandardQueryOptions,
+      expectedKey: ["vehicles", "stats", "by-emission-standard"],
+      expectedUrl: "/api/v1/vehicles/stats/by-emission-standard",
+    },
   ]
 
   it.each(cases)(
@@ -387,6 +442,10 @@ describe("public type surface", () => {
     expectTypeOf(fetchStatsByOwnerType).returns.resolves.toEqualTypeOf<StatsByOwnerType>()
     expectTypeOf(fetchStatsByCounty).returns.resolves.toEqualTypeOf<StatsByCounty>()
     expectTypeOf(fetchStatsByAge).returns.resolves.toEqualTypeOf<StatsByAge>()
+    expectTypeOf(fetchStatsByPowertrain).returns.resolves.toEqualTypeOf<StatsByPowertrain>()
+    expectTypeOf(
+      fetchStatsByEmissionStandard,
+    ).returns.resolves.toEqualTypeOf<StatsByEmissionStandard>()
   })
 
   it("item-row interfaces match the documented snake_case wire shape", () => {
@@ -398,8 +457,8 @@ describe("public type surface", () => {
       count: 1,
     }
     const fuel: FuelStatItem = {
-      degalai_code: "Dyzelinas",
-      degalai_description_en: null,
+      fuel_category: "diesel",
+      fuel_category_description_en: "Diesel",
       count: 1,
     }
     const owner: OwnerTypeStatItem = { vald_tipas_code: "Fizinis", count: 1 }
@@ -409,11 +468,43 @@ describe("public type surface", () => {
       count: 1,
     }
     const age: AgeStatItem = { age_bucket: "<3 yrs", count: 0 }
+    const powertrain: PowertrainStatItem = { powertrain: "BEV", count: 1 }
+    const emission: EmissionStandardStatItem = { emission_standard: "Euro 6", count: 4 }
 
     expect(cat.kategorija_klase_code).toBe("M1")
-    expect(fuel.degalai_code).toBe("Dyzelinas")
+    expect(fuel.fuel_category).toBe("diesel")
     expect(owner.vald_tipas_code).toBe("Fizinis")
     expect(county.apskritis_code).toBe("VIL")
     expect(age.age_bucket).toBe("<3 yrs")
+    expect(powertrain.powertrain).toBe("BEV")
+    expect(emission.emission_standard).toBe("Euro 6")
+  })
+})
+
+// -- T04 acceptance: prefix-match for shared Retry button -------------------
+
+describe("T04 — by-powertrain / by-emission-standard queryOptions", () => {
+  it("dashboardStatsByPowertrainQueryOptions().queryKey starts with dashboardStatsQueryKeyPrefix", () => {
+    const opts = dashboardStatsByPowertrainQueryOptions()
+    const key = opts.queryKey as readonly unknown[]
+    expect(key.slice(0, dashboardStatsQueryKeyPrefix.length)).toEqual(
+      Array.from(dashboardStatsQueryKeyPrefix),
+    )
+  })
+
+  it("dashboardStatsByEmissionStandardQueryOptions().queryKey starts with dashboardStatsQueryKeyPrefix", () => {
+    const opts = dashboardStatsByEmissionStandardQueryOptions()
+    const key = opts.queryKey as readonly unknown[]
+    expect(key.slice(0, dashboardStatsQueryKeyPrefix.length)).toEqual(
+      Array.from(dashboardStatsQueryKeyPrefix),
+    )
+  })
+
+  it("fetchStatsByPowertrain is a function", () => {
+    expect(typeof fetchStatsByPowertrain).toBe("function")
+  })
+
+  it("fetchStatsByEmissionStandard is a function", () => {
+    expect(typeof fetchStatsByEmissionStandard).toBe("function")
   })
 })

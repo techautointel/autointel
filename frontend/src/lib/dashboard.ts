@@ -62,14 +62,29 @@ export interface StatsByCategory {
   items: CategoryStatItem[]
 }
 
-/** Row in `StatsByFuel.items`. */
+/**
+ * Row in `StatsByFuel.items`. fuel-category-derivation REQ-5 reshape:
+ * fields renamed from raw-`DEGALAI`-keyed (`degalai_code` /
+ * `degalai_description_en`) to derived 8-bucket `fuel_category` (one of
+ * `no_engine`, `electric`, `hybrid`, `diesel`, `petrol`, `petrol_gas`,
+ * `ice_unspecified`, `unknown`). `fuel_category_description_en` is now
+ * `string` (non-nullable) — every bucket has a canonical English-prose
+ * description sourced from the backend's `_FUEL_CATEGORY_DESCRIPTIONS`
+ * map. Mirrors the backend Pydantic `FuelStatItem` shape.
+ */
 export interface FuelStatItem {
-  degalai_code: string
-  degalai_description_en: string | null
+  fuel_category: string
+  fuel_category_description_en: string
   count: number
 }
 
-/** `GET /api/v1/vehicles/stats/by-fuel` 200 body. */
+/**
+ * `GET /api/v1/vehicles/stats/by-fuel` 200 body. `items` is ALWAYS 8
+ * elements long, in the FIXED bucket order `no_engine`, `electric`,
+ * `hybrid`, `diesel`, `petrol`, `petrol_gas`, `ice_unspecified`,
+ * `unknown`, including zero-count buckets — same convention as
+ * `StatsByAge` / `StatsByPowertrain` / `StatsByEmissionStandard`.
+ */
 export interface StatsByFuel {
   snapshot_date: string
   items: FuelStatItem[]
@@ -120,6 +135,47 @@ export interface AgeStatItem {
 export interface StatsByAge {
   snapshot_date: string
   items: AgeStatItem[]
+}
+
+/**
+ * Row in `StatsByPowertrain.items`. The `powertrain` label IS the
+ * semantic identifier — no separate code/description axis. Always one of
+ * the FIXED 4 labels: `BEV`, `Hybrid`, `ICE`, `Unknown`.
+ */
+export interface PowertrainStatItem {
+  powertrain: string
+  count: number
+}
+
+/**
+ * `GET /api/v1/vehicles/stats/by-powertrain` 200 body. `items` is ALWAYS
+ * 4 elements long, in the FIXED order `BEV`, `Hybrid`, `ICE`, `Unknown`,
+ * including zero-count buckets — same convention as `StatsByAge`.
+ */
+export interface StatsByPowertrain {
+  snapshot_date: string
+  items: PowertrainStatItem[]
+}
+
+/**
+ * Row in `StatsByEmissionStandard.items`. The `emission_standard` label
+ * IS the semantic identifier — no separate code/description axis. Always
+ * one of the FIXED 8 labels: `Euro 1`..`Euro 6`, `Other`, `Unknown`.
+ */
+export interface EmissionStandardStatItem {
+  emission_standard: string
+  count: number
+}
+
+/**
+ * `GET /api/v1/vehicles/stats/by-emission-standard` 200 body. `items` is
+ * ALWAYS 8 elements long, in the FIXED order `Euro 1`, `Euro 2`, `Euro 3`,
+ * `Euro 4`, `Euro 5`, `Euro 6`, `Other`, `Unknown`, including zero-count
+ * buckets — same convention as `StatsByAge`.
+ */
+export interface StatsByEmissionStandard {
+  snapshot_date: string
+  items: EmissionStandardStatItem[]
 }
 
 // -- Error classes -----------------------------------------------------------
@@ -202,6 +258,8 @@ const URL_STATS_BY_FUEL = "/api/v1/vehicles/stats/by-fuel"
 const URL_STATS_BY_OWNER_TYPE = "/api/v1/vehicles/stats/by-owner-type"
 const URL_STATS_BY_COUNTY = "/api/v1/vehicles/stats/by-county"
 const URL_STATS_BY_AGE = "/api/v1/vehicles/stats/by-age"
+const URL_STATS_BY_POWERTRAIN = "/api/v1/vehicles/stats/by-powertrain"
+const URL_STATS_BY_EMISSION_STANDARD = "/api/v1/vehicles/stats/by-emission-standard"
 
 // -- Public fetch functions --------------------------------------------------
 
@@ -233,6 +291,14 @@ export async function fetchStatsByAge(): Promise<StatsByAge> {
   return fetchJson<StatsByAge>(URL_STATS_BY_AGE)
 }
 
+export async function fetchStatsByPowertrain(): Promise<StatsByPowertrain> {
+  return fetchJson<StatsByPowertrain>(URL_STATS_BY_POWERTRAIN)
+}
+
+export async function fetchStatsByEmissionStandard(): Promise<StatsByEmissionStandard> {
+  return fetchJson<StatsByEmissionStandard>(URL_STATS_BY_EMISSION_STANDARD)
+}
+
 // -- Cache-key constants -----------------------------------------------------
 
 /**
@@ -253,6 +319,12 @@ const dashboardStatsByFuelQueryKey = ["vehicles", "stats", "by-fuel"] as const
 const dashboardStatsByOwnerTypeQueryKey = ["vehicles", "stats", "by-owner-type"] as const
 const dashboardStatsByCountyQueryKey = ["vehicles", "stats", "by-county"] as const
 const dashboardStatsByAgeQueryKey = ["vehicles", "stats", "by-age"] as const
+const dashboardStatsByPowertrainQueryKey = ["vehicles", "stats", "by-powertrain"] as const
+const dashboardStatsByEmissionStandardQueryKey = [
+  "vehicles",
+  "stats",
+  "by-emission-standard",
+] as const
 
 // -- Retry predicate ---------------------------------------------------------
 
@@ -333,6 +405,24 @@ export function dashboardStatsByAgeQueryOptions() {
   return queryOptions<StatsByAge, Error>({
     queryKey: dashboardStatsByAgeQueryKey as unknown as string[],
     queryFn: fetchStatsByAge,
+    staleTime: 30_000,
+    retry: dashboardRetry,
+  })
+}
+
+export function dashboardStatsByPowertrainQueryOptions() {
+  return queryOptions<StatsByPowertrain, Error>({
+    queryKey: dashboardStatsByPowertrainQueryKey as unknown as string[],
+    queryFn: fetchStatsByPowertrain,
+    staleTime: 30_000,
+    retry: dashboardRetry,
+  })
+}
+
+export function dashboardStatsByEmissionStandardQueryOptions() {
+  return queryOptions<StatsByEmissionStandard, Error>({
+    queryKey: dashboardStatsByEmissionStandardQueryKey as unknown as string[],
+    queryFn: fetchStatsByEmissionStandard,
     staleTime: 30_000,
     retry: dashboardRetry,
   })

@@ -37,6 +37,7 @@
 - T02 attempt 1 — PASS
 - T03 attempt 1 — PASS
 - T05 attempt 1 — PASS
+- T06 attempt 1 — PASS
 
 ### T01 notes
 
@@ -241,7 +242,79 @@
 
 ### T06 notes
 
-- (empty)
+- **Backend reshape.** `stats_by_fuel` in `backend/app/modules/vehicles/stats.py`
+  was rewritten from a `LEFT JOIN degalai` lookup-keyed `GROUP BY` to a direct
+  `GROUP BY VehicleSnapshot.fuel_category` (no joins on the hot path). Items
+  list is ALWAYS 8 entries in fixed `_FUEL_CATEGORY_BUCKETS_ORDER` order
+  (no_engine, electric, hybrid, diesel, petrol, petrol_gas, ice_unspecified,
+  unknown) — chose fixed order over count-desc to mirror the
+  `stats_by_age` / `stats_by_powertrain` / `stats_by_emission_standard`
+  precedent and keep visual stability of the chart across snapshots
+  (REQ-5 design § "Stats endpoint"). Zero-count buckets included.
+  `fuel_category_description_en` populated from
+  `services._FUEL_CATEGORY_DESCRIPTIONS` after the SQL returns
+  (canonical English-prose strings frozen at T01).
+- **Schema reshape.** `FuelStatItem` field set changed from
+  `{degalai_code: str, degalai_description_en: str | None, count: int}`
+  to `{fuel_category: str, fuel_category_description_en: str, count: int}`.
+  `description_en` is now non-nullable since every bucket has a canonical
+  description. `StatsByFuel.items` envelope unchanged in shape — only
+  the row schema's fields differ.
+- **Routes docstring.** `get_stats_by_fuel` docstring updated with a one-line
+  fuel-category-derivation REQ-5 reshape note. No code change in the route
+  handler — `FuelStatItem(**row)` construction works against the new dict
+  keys returned by the helper.
+- **Tests updated/added.** Replaced
+  `test_stats_by_fuel_returns_per_fuel_counts_after_ingest` with
+  `test_stats_by_fuel_returns_per_fuel_category_counts_after_ingest`
+  (asserts new field names + 8-bucket fixed order + verbatim
+  `_FUEL_CATEGORY_DESCRIPTIONS` mapping). Added
+  `test_stats_by_fuel_returns_8_bucket_distribution` per-bucket regression:
+  inline 8-row CSV fixture (one row engineered per bucket via the
+  precedence ladder) → response surfaces all 8 buckets with count=1
+  each. End-to-end ingest path → SQL `GROUP BY fuel_category` → API
+  response.
+- **Frontend rename cascade.** `FuelStatItem` interface in
+  `frontend/src/lib/dashboard.ts` updated; `description_en` is now `string`
+  (non-nullable). 3 sites consume the type directly:
+  - `lib/dashboard.test.ts` (sample payload + type-shape assertion)
+  - `components/FleetOverview/FuelChart.tsx` (data mapping line — pure
+    surgical rename; preserved the parallel session's styling changes
+    via targeted Edit, not Write)
+  - `components/FleetOverview/FuelChart.test.tsx` (8-row test input
+    instead of the prior 5-row to mirror the new 8-bucket contract)
+  Two route-level test files also reference the old field names in
+  fixture payloads (NOT touched by parallel work):
+  `routes/_layout/-fleet-overview-flow.test.tsx` and
+  `routes/_layout/-index.test.tsx`. Updated their `BY_FUEL_PAYLOAD`
+  literals to the 8-bucket fixed-order shape; surgical edits avoided
+  the parallel session's POWERTRAIN / EMISSION_STANDARD additions.
+- **Boundary conflict mitigation.** Per the orchestrator's CRITICAL
+  warning, the parallel `fleet-overview-emissions-widgets` session's
+  un-staged changes were NOT touched: `FuelChart.tsx`'s parallel
+  styling diff (theme tokens, formatTick helper) preserved verbatim
+  via targeted `Edit` rather than `Write`; only the data-mapping line
+  (`item.degalai_description_en ?? item.degalai_code` →
+  `item.fuel_category_description_en`) and the file's leading comment
+  block were touched. Verified the parallel diff did NOT touch the
+  same lines via `git diff` inspection BEFORE editing.
+- **Gate.** `make check-backend` GREEN (829 passed = 828 baseline + 1 new
+  test; ruff / ruff format / mypy / vulture / deptry / pytest --cov all
+  pass). `make check-frontend` GREEN (188 passed across 26 test files;
+  eslint / prettier --check / tsc / knip / vitest all pass — jsdom CSS
+  parse warnings are noise from Chakra Card recipes and not test
+  failures).
+- **Surprise.** mypy initially flagged
+  `_FUEL_CATEGORY_DESCRIPTIONS[label]` as an invalid index because
+  `_FUEL_CATEGORY_BUCKETS_ORDER` was typed `tuple[str, ...]` while the
+  dict's keys are the closed-set `FuelCategory` `Literal`. Fixed by
+  importing the `FuelCategory` alias under `TYPE_CHECKING` and
+  retyping the constant as `tuple[FuelCategory, ...]`. The closed-set
+  type now propagates through the comprehension without a runtime
+  cast.
+- **Ruff format follow-up.** The newly-added `tmp_path` parameter on
+  `test_stats_by_fuel_returns_8_bucket_distribution` triggered a
+  one-pass reformat of the test file (no semantic change).
 
 ### T07 notes
 

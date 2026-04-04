@@ -181,20 +181,42 @@ class StatsByCategory(BaseModel):
 
 
 class FuelStatItem(BaseModel):
-    """One row in ``StatsByFuel.items`` (REQ-3)."""
+    """One row in ``StatsByFuel.items`` (fuel-category-derivation REQ-5).
+
+    Reshaped from the original ``DEGALAI``-keyed envelope (``degalai_code`` /
+    ``degalai_description_en``) to the derived 8-bucket
+    ``fuel_category`` enum from
+    :func:`app.modules.vehicles.services.compute_fuel_category`. The 8
+    bucket strings are a closed set: ``no_engine``, ``electric``,
+    ``hybrid``, ``diesel``, ``petrol``, ``petrol_gas``,
+    ``ice_unspecified``, ``unknown``.
+
+    ``fuel_category_description_en`` is NON-nullable: every bucket has a
+    canonical English-prose description sourced verbatim from
+    ``services._FUEL_CATEGORY_DESCRIPTIONS``. This drops the prior
+    ``str | None`` shape of :class:`CategoryStatItem` because the lookup
+    table doesn't apply here — the description is a frozen string keyed
+    on the bucket name.
+    """
 
     model_config = ConfigDict(from_attributes=True)
 
-    degalai_code: str
-    degalai_description_en: str | None
+    fuel_category: str
+    fuel_category_description_en: str
     count: int
 
 
 class StatsByFuel(BaseModel):
-    """Response body of ``GET /vehicles/stats/by-fuel`` (REQ-3).
+    """Response body of ``GET /vehicles/stats/by-fuel``
+    (fuel-category-derivation REQ-5).
 
-    Per-``DEGALAI`` counts for the resolved snapshot, sorted desc by
-    ``count``. Same ``Unknown``-bucket rule as :class:`StatsByCategory`.
+    Per-``fuel_category`` counts for the resolved snapshot. The items
+    list is ALWAYS 8 entries long in the FIXED bucket order
+    ``["no_engine", "electric", "hybrid", "diesel", "petrol",
+    "petrol_gas", "ice_unspecified", "unknown"]`` — zero-count buckets
+    ARE INCLUDED so the client renders a stable 8-slot chart without
+    padding the response on the frontend (mirrors the ``StatsByAge``
+    precedent).
     """
 
     model_config = ConfigDict(from_attributes=True)

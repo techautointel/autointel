@@ -293,7 +293,17 @@ async def get_stats_by_fuel(
     user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
     session: AsyncSession = Depends(get_db),
 ) -> StatsByFuel:
-    """REQ-3: per-``DEGALAI`` counts for the resolved snapshot.
+    """REQ-3: per-fuel counts for the resolved snapshot.
+
+    fuel-category-derivation REQ-5 reshape: this endpoint groups by the
+    derived ``fuel_category`` 8-bucket column (populated by
+    :func:`app.modules.vehicles.services.compute_fuel_category` and
+    backfilled by alembic ``f4f825345ec7``) instead of the raw
+    ``degalai_id`` lookup-FK. Items are always 8 entries in fixed order
+    including zero-count buckets — see :class:`StatsByFuel`. Original
+    fleet-overview-dashboard REQ-3 contract preserved at the route
+    boundary (auth + empty-DB-404); response shape changed in lockstep
+    with the schema reshape per fuel-category-derivation REQ-5.
 
     Same envelope shape and empty-DB-404 contract as
     :func:`get_stats_by_category` — see its docstring for the contract
