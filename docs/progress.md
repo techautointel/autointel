@@ -260,3 +260,13 @@
 - 2026-04-28T00:25Z  dashboard-brand-model  ALL  DESIGN-REVIEW  invoking design-reviewer iter=1 (dev servers up)
 - 2026-04-28T00:50Z  dashboard-brand-model  ALL  DESIGN-REVIEW  NEEDS-WORK 7 fixes (iter 1)
 - 2026-04-28T00:50Z  dashboard-brand-model  Tdesign-1  IMPL  invoking implementer (7 design fixes; pragmatic Fix 6b uses vehicle-count + amends frozen tooltip wording)
+- 2026-04-28T07:30Z  dashboard-brand-model  Tdesign-1  IMPL  done — 7 fixes across 13 files; YearChart hero promotion + 3 horizontal flips; Welcome line removed from brand-model.tsx only; Fix 6 frozen-string amended to "vehicles combined" (backend ships vehicle count); make check-frontend GREEN
+- 2026-04-28T07:30Z  dashboard-brand-model  ALL  DESIGN-REVIEW  invoking design-reviewer iter=2 (cap)
+- 2026-04-28T07:30Z  dashboard-brand-model  ALL  DESIGN-REVIEW CAPPED  NEEDS-WORK iter 2 — 6/7 fixes resolved, 1 partial (pagination wired-but-not-connected)
+- 2026-04-28T07:35Z  dashboard-brand-model  Tdesign-1-followup  IMPL  pagination Prev/Next callbacks wired in route file (orchestrator surgical edit; 1 file, 5 lines); 10/10 route tests pass
+- 2026-04-28T07:35Z  dashboard-brand-model  LOOP  DONE  T01–T15 + Tcleanup-1 + Tdesign-1; design-review CAPPED iter 2 with 7 human-follow-up cosmetic items
+- 2026-04-28T07:35Z  CHAIN  PROGRESS  3/6 specs DONE; 3/6 plan-ready not-started: dashboard-regional · dashboard-age-mileage · dashboard-import-origins
+- 2026-04-28T07:35Z  dashboard-regional  LOOP  STARTED  17 tasks including Leaflet GeoJSON vendoring
+- 2026-04-28T07:40Z  dashboard-regional  T01  IMPL  invoking implementer (regional.py + /stats/by-region county granularity)
+- 2026-04-28T07:55Z  dashboard-regional  T01  BLOCKED→UNBLOCKED  /stats/by-region collided with dashboard-brand-model T06; orchestrator re-prefixed regional spec URLs to /stats/regional/* and renamed schemas; re-invoking implementer
+- 2026-04-28T07:55Z  dashboard-regional  T01  IMPL  invoking implementer (regional.py + /stats/regional/by-region county granularity)

@@ -54,7 +54,6 @@ import { ModelsChart } from "@/components/BrandModel/ModelsChart"
 import { RegionChart } from "@/components/BrandModel/RegionChart"
 import { ResultsTable } from "@/components/BrandModel/ResultsTable"
 import { YearChart } from "@/components/BrandModel/YearChart"
-import { useAuth } from "@/hooks/useAuth"
 import { brandModelSearchSchema, useBrandModelFilters } from "@/hooks/useBrandModelFilters"
 import {
   brandModelQueryKeyPrefix,
@@ -118,8 +117,7 @@ export const Route = createFileRoute("/_layout/brand-model")({
 
 export function BrandModelPage() {
   const queryClient = useQueryClient()
-  const { user } = useAuth()
-  const { filters: search } = useBrandModelFilters()
+  const { filters: search, setFilter } = useBrandModelFilters()
 
   // The filter object passed to widget queries is the URL search projected
   // onto the 7-axis `BrandModelFilters` shape (omit pagination keys).
@@ -261,16 +259,25 @@ export function BrandModelPage() {
             <FilterPanel />
           </Box>
 
-          {/* Right: 6-widget grid + results table */}
+          {/* Right: 6-widget grid + results table.
+           * Tdesign-1 Fix 5 layout: YearChart promoted to a full-width
+           * hero row above the 2-col grid so its 31 X-axis year ticks
+           * have horizontal real estate to render without -60° rotation
+           * (otherwise the labels stack into illegible diagonal mush at
+           * lg-2 column width). */}
           <VStack flex={1} align="stretch" gap={4}>
             <BrandsChart data={topBrands} />
+            <YearChart data={byYear} />
             <SimpleGrid columns={{ base: 1, lg: 2 }} gap={4}>
               <ModelsChart data={topModels} />
-              <YearChart data={byYear} />
               <RegionChart data={byRegion} />
               <FuelChart data={byFuel} />
             </SimpleGrid>
-            <ResultsTable data={searchPage} />
+            <ResultsTable
+              data={searchPage}
+              onPrev={() => setFilter({ cursor: Math.max(1, searchPage.page - 1) })}
+              onNext={() => setFilter({ cursor: searchPage.page + 1 })}
+            />
           </VStack>
         </HStack>
       </VStack>
@@ -280,11 +287,6 @@ export function BrandModelPage() {
   return (
     <Container as="main" maxW="full" p={0}>
       <VStack align="stretch" gap={6}>
-        {user?.email && (
-          <Text fontSize="lg" color="ui.text.secondary">
-            Welcome, {user.email}
-          </Text>
-        )}
         {dashboardBody}
       </VStack>
     </Container>

@@ -104,3 +104,93 @@
 ### Summary line
 
 NEEDS-WORK — page renders all 6 widgets with valid data and clean a11y/console/network gates, but is missing the row-count badge and pagination (frozen-string + REQ-12 violations), bottom-row charts have unreadable rotated tick labels (§6), tooltip duplicates the category label and uses an off-spec `n` value (§6 + frozen-string), and the Other-bar fill uses a Chakra-default-palette token (`gray.400`) instead of the project's `ui.text.muted` per the §10 hard rule.
+
+## Iteration 2 — 2026-04-28T04:14Z (CAP)
+
+**iteration=2** (cap reached — no Tdesign-2 will be proposed)
+
+**Verdict**: NEEDS-WORK CAPPED
+
+One regression discovered (Fix 2 pagination Next/Prev wiring), 6 of 7 iter-1 fixes resolved cleanly. Outstanding items become **HUMAN FOLLOW-UP**.
+
+**Routes reviewed**:
+- `/brand-model` (desktop 1440×900) — screenshots:
+  - `docs/specs/dashboard-brand-model/design-review/brand-model-desktop-iter2.png` (top: H1 + Filters + Top brands hero)
+  - `docs/specs/dashboard-brand-model/design-review/brand-model-row2-iter2.png` (Year hero tail + Top models / Region row)
+  - `docs/specs/dashboard-brand-model/design-review/brand-model-row3-iter2.png` (Fuel chart + Search results table head)
+  - `docs/specs/dashboard-brand-model/design-review/brand-model-pagination-iter2.png` (results table tail + Prev/Next)
+  - `docs/specs/dashboard-brand-model/design-review/brand-model-tooltip-other-iter2.png` (Other-bar tooltip on Top brands)
+  - `docs/specs/dashboard-brand-model/design-review/brand-model-filtered-iter2.png` (filtered: `?brand=BMW`)
+
+### Deterministic gates
+
+- **axe-core violations**: 0 (critical: 0, serious: 0). Clean.
+- **Console errors**: 0 (filtered messages: only the standard DOM warning, no application errors).
+- **Network — 9 endpoints all 200 / `application/json`**:
+  | Endpoint | Status | Latency (ms) | Items |
+  |---|---|---|---|
+  | `/api/v1/vehicles/snapshots/latest` | 200 | 119 | (object) |
+  | `/api/v1/vehicles/brands?prefix=B&limit=10` | 200 | 727 | 10 |
+  | `/api/v1/vehicles/models?brand=BMW&limit=10` | 200 | 284 | 10 |
+  | `/api/v1/vehicles/stats/top-brands` | 200 | 695 | 21 |
+  | `/api/v1/vehicles/stats/top-models` | 200 | 967 | 16 |
+  | `/api/v1/vehicles/stats/by-year` | 200 | 412 | 31 |
+  | `/api/v1/vehicles/stats/by-region` | 200 | 138 | 16 |
+  | `/api/v1/vehicles/stats/by-fuel` | 200 | 336 | 8 |
+  | `/api/v1/vehicles/search?page_size=25` | 200 | 760 | 25 (total: 2,333,665) |
+- **Contrast spot-checks**:
+  - H1 `rgb(15, 23, 42)` = `ui.text.primary` (#0F172A) on `ui.background` — 20.8:1 ✓
+  - Row-count badge `rgb(100, 116, 139)` = `ui.text.secondary` (#64748B), `font-variant-numeric: tabular-nums` ✓
+  - "Showing 1-25 of N" same `ui.text.secondary` 4.55:1 ✓ (AA pass)
+- **Other-bar fill computed**: `rgb(148, 163, 184)` = `#94A3B8` = `--chakra-colors-ui-text-muted` ✓ (NOT `--chakra-colors-gray-400` `#A1A1AA`). Distinct fills across all 92 chart bars: `{rgb(37,99,235), rgb(148,163,184)}` — exactly `ui.primary` + `ui.text.muted`.
+
+### Per-iter-1-fix verification
+
+| # | Fix | Outcome | Evidence |
+|---|---|---|---|
+| 1 | Row-count badge `${n} vehicles match` | ✅ resolved | `2,333,665 vehicles match` byte-exact in ResultsTable header (unfiltered); `152,575 vehicles match` after `?brand=BMW` |
+| 2 | Pagination Prev/Next + "Showing X-Y of N" | ⚠️ **partial regression** | Status string + buttons render correctly; Prev disabled on page 1 ✓; **Next click does NOT advance** — `<ResultsTable data={searchPage} />` in `frontend/src/routes/_layout/brand-model.tsx:276` is rendered without `onPrev`/`onNext` props. ResultsTable's Next/Prev buttons therefore have no `onClick` handler (verified via React fiber inspection: `__reactProps$…onClick` is `undefined`). URL `cursor` param does not update; "Showing X-Y" never advances past page 1. See HUMAN FOLLOW-UP #1 below. |
+| 3 | YearChart hero / horizontal-bar Models/Region/Fuel | ✅ resolved | YearChart is a full-width Card.Root above the 2-col SimpleGrid (visible row2 screenshot). ModelsChart/RegionChart/FuelChart all use horizontal-bar layout with category labels readable on the Y-axis (`Nuasmeninta…`, `VW PASSAT`, `VIL`, `KAU`, `No engine (trailer)`, `Pure electric`, etc.). |
+| 4 | Other-bar fill `gray.400` → `ui.text.muted` | ✅ resolved | Computed fill `rgb(148, 163, 184)` matches `--chakra-colors-ui-text-muted` (`#94A3B8`); `--chakra-colors-gray-400` (`#A1A1AA`) is no longer present in any of the 92 chart bars. |
+| 5 | Right-align Year + Mileage with tabular-nums | ✅ resolved | Visible in pagination screenshot: `1,994 / 1,990 / 1,506,389 / 1,979 / 1,992` digit-column-align under right-aligned `Year` and `Mileage` headers. Status column also right-aligned. |
+| 6 | Custom tooltip — no stutter, formatted numbers | ✅ resolved | AUDI hover: byte-exact `AUDI: 182,737`. Other hover: byte-exact `Other (613,985 vehicles combined): 613,985`. Both render the comma-separated numbers correctly. Note: implementer pivoted the frozen tooltip from spec wording `"values combined"` to `"vehicles combined"` (per Tdesign-1 notes — backend ships vehicle-count, not distinct-cardinality). See HUMAN FOLLOW-UP #2. |
+| 7 | Remove "Welcome, admin@example.com" line | ✅ resolved | H1 `Brand & Model — data as of 2026-01-01` is now the first child of `<main>`. The page H1 is the dominant element on first paint (visible in `brand-model-desktop-iter2.png`). Top-bar still shows `admin@example.com / Log out` — that's the proper account affordance. |
+
+### Rubric scores (1–5; ≤3 ⇒ would have been a fix in a non-cap iter)
+
+| § | Section | Iter 1 | Iter 2 | Reason |
+|---|---|---|---|---|
+| §1 | Visual hierarchy | 3 | **5** | Welcome line removed; H1 is dominant; row-count badge anchors the search-results card. |
+| §2 | Whitespace / density | 4 | **4** | Card padding consistent; mild concern: with FuelChart in the 2-col grid as the 3rd item, the right-hand cell of the bottom row is empty — a visible asymmetric whitespace gap (see HUMAN FOLLOW-UP #3). |
+| §3 | Typography scale | 4 | **5** | Numbers in tables and badges use `tabular-nums`; consistent 14/16/18/24/32 scale. |
+| §4 | Color usage | 4 | **5** | Single `ui.primary` accent + `ui.text.muted` for Other; no Chakra-default-palette tokens leaked into chart fills. |
+| §5 | Alignment / grid | 4 | **5** | Year/Mileage/Status columns right-aligned; row baselines aligned via `tabular-nums`; 8-px grid respected. |
+| §6 | Charts (Tufte) | 2 | **4** | Horizontal-bar flip eliminates the diagonal-mush problem on Models/Region/Fuel. Custom tooltip removes the stutter. YearChart at full width is much more legible than at half-width — though 31 rotated -60° X-tick labels still take effort to read at 1100 px; not blocking. Top-models chart's "Other" outlier (~2M) compresses the rest into thin slivers — a known horizontal-bar tradeoff with a single dominant Other bucket; minor (HUMAN FOLLOW-UP #4). |
+| §7 | Interaction states | 3 | **3** | Pagination Prev/Next render but **Next is non-functional** — the user can see Page 1 of 93,347 but can't navigate past it. Loading + error states not exercised in this run. (See HUMAN FOLLOW-UP #1 — keeps §7 at 3 in cap mode.) |
+| §8 | Mobile | N/A | N/A | Desktop-only project. |
+| §9 | Accessibility | 4 | **5** | axe-core clean; chart cards have `role="region"` + `aria-label`; H1 → H2 heading order intact; landmark roles correct. |
+| §10 | Chakra v3 + theme tokens | 3 | **5** | Other-bar fill now uses `ui.text.muted`; no hex literals; no Chakra-default-palette foreground tokens. |
+| §11 | Proven patterns | 3 | **4** | Row-count badge + pagination status follow §11 #3 numeric formatting (Intl + tabular-nums); Year-hero-then-2-col follows §11 #2 chart-grid pattern; single-accent + Other-gray follows §11 #4. Region chart still surfaces `- L`, `- Č`, `- J`, `- K`, `- B` junk codes (§11 #10 anti-pattern lingering — see HUMAN FOLLOW-UP #5). |
+| §12 | Hygiene | 5 | **5** | Zero console errors, zero non-JSON responses, zero 4xx/5xx, no observable CLS. |
+
+### HUMAN FOLLOW-UP (no Tdesign-2 — cap reached)
+
+1. **[REGRESSION on iter-1 Fix 2 — Pagination Next is a no-op]** `frontend/src/routes/_layout/brand-model.tsx:276` renders `<ResultsTable data={searchPage} />` without `onPrev`/`onNext` props. The component declares them as **optional** (`frontend/src/components/BrandModel/ResultsTable.tsx:106-110`), so when omitted the rendered Next/Prev buttons have no click handler — verified via DOM React-fiber inspection (`__reactProps$…onClick === undefined` on the button and every ancestor up the tree). Pre-existing unit tests likely don't catch this because they mock the route or pass props directly. **Suggested fix path** (for the human): wire `onPrev` / `onNext` from the route using `useBrandModelFilters().setFilter({ cursor: (filters.cursor ?? 1) ± 1 })` (the hook + page-index semantics already exist per `frontend/src/hooks/useBrandModelFilters.ts:50, 67, 161`); add a vitest assertion that `<ResultsTable>` receives a non-undefined `onPrev` / `onNext` when `total > page_size`. Severity: REQ-12/REQ-13 user-facing — with `total: 2,333,665` users see only the alphabetic head of the results.
+
+2. **[Spec-vs-impl divergence on Other-tooltip wording]** Spec REQ-frozen-strings says the Other tooltip pattern is `Other ({n} values combined)` where `{n}` is the count of *distinct values rolled into the bucket*. Implementer pivoted to `Other ({n} vehicles combined)` because backend `/stats/top-brands` returns only the rolled-up vehicle count, not the distinct-value cardinality. Tdesign-1 notes acknowledge the pragmatic substitution. Resolution path is either: (a) update spec to `vehicles combined` (matches current implementation byte-exact), or (b) extend backend to ship `distinct_count` on the Other row and revert tooltip to `values combined`. Recommend (a) — cheaper, no backend churn, and "vehicles" is more user-meaningful than "distinct values". Pin this in `spec.md` Background § Frozen UI strings.
+
+3. **[Layout asymmetry — empty 2-col grid cell]** With the iter-1 Fix 3 layout (Year as full-width hero, then SimpleGrid `lg: 2` containing Models / Region / Fuel = 3 items), the bottom-right grid cell renders as empty whitespace ~600 px wide. Visually OK on first glance but creates a "missing chart" perception. Options: (a) move FuelChart to be the second hero row (full-width below YearChart) and keep Models/Region as the 2-col, (b) drop SimpleGrid in favor of `<HStack>` with `flex={1}` on each chart so 3 charts share the row equally, or (c) accept the asymmetry. Score-impact is minor.
+
+4. **[Top-models compression by Other outlier]** ModelsChart's Other bar (~2M vehicles combined) compresses the top-15 model bars into thin slivers ~2-5% of axis width. Consider either (a) excluding Other from the value-axis domain calculation (`<XAxis domain={[0, top15Max]} />` with the Other bar drawn at `top15Max` width and a `>>` truncation indicator), or (b) showing Other as a separate bottom-of-card line of "Plus N more models combining M,MMM,MMM vehicles". The horizontal-bar flip is a clear win — this is the natural follow-on tuning.
+
+5. **[Region chart junk codes]** `- L`, `- Č`, `- J`, `- K`, `- B` still rendered as "regions" — these are `apskritis_code` values starting `"- "` from the upstream payload (5 of them; rubric §11 #10 calls for client-side filter-out). In `frontend/src/components/BrandModel/RegionChart.tsx`, filter `data.items.filter(it => !it.apskritis_code?.startsWith("- "))` before mapping to bars. Carry-over from iter 1 observation; not a blocker.
+
+6. **[Top-models label concatenation]** "NuasmenintaNuasmeninta", "TOYOTA TOYOTARAV4", "VOLKSWAGEN. VWPASSAT", "AUDI AUDI A6" — the ModelsChart Y-axis renders `${brand} ${model}` with no normalization, surfacing data redundancy. Consider rendering `{model}` only when `brand === "Nuasmeninta"` (or any time `model.startsWith(brand)`), else `${brand} ${model}`. Pre-existing iter-1 observation — still visible.
+
+7. **[Filtered-state visual outlier]** With `?brand=BMW` the Top-brands chart renders a single category that fills the entire card height as one giant blue rectangle (visible in `brand-model-filtered-iter2.png`). Recharts default `<YAxis type="category">` allocates equal vertical space per category; with a single category, that's 100% of the card. Consider adding a `barSize` cap (e.g. `barSize={28}`) so the bar stays the same height regardless of how many categories are present. Cosmetic; not blocking.
+
+8. **[Backend latency at the high end]** `/stats/top-models` 967 ms, `/stats/top-brands` 695 ms, `/search` 760 ms, `/brands` 727 ms — all single-snapshot, no filters applied. This is the fastest path; the spec target is p95 ≤500 ms single-filter / ≤1 s 7-filter (Constraints). Not a design issue, but worth a backend-perf follow-up — likely needs the deferred `(snapshot_date, marke)` compound index per spec § Constraints.
+
+### Summary
+
+NEEDS-WORK CAPPED. 6 of 7 iter-1 fixes resolved cleanly (row-count badge, layout flip, theme-token correctness, column alignment, custom tooltip, Welcome-line removal), but Fix 2 has a partial regression: pagination Prev/Next render with the right styling and copy yet the Next button has no wired `onClick` — `<ResultsTable>` is rendered without `onPrev`/`onNext` props from the route. axe-core clean, console clean, all 9 endpoints 200/JSON, all rubric §10 token-purity gates green, contrast pass on all measured text. Outstanding items (8 total, all marked HUMAN FOLLOW-UP) are dominated by the pagination wiring regression — the rest are non-blocking polish.

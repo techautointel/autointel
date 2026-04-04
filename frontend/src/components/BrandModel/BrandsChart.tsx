@@ -67,11 +67,11 @@ const AXIS_LINE_STROKE = system.token.var("colors.ui.border")
 // EXPORTED so the unit test (`BrandsChart.test.tsx`) can assert byte-exact
 // against the frozen string (knip considers test files entries — see
 // `frontend/knip.config.ts` `entry: ["src/**/*.test.{ts,tsx}", ...]`).
+const numberFormatter = new Intl.NumberFormat("en-US")
+
 export const OTHER_TOOLTIP_PATTERN = (n: number): string =>
   `Other (${numberFormatter.format(n)} vehicles combined)`
 const OTHER_LABEL = "Other"
-
-const numberFormatter = new Intl.NumberFormat("en-US")
 
 // Compact-number tickFormatter: `1.2M`, `550k`, `0`. Collapses 7-digit
 // counts so they don't clip the card's left edge at lg-2 column width

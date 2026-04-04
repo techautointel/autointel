@@ -672,7 +672,7 @@
 
 ## Tdesign-1 — Apply design-review fixes (iteration 1)
 
-- **Status**: 🔄 in-progress
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/components/BrandModel/ResultsTable.tsx` + `.test.tsx`
   - `frontend/src/components/BrandModel/BrandsChart.tsx` + `.test.tsx`

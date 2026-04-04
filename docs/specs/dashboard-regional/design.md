@@ -55,10 +55,10 @@ flowchart LR
     A -->|granularity ?municipality| E2[react-query:<br/>by-region count<br/>+ by-region composition]
     A -->|region ?selected| E3[react-query:<br/>region brands<br/>+ region composition]
 
-    E1 -->|GET /stats/by-region?granularity=county| B
-    E2 -->|GET /stats/by-region?granularity=municipality| B
-    E1 -->|GET /stats/by-region/composition?granularity=county| B
-    E2 -->|GET /stats/by-region/composition?granularity=municipality| B
+    E1 -->|GET /stats/regional/by-region?granularity=county| B
+    E2 -->|GET /stats/regional/by-region?granularity=municipality| B
+    E1 -->|GET /stats/regional/composition?granularity=county| B
+    E2 -->|GET /stats/regional/composition?granularity=municipality| B
     E3 -->|GET /stats/region/{code}/brands| B
     E3 -->|GET /stats/region/{code}/composition| B
 
@@ -166,7 +166,7 @@ flowchart LR
   byte-exact `"no snapshots ingested yet"` body when empty-DB without
   pin, and delegates to a `regional.py` helper.
 - `backend/app/modules/vehicles/schemas.py` — add 5 response envelopes
-  (`StatsByRegion`, `StatsByRegionComposition`, `StatsRegionBrands`,
+  (`StatsRegionalByRegion`, `StatsRegionalComposition`, `StatsRegionBrands`,
   `StatsRegionComposition`) plus their item rows + the
   `Granularity = Literal["county", "municipality"]` type alias.
 
@@ -224,19 +224,19 @@ The Pydantic types are introduced in `schemas.py`:
 Granularity = Literal["county", "municipality"]
 
 
-class RegionCountItem(BaseModel):
+class RegionalCountItem(BaseModel):
     region_code: str
     region_description_en: str | None
     count: int
 
 
-class StatsByRegion(BaseModel):
+class StatsRegionalByRegion(BaseModel):
     snapshot_date: date
     granularity: Granularity
-    items: list[RegionCountItem]
+    items: list[RegionalCountItem]
 
 
-class RegionCompositionItem(BaseModel):
+class RegionalCompositionItem(BaseModel):
     region_code: str
     region_description_en: str | None
     total: int
@@ -245,10 +245,10 @@ class RegionCompositionItem(BaseModel):
     avg_vehicle_age_years: float | None
 
 
-class StatsByRegionComposition(BaseModel):
+class StatsRegionalComposition(BaseModel):
     snapshot_date: date
     granularity: Granularity
-    items: list[RegionCompositionItem]
+    items: list[RegionalCompositionItem]
 
 
 class RegionBrandItem(BaseModel):
@@ -283,8 +283,8 @@ class StatsRegionComposition(BaseModel):
     avg_vehicle_age_years: float | None
 ```
 
-`StatsByRegion` items are returned by `count desc` (REQ-1, REQ-2).
-`StatsByRegionComposition` items are returned in `region_code` ascending
+`StatsRegionalByRegion` items are returned by `count desc` (REQ-1, REQ-2).
+`StatsRegionalComposition` items are returned in `region_code` ascending
 (REQ-5; client sorts client-side for the ranking displays). The frontend
 types in `lib/regional.ts` mirror these verbatim (snake_case preserved
 across the boundary, same convention as `lib/dashboard.ts`).
@@ -293,8 +293,8 @@ across the boundary, same convention as `lib/dashboard.ts`).
 
 | Method | Path                                                                | Request                                                          | Response                       | Auth                  |
 |--------|---------------------------------------------------------------------|------------------------------------------------------------------|--------------------------------|-----------------------|
-| GET    | `/api/v1/vehicles/stats/by-region`                                  | `?granularity=county\|municipality` `&snapshot_date=YYYY-MM-DD?` | `StatsByRegion`                | `current_active_user` |
-| GET    | `/api/v1/vehicles/stats/by-region/composition`                      | `?granularity=county\|municipality` `&snapshot_date=YYYY-MM-DD?` | `StatsByRegionComposition`     | `current_active_user` |
+| GET    | `/api/v1/vehicles/stats/regional/by-region`                                  | `?granularity=county\|municipality` `&snapshot_date=YYYY-MM-DD?` | `StatsRegionalByRegion`                | `current_active_user` |
+| GET    | `/api/v1/vehicles/stats/regional/composition`                      | `?granularity=county\|municipality` `&snapshot_date=YYYY-MM-DD?` | `StatsRegionalComposition`     | `current_active_user` |
 | GET    | `/api/v1/vehicles/stats/region/{region_code}/brands`                | `&snapshot_date=YYYY-MM-DD?`                                     | `StatsRegionBrands`            | `current_active_user` |
 | GET    | `/api/v1/vehicles/stats/region/{region_code}/composition`           | `&snapshot_date=YYYY-MM-DD?`                                     | `StatsRegionComposition`       | `current_active_user` |
 

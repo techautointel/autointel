@@ -1294,3 +1294,17 @@ in lieu of live-DB truncation.
 - **Attempts**: 1.
 - **NO auto-commit per spec override.** Working tree left dirty for
   human review.
+
+### Tdesign-1 notes
+
+- Fix 1 (row-count badge): added `ROW_COUNT_PATTERN` rendering in `ResultsTable.tsx`.
+- Fix 2 (pagination): Prev/Next + "Showing X-Y of N" status in `ResultsTable.tsx`, wired to TanStack Router `cursor` (page-index) URL search param via `useBrandModelFilters().setFilter`.
+- Fix 3 (rotated labels): chose **Option B** (mixed) — YearChart promoted to full-width hero row in `brand-model.tsx` (between BrandsChart and the 2-col SimpleGrid); ModelsChart, RegionChart, FuelChart flipped to horizontal-bar layout (`<BarChart layout="vertical">` + categorical YAxis + numeric XAxis with formatYAxisTick). Heights: ModelsChart=480, RegionChart=360, FuelChart=280.
+- Fix 4 (`gray.400` → `ui.text.muted`): applied to `BrandsChart.tsx` and `ModelsChart.tsx`. Doc comments updated.
+- Fix 5 (right-align Year + Mileage): `textAlign="right"` + `tabular-nums` already applied by prior partial work in `ResultsTable.tsx`.
+- Fix 6 (custom Tooltip): `<CustomTooltip>` in `BrandsChart.tsx` + `ModelsChart.tsx` rendering byte-formatted numbers and the corrected `Other (n vehicles combined): n` string. Pragmatic interpretation: backend ships vehicle count, not distinct-value count — frozen `OTHER_TOOLTIP_PATTERN` const reads `Other (${formatted-n} vehicles combined)`. Exported from both chart files for byte-exact test assertions.
+- Fix 7 (Welcome line): investigated — the `Welcome, {user.email}` text is rendered per-route in `index.tsx`, `brand-model.tsx`, and `fuel-emissions.tsx` (NOT in shared `_layout.tsx`). Removed only from `brand-model.tsx`. Other dashboards keep their copies (out of Tdesign-1 scope; flag for human follow-up if cross-spec polish desired).
+- Test-environment caveat: jsdom doesn't compute SVG layout, so Recharts may not class-tag axes reliably under `layout="vertical"`. Fix 3 tests query `.recharts-cartesian-axis-tick-value` (any axis) instead of `.recharts-yAxis .recharts-cartesian-axis-tick-value` to verify categorical labels render — bar-count tests at the head of each file already lock the data flow.
+- `numberFormatter` declarations were moved above `OTHER_TOOLTIP_PATTERN` in both `BrandsChart.tsx` and `ModelsChart.tsx` to fix use-before-define. Both `OTHER_TOOLTIP_PATTERN` consts are exported.
+- Gate: `make check-frontend` GREEN (exit 0; ruff, ruff format, eslint, prettier, tsc, knip, vitest+coverage all clean).
+

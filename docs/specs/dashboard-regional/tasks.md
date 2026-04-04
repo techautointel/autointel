@@ -21,9 +21,9 @@
 
 ---
 
-## T01 — Backend: scaffold + happy-path failing test for `/stats/by-region` (REQ-1)
+## T01 — Backend: scaffold + happy-path failing test for `/stats/regional/by-region` (REQ-1)
 
-- **Status**: ⬜ pending
+- **Status**: ⬜ pending (resolved: URL re-prefixed `/stats/by-region` → `/stats/regional/by-region` to avoid collision with dashboard-brand-model T06; schemas renamed `StatsByRegion` → `StatsRegionalByRegion`, `RegionCountItem` → `RegionalCountItem`)
 - **Boundary**:
   - `backend/app/modules/vehicles/regional.py` (new)
   - `backend/app/modules/vehicles/routes.py`
@@ -41,19 +41,19 @@
     `vehicle_age_years`. Reuse / mirror the structure of
     `sample-stats.csv` from fleet-overview-dashboard T01.
   - Write a FAILING happy-path test for
-    `GET /api/v1/vehicles/stats/by-region?granularity=county`: ingest
+    `GET /api/v1/vehicles/stats/regional/by-region?granularity=county`: ingest
     the fixture; assert response shape `{snapshot_date, granularity:
     "county", items: [{region_code, region_description_en, count}]}`
     sorted by `count` desc, every county in the fixture present, no
     `Unknown` bucket.
-  - Add `RegionCountItem` + `StatsByRegion` + `Granularity` Literal
+  - Add `RegionalCountItem` + `StatsRegionalByRegion` + `Granularity` Literal
     type to `schemas.py`.
   - Implement `stats_by_region` in `regional.py` as a single
     `SELECT lookup.code, lookup.description_en, COUNT(*) FROM vehicle_snapshots
     LEFT JOIN apskritis ON ... WHERE snapshot_date = :d GROUP BY ... ORDER BY
     COUNT(*) DESC` query. Mirror the Unknown-bucket handling from
     `stats.stats_by_county`.
-  - Mount `GET /stats/by-region` in `routes.py` with optional
+  - Mount `GET /stats/regional/by-region` in `routes.py` with optional
     `snapshot_date` + `granularity: Literal["county","municipality"]`
     query params. Empty-DB → 404 `"no snapshots ingested yet"` matches
     fleet-overview-dashboard.
@@ -121,7 +121,7 @@
     `package-lock.json` in this task. The `import "leaflet/dist/leaflet.css"`
     + first usage land in T10.
 
-## T04 — Backend: `/stats/by-region?granularity=municipality` (REQ-2) + invalid-granularity 422
+## T04 — Backend: `/stats/regional/by-region?granularity=municipality` (REQ-2) + invalid-granularity 422
 
 - **Status**: ⬜ pending
 - **Boundary**:
@@ -145,7 +145,7 @@
   - Confirm the existing route handler accepts the `Literal["county",
     "municipality"]` query param so invalid values 422 automatically.
 
-## T05 — Backend: `/stats/by-region/composition` (REQ-5) — single GROUP BY for ranking widgets
+## T05 — Backend: `/stats/regional/composition` (REQ-5) — single GROUP BY for ranking widgets
 
 - **Status**: ⬜ pending
 - **Boundary**:
@@ -161,13 +161,13 @@
     (round to 4 decimals, 0.0 when `total == 0`), `avg_vehicle_age_years`
     null when no rows, items sorted by `region_code` ascending,
     snapshot_date echoed.
-  - Add `RegionCompositionItem` + `StatsByRegionComposition` schemas.
+  - Add `RegionalCompositionItem` + `StatsRegionalComposition` schemas.
   - Implement `stats_by_region_composition` as ONE
     `SELECT region.code, COUNT(*), SUM(CASE WHEN vald_tipas.code='Juridinis' THEN 1 ELSE 0 END),
     AVG(vehicle_age_years) FROM vehicle_snapshots LEFT JOIN <region> LEFT JOIN vald_tipas
     GROUP BY region.code` per REQ-5 — single round-trip for the two
     ranking bar charts (no N+1 fan-out).
-  - Mount `GET /stats/by-region/composition?granularity=` with the same
+  - Mount `GET /stats/regional/composition?granularity=` with the same
     snapshot-default + empty-DB-404 contract.
   - Empty-DB-404 test for this endpoint.
 
@@ -299,7 +299,7 @@
     "regional", ...]` so an invalidate-by-prefix in the route component
     refetches everything.
   - Export TS interfaces matching the backend Pydantic shapes:
-    `StatsByRegion`, `StatsByRegionComposition`, `StatsRegionBrands`,
+    `StatsRegionalByRegion`, `StatsRegionalComposition`, `StatsRegionBrands`,
     `StatsRegionComposition`, `Granularity`, etc.
 
 ## T10 — Frontend: `<RegionalMap>` component with mocked react-leaflet test (REQ-17, REQ-19 unit-side)
@@ -395,7 +395,7 @@
     - `AvgAgeRanking`: title byte-exact `Average vehicle age (years)`.
       Sorts items `avg_vehicle_age_years` desc client-side, skipping
       null entries.
-  - Implement both widgets; consume the `StatsByRegionComposition.items`
+  - Implement both widgets; consume the `StatsRegionalComposition.items`
     payload from REQ-5 (one query, two charts — no N+1).
   - Wrap each in `Card.Root` for visual parity.
 
@@ -414,7 +414,7 @@
       `Loading regional distribution data`. Header + toggle render.
     - Empty: pointer 404 (`RegionalEmptyError`) → byte-exact empty-state
       copy `No vehicle data has been imported yet. Contact your
-      administrator.` AND no `/stats/by-region*` or `/stats/region/*`
+      administrator.` AND no `/stats/regional/by-region*` or `/stats/region/*`
       fetch fires (assert via mocked `fetch` / msw spy).
     - Error: any regional fetch rejects → byte-exact alert
       `Failed to load regional distribution data.` + Retry button that
@@ -541,7 +541,7 @@
   Leaflet/react-leaflet errors, ≥1 OSM tile request to
   `https://*.tile.openstreetmap.org/*` with 200, and a `## Browser-probe
   Pass 2` section showing the byte-exact empty-state copy with NO
-  `/stats/by-region*` or `/stats/region/*` requests. The qa-engineer
+  `/stats/regional/by-region*` or `/stats/region/*` requests. The qa-engineer
   agent appends. This is NOT a `/loop` gate (ADR-0002); the spec
   considers itself done when the agent ACCEPTs.
 - **Description**:
@@ -565,7 +565,7 @@
     - Truncate `vehicle_snapshots` + `import_log` (or use a fresh
       testcontainer DB).
     - Navigate to `/regional`; assert byte-exact empty-state copy.
-    - Assert NO `/stats/by-region*` or `/stats/region/*` requests
+    - Assert NO `/stats/regional/by-region*` or `/stats/region/*` requests
       observed (network panel filter).
     - Assert the map MUST NOT mount in Pass 2 (the empty branch
       short-circuits before any widget renders, including

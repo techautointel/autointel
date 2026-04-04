@@ -141,7 +141,7 @@ All endpoints below:
 - include `snapshot_date` in the response body.
 
 - **REQ-1**: WHEN a client calls
-  `GET /api/v1/vehicles/stats/by-region?granularity=county`,
+  `GET /api/v1/vehicles/stats/regional/by-region?granularity=county`,
   THE SYSTEM SHALL return per-`APSKRITIS` counts sorted desc.
   - **Acceptance**:
     - Response shape:
@@ -154,7 +154,7 @@ All endpoints below:
       the fixture appears with the correct count.
 
 - **REQ-2**: WHEN a client calls
-  `GET /api/v1/vehicles/stats/by-region?granularity=municipality`,
+  `GET /api/v1/vehicles/stats/regional/by-region?granularity=municipality`,
   THE SYSTEM SHALL return per-`SAVIVALDYBE` counts sorted desc.
   - **Acceptance**:
     - Response shape identical to REQ-1 with `"granularity":
@@ -212,7 +212,7 @@ All endpoints below:
       missing entries).
 
 - **REQ-5**: WHEN a client calls
-  `GET /api/v1/vehicles/stats/by-region/composition?granularity=county|municipality`,
+  `GET /api/v1/vehicles/stats/regional/composition?granularity=county|municipality`,
   THE SYSTEM SHALL return the corporate-concentration percentage and average
   vehicle age for **every** region in one query, supporting the two ranking
   bar charts without N+1 fan-out.
@@ -268,7 +268,7 @@ All endpoints below:
   - **Acceptance**:
     - Empty-state DOM contains the byte-exact string
       `No vehicle data has been imported yet. Contact your administrator.`
-    - No network request to `/api/v1/vehicles/stats/by-region*` or
+    - No network request to `/api/v1/vehicles/stats/regional/by-region*` or
       `/api/v1/vehicles/stats/region/*` is observed when
       `/snapshots/latest` returns 404 (assert via mocked fetch / msw).
 
@@ -378,7 +378,7 @@ All endpoints below:
       toggle + all 6 widgets + drill-down click flow + granularity-toggle
       flow.
     - Empty-state test mocks `/snapshots/latest` to 404 and asserts
-      byte-exact empty-state copy + no `/stats/by-region*` or
+      byte-exact empty-state copy + no `/stats/regional/by-region*` or
       `/stats/region/*` request was made.
     - Loading-state test asserts the byte-exact
       `Loading regional distribution data` aria-label.
@@ -415,7 +415,7 @@ All endpoints below:
         `leaflet` or `react-leaflet`.
     - Pass 2 (empty): truncate `vehicle_snapshots` + `import_log` (or use
       a fresh testcontainer DB), navigate to `/regional`, assert the
-      byte-exact empty-state copy and that NO `/stats/by-region*` or
+      byte-exact empty-state copy and that NO `/stats/regional/by-region*` or
       `/stats/region/*` requests were issued. Map MUST NOT mount in
       Pass 2 (because the empty-state branch short-circuits before any
       widget renders).

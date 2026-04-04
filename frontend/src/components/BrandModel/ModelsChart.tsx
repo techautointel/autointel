@@ -33,14 +33,15 @@ const BORDER_STROKE = system.token.var("colors.ui.border")
 const AXIS_TICK_FILL = system.token.var("colors.ui.text.secondary")
 const AXIS_LINE_STROKE = system.token.var("colors.ui.border")
 
-// Same `Other` tooltip pattern as `BrandsChart` — duplicated by design (the
-// boundary excludes a shared helper file; see user-task instruction). NOT
-// exported (knip flags un-consumed exports; the const is consumed only by
-// this file's tooltip formatter).
-const OTHER_TOOLTIP_PATTERN = (n: number): string => `Other (${n} values combined)`
-const OTHER_LABEL = "Other"
-
 const numberFormatter = new Intl.NumberFormat("en-US")
+
+// Same `Other` tooltip pattern as `BrandsChart` — duplicated by design (the
+// boundary excludes a shared helper file; see user-task instruction).
+// Exported so the test file can pin the byte-exact frozen-string contract
+// per Tdesign-1 Fix 6.
+export const OTHER_TOOLTIP_PATTERN = (n: number): string =>
+  `Other (${numberFormatter.format(n)} vehicles combined)`
+const OTHER_LABEL = "Other"
 
 const formatYAxisTick = (v: number): string => {
   if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1)}M`
@@ -106,23 +107,26 @@ export function ModelsChart({ data }: ModelsChartProps) {
         </Card.Title>
       </Card.Header>
       <Card.Body p={4}>
-        <ResponsiveContainer width="100%" height={320}>
-          <BarChart data={chartData} margin={{ top: 8, right: 16, left: 12, bottom: 12 }}>
-            <CartesianGrid horizontal vertical={false} stroke={BORDER_STROKE} />
+        <ResponsiveContainer width="100%" height={480}>
+          <BarChart
+            data={chartData}
+            layout="vertical"
+            margin={{ top: 8, right: 16, left: 12, bottom: 12 }}
+          >
+            <CartesianGrid horizontal={false} vertical stroke={BORDER_STROKE} />
             <XAxis
-              dataKey="name"
-              interval={0}
-              angle={-30}
-              textAnchor="end"
-              height={90}
-              tick={{ fontSize: 11, fill: AXIS_TICK_FILL }}
+              type="number"
+              allowDecimals={false}
+              tickFormatter={formatYAxisTick}
+              tick={{ fontSize: 12, fill: AXIS_TICK_FILL }}
               stroke={AXIS_LINE_STROKE}
             />
             <YAxis
-              allowDecimals={false}
-              width={64}
-              tickFormatter={formatYAxisTick}
-              tick={{ fontSize: 12, fill: AXIS_TICK_FILL }}
+              type="category"
+              dataKey="name"
+              width={140}
+              interval={0}
+              tick={{ fontSize: 11, fill: AXIS_TICK_FILL }}
               stroke={AXIS_LINE_STROKE}
             />
             <Tooltip formatter={formatTooltipValue} />
