@@ -460,7 +460,7 @@
 
 ## T07 — Cross-REQ verification + final-gate review (REQ-6)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done (2026-04-27 — both gates green; per-REQ verification matrix appended to notes.md; live API call confirms 8-bucket shape; spec complete; `'ice_unspecified'` 1.03M rows handed off to future `fuel-prediction-llm` spec)
 - **Boundary**:
   - `docs/specs/fuel-category-derivation/notes.md` (modify — append
     the before/after fuel-bucket distribution comparison + the final

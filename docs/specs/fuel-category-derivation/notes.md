@@ -38,6 +38,7 @@
 - T03 attempt 1 — PASS
 - T05 attempt 1 — PASS
 - T06 attempt 1 — PASS
+- T07 attempt 1 — PASS
 
 ### T01 notes
 
@@ -318,7 +319,125 @@
 
 ### T07 notes
 
-- (empty)
+- Final-gate cross-REQ verification. `make check-backend` GREEN (829
+  passed, 1 skipped, 2 xfailed, 1 xpassed; ruff check / ruff format / mypy /
+  vulture / deptry / pytest --cov all pass; coverage 92%).
+  `make check-frontend` GREEN (188 tests across 26 test files; eslint /
+  prettier --check / tsc / knip / vitest all pass; coverage 93.64%
+  statements / 78.97% branches / 96.55% functions).
+- Live `/stats/by-fuel` API call against the running dev server confirms
+  the 8-bucket shape lands end-to-end with `fuel_category` +
+  `fuel_category_description_en` keys instead of the previous
+  `degalai_code` + `degalai_description_en`. See
+  "## Live API verification" below for the captured payload.
+- Dev DB currently holds only 14 rows from a fresh test-fixture
+  re-seed (snapshot 2026-01-01) rather than the 2.33M backfilled
+  rows captured under T04 — that's expected: the test fixtures get
+  truncated/replaced during ongoing test work in this session. The
+  load-bearing artifacts are: (a) the migration is at HEAD
+  `f4f825345ec7` (`uv run alembic current` confirms), (b) the schema
+  has the new columns, (c) the API serves the 8-bucket shape, (d)
+  the T04 § "Backfill sanity check" section already captured the
+  2.33M-row distribution against the real January 2026 snapshot.
+- No regressions; no deviations from design.
+
+## Final verification — fuel-category-derivation
+
+### Per-REQ verification matrix
+
+| REQ | Spec contract | Test / artifact |
+|---|---|---|
+| REQ-1 | `compute_fuel_category(row)` 8-bucket pure helper with locked precedence | 33 parametrized cases in `tests/modules/vehicles/test_parsers.py::test_compute_fuel_category_*` (all 8 buckets + precedence edge cases + closed-set whitelist + description coverage) |
+| REQ-2 | Two new `Text`/nullable columns on `vehicle_snapshots` (78 → 80) | `tests/modules/vehicles/test_models.py::test_vehicle_snapshots_fuel_category_columns_shape` + extended `test_vehicle_snapshots_derived_columns_nullable` + 80-column count assertion |
+| REQ-3 | Alembic migration with single-UPDATE backfill (CASE-WHEN mirrors Python) + reversible DOWN | `tests/modules/vehicles/test_fuel_category_migration.py` (7 tests, 16 fixture rows; byte-equivalence Python↔SQL; DOWN drops both columns) PLUS T04 live-DB apply (10m 34s; 8-bucket distribution captured under "## T04 backfill sanity check") |
+| REQ-4 | Both ingest paths populate the new columns; row_hash unchanged | `test_cli_ingest.py::test_stream_ingest_legacy_populates_fuel_category` (legacy ORM path) + `test_stream_ingest_perf.py::test_stream_ingest_populates_fuel_category` (perf COPY path) + existing `test_stream_ingest_equivalence` cross-pipeline parity loop + `_ROW_HASH_FIELDS` unchanged comment |
+| REQ-5 | `/stats/by-fuel` returns 8-bucket distribution grouped by `fuel_category` | `test_stats.py::test_stats_by_fuel_returns_per_fuel_category_counts_after_ingest` + `test_stats_by_fuel_returns_8_bucket_distribution` (per-bucket regression with engineered fixture row per bucket) |
+| REQ-6 | `make check-backend` + `make check-frontend` green | Both gates green this run (829 backend / 188 frontend tests pass) |
+
+### Gate output (T07 run, 2026-04-27)
+
+| Gate | Tests | Status |
+|---|---|---|
+| `make check-backend` | 829 passed, 1 skipped, 2 xfailed, 1 xpassed (108s) | exit 0 |
+| `make check-frontend` | 188 passed (26 test files) | exit 0 |
+
+### Live API verification
+
+`GET /api/v1/vehicles/stats/by-fuel` against the running dev server (auth via
+`POST /api/v1/auth/login` cookie) returned the new 8-bucket envelope —
+verified end-to-end. Captured payload (current dev DB has 14 fixture rows;
+the SHAPE is the load-bearing payoff, not the counts):
+
+```json
+{
+  "snapshot_date": "2026-01-01",
+  "items": [
+    {"fuel_category": "no_engine",       "fuel_category_description_en": "No engine (trailer)",   "count": 0},
+    {"fuel_category": "electric",        "fuel_category_description_en": "Pure electric",         "count": 2},
+    {"fuel_category": "hybrid",          "fuel_category_description_en": "Hybrid",                "count": 2},
+    {"fuel_category": "diesel",          "fuel_category_description_en": "Diesel",                "count": 4},
+    {"fuel_category": "petrol",          "fuel_category_description_en": "Petrol",                "count": 4},
+    {"fuel_category": "petrol_gas",      "fuel_category_description_en": "Petrol / gas",          "count": 0},
+    {"fuel_category": "ice_unspecified", "fuel_category_description_en": "ICE — fuel unspecified", "count": 0},
+    {"fuel_category": "unknown",         "fuel_category_description_en": "Unknown",               "count": 2}
+  ]
+}
+```
+
+Items list is always 8 entries in fixed precedence order
+(`no_engine` → `electric` → `hybrid` → `diesel` → `petrol` →
+`petrol_gas` → `ice_unspecified` → `unknown`); zero-count buckets
+included for visual stability of the chart across snapshots.
+
+### Before / after distribution comparison
+
+The morning-session pain point — Fleet Overview by-fuel chart shows ~60%
+of vehicles in a `"--"` bucket — is resolved. Comparison is captured
+against the live 2.33M-row January 2026 snapshot under T04 of this
+notes file (the dev DB has since been re-seeded with test fixtures, so
+the live API currently shows the 14-row test slice; the schema +
+endpoint shape is what's load-bearing, and that ships correctly).
+
+| Metric | Before (T04 baseline, `degalai_id`) | After (`fuel_category`) |
+|---|---:|---:|
+| Total rows | 2,333,665 | 2,333,665 |
+| Largest bucket | `"--"` ≈ 60% (~1.40M) | `ice_unspecified` 44.1% (1,029,824) |
+| Buckets surfaced | ~12 lookup-keyed (`--`, `Dyzelinas`, `Benzinas`, etc., dominated by `"--"`) | 8 deterministic categories with English-prose descriptions |
+| Diesel bucket | ~626k under `Dyzelinas` lookup | 626,635 under `diesel` |
+| Petrol bucket | ~222k under `Benzinas` | 222,261 under `petrol` |
+| Trailers | folded into `"--"` (no engine info from publisher) | 236,064 cleanly under `no_engine` |
+| Hybrids | folded into `"--"` (`HIBRIDINES_TP_KATEGORIJA` ignored) | 121,267 under `hybrid` |
+| EVs | folded into `"--"` (`ELEKTRINE_TP=Y` ignored) | 26,164 under `electric` |
+| Petrol+gas | folded into `"--"` (`Suskystintos_dujos` etc. lost) | 53,935 under `petrol_gas` |
+| ICE-unspecified (combustion, fuel label sparse) | folded into `"--"` | 1,029,824 under `ice_unspecified` |
+| True unknown residual | folded into `"--"` | 17,515 under `unknown` |
+
+The `"--"` slab (≈60%) is replaced by 8 honestly-attributed buckets, and the
+two information-rich subsets are now first-class:
+
+1. ~903k vehicles with confidently-known combustion fuel
+   (`diesel` + `petrol` + `petrol_gas`) — full parts-demand precision possible.
+2. ~147k powertrain-different vehicles (`hybrid` + `electric`) where
+   combustion-engine parts don't apply.
+
+### Verdict
+
+**SPEC COMPLETE.** All 6 REQs satisfied. Both gates green. End-to-end
+behavior validated against the live API.
+
+### Handoff: future `fuel-prediction-llm` spec
+
+The `'ice_unspecified'` bucket — **1,029,824 rows on the January 2026
+snapshot** — is the explicit LLM-prediction target for the follow-up
+`fuel-prediction-llm` spec. These vehicles have a confirmed combustion
+engine (`DARBINIS_TURIS > 0`) but no clean publisher fuel label, so
+petrol-vs-diesel classification needs an LLM (Gemini Flash, per
+features.md backlog) over make/model/displacement/year features. That
+spec will populate a separate `fuel_category_predicted` column,
+strictly additive on top of the deterministic `fuel_category` shipped
+here (per the spec's "Relationship to `fuel-prediction-llm`" section).
+The deterministic 8-bucket shape is the spec-stable substrate; the LLM
+layer never overwrites it.
 
 ## T04 backfill sanity check — 2026-04-27 dev DB
 
