@@ -63,6 +63,11 @@ function buildRouter({ initialPath }: { initialPath: string }) {
     path: "/fuel",
     component: () => null,
   })
+  const fuelEmissionsRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/fuel-emissions",
+    component: () => null,
+  })
   const ageRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: "/age",
@@ -89,6 +94,7 @@ function buildRouter({ initialPath }: { initialPath: string }) {
     brandsRoute,
     regionsRoute,
     fuelRoute,
+    fuelEmissionsRoute,
     ageRoute,
     originsRoute,
     analyticsRoute,
@@ -143,6 +149,67 @@ describe("Sidebar — Fleet Overview entry (REQ-8)", () => {
     await screen.findByRole("link", { name: "Fleet Overview", ...ROLE_OPTS })
 
     expect(screen.queryByRole("link", { name: "Overview", ...ROLE_OPTS })).toBeNull()
+  })
+})
+
+describe("Sidebar — Fuel & Emissions dashboard entry (dashboard-fuel-emissions T10)", () => {
+  it("renders a 'Fuel & Emissions' link whose href resolves to /fuel-emissions", async () => {
+    const { router, queryClient } = buildRouter({ initialPath: "/" })
+
+    renderWithProviders(<RouterProvider router={router} />, { queryClient })
+
+    // There may be ≥1 link labeled "Fuel & Emissions" (a legacy placeholder
+    // pointing to /fuel may still exist). The contract for this task is that
+    // at least one of them targets the new dashboard at /fuel-emissions.
+    await screen.findByRole("link", { name: "Fleet Overview", ...ROLE_OPTS })
+    const links = screen.getAllByRole("link", { name: "Fuel & Emissions", ...ROLE_OPTS })
+    const dashboardLink = links.find((l) => l.getAttribute("href") === "/fuel-emissions")
+    expect(dashboardLink).toBeDefined()
+    expect(dashboardLink).toBeInTheDocument()
+  })
+
+  it("places the /fuel-emissions entry directly below the 'Fleet Overview' entry", async () => {
+    const { router, queryClient } = buildRouter({ initialPath: "/" })
+
+    renderWithProviders(<RouterProvider router={router} />, { queryClient })
+
+    await screen.findByRole("link", { name: "Fleet Overview", ...ROLE_OPTS })
+
+    // Walk the rendered nav in DOM order and assert the entry immediately
+    // following the Fleet Overview link is the one targeting /fuel-emissions.
+    const allLinks = screen.getAllByRole("link", ROLE_OPTS)
+    const hrefs = allLinks.map((l) => l.getAttribute("href"))
+    const fleetIdx = hrefs.indexOf("/")
+    expect(fleetIdx).toBeGreaterThanOrEqual(0)
+    expect(hrefs[fleetIdx + 1]).toBe("/fuel-emissions")
+  })
+
+  it("preserves the existing nav entries' labels, targets, and order around the new entry", async () => {
+    const { router, queryClient } = buildRouter({ initialPath: "/" })
+
+    renderWithProviders(<RouterProvider router={router} />, { queryClient })
+
+    await screen.findByRole("link", { name: "Fleet Overview", ...ROLE_OPTS })
+
+    // Build the expected (label, href) sequence: the pre-T10 list with the
+    // new entry spliced in directly below Fleet Overview.
+    const expected: ReadonlyArray<readonly [string, string]> = [
+      ["Fleet Overview", "/"],
+      ["Fuel & Emissions", "/fuel-emissions"],
+      ["Brands & Models", "/brands"],
+      ["Regions", "/regions"],
+      ["Fuel & Emissions", "/fuel"],
+      ["Age & Mileage", "/age"],
+      ["Import Origins", "/origins"],
+      ["Analytics", "/analytics"],
+      ["Settings", "/settings"],
+    ]
+
+    const allLinks = screen.getAllByRole("link", ROLE_OPTS)
+    const actual = allLinks.map(
+      (l) => [l.textContent?.trim() ?? "", l.getAttribute("href") ?? ""] as const,
+    )
+    expect(actual).toEqual(expected)
   })
 })
 

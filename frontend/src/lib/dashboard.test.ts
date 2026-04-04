@@ -14,14 +14,22 @@ import { AuthNetworkError, AuthUnauthorizedError } from "./auth"
 import {
   type AgeStatItem,
   type CategoryStatItem,
+  type Co2BinItem,
+  type Co2ByCountyItem,
   type CountyStatItem,
   dashboardStatsByAgeQueryOptions,
   dashboardStatsByCategoryQueryOptions,
   dashboardStatsByCountyQueryOptions,
   dashboardStatsByEmissionStandardQueryOptions,
+  dashboardStatsByFuelDetailQueryOptions,
   dashboardStatsByFuelQueryOptions,
   dashboardStatsByOwnerTypeQueryOptions,
   dashboardStatsByPowertrainQueryOptions,
+  dashboardStatsCo2ByCountyQueryOptions,
+  dashboardStatsCo2DistributionQueryOptions,
+  dashboardStatsCo2TotalQueryOptions,
+  dashboardStatsEuroByFuelQueryOptions,
+  dashboardStatsEvAdoptionByYearQueryOptions,
   dashboardStatsQueryKeyPrefix,
   dashboardStatsTotalQueryOptions,
   DashboardEmptyError,
@@ -29,15 +37,24 @@ import {
   DashboardNetworkError,
   DashboardUnauthorizedError,
   type EmissionStandardStatItem,
+  type EuroByFuelItem,
+  type EvAdoptionItem,
   fetchSnapshotPointer,
   fetchStatsByAge,
   fetchStatsByCategory,
   fetchStatsByCounty,
   fetchStatsByEmissionStandard,
   fetchStatsByFuel,
+  fetchStatsByFuelDetail,
   fetchStatsByOwnerType,
   fetchStatsByPowertrain,
+  fetchStatsCo2ByCounty,
+  fetchStatsCo2Distribution,
+  fetchStatsCo2Total,
+  fetchStatsEuroByFuel,
+  fetchStatsEvAdoptionByYear,
   fetchStatsTotal,
+  type FuelDetailStatItem,
   type FuelStatItem,
   type LatestSnapshotPointer,
   type OwnerTypeStatItem,
@@ -47,8 +64,14 @@ import {
   type StatsByCounty,
   type StatsByEmissionStandard,
   type StatsByFuel,
+  type StatsByFuelDetail,
   type StatsByOwnerType,
   type StatsByPowertrain,
+  type StatsCo2ByCounty,
+  type StatsCo2Distribution,
+  type StatsCo2Total,
+  type StatsEuroByFuel,
+  type StatsEvAdoptionByYear,
   type StatsTotal,
 } from "./dashboard"
 
@@ -185,6 +208,123 @@ const endpoints: EndpointCase[] = [
         { emission_standard: "Other", count: 0 },
         { emission_standard: "Unknown", count: 0 },
       ],
+    },
+  },
+  // dashboard-fuel-emissions T07 — 6 new owned endpoints. Same per-endpoint
+  // shape (200 happy / 401 / 404 / network error) covered by the parametrized
+  // assertions above.
+  {
+    name: "fetchStatsByFuelDetail",
+    url: "/api/v1/vehicles/stats/by-fuel-detail",
+    fetcher: fetchStatsByFuelDetail,
+    samplePayload: {
+      snapshot_date: "2026-01-01",
+      items: [
+        { degalai_code: "Dyzelinas", degalai_description_en: "Diesel", count: 5 },
+        { degalai_code: "Benzinas", degalai_description_en: "Petrol", count: 4 },
+        { degalai_code: "Unknown", degalai_description_en: null, count: 3 },
+      ],
+    },
+  },
+  {
+    name: "fetchStatsEvAdoptionByYear",
+    url: "/api/v1/vehicles/stats/ev-adoption-by-year",
+    fetcher: fetchStatsEvAdoptionByYear,
+    samplePayload: {
+      snapshot_date: "2026-01-01",
+      items: [
+        { year: 2018, bev_count: 0, hybrid_count: 1 },
+        { year: 2019, bev_count: 0, hybrid_count: 0 },
+        { year: 2020, bev_count: 1, hybrid_count: 0 },
+      ],
+    },
+  },
+  {
+    name: "fetchStatsCo2Distribution",
+    url: "/api/v1/vehicles/stats/co2-distribution",
+    fetcher: fetchStatsCo2Distribution,
+    samplePayload: {
+      snapshot_date: "2026-01-01",
+      // 22-element fixed-order array per backend CO2_BIN_LABELS — 20 standard
+      // 20-g/km bins covering 0..399 + `400+` overflow + `Unknown`.
+      items: [
+        { bin_label: "0–19", bin_lower: 0, bin_upper: 19, count: 0 },
+        { bin_label: "20–39", bin_lower: 20, bin_upper: 39, count: 0 },
+        { bin_label: "40–59", bin_lower: 40, bin_upper: 59, count: 0 },
+        { bin_label: "60–79", bin_lower: 60, bin_upper: 79, count: 0 },
+        { bin_label: "80–99", bin_lower: 80, bin_upper: 99, count: 1 },
+        { bin_label: "100–119", bin_lower: 100, bin_upper: 119, count: 0 },
+        { bin_label: "120–139", bin_lower: 120, bin_upper: 139, count: 2 },
+        { bin_label: "140–159", bin_lower: 140, bin_upper: 159, count: 1 },
+        { bin_label: "160–179", bin_lower: 160, bin_upper: 179, count: 2 },
+        { bin_label: "180–199", bin_lower: 180, bin_upper: 199, count: 0 },
+        { bin_label: "200–219", bin_lower: 200, bin_upper: 219, count: 1 },
+        { bin_label: "220–239", bin_lower: 220, bin_upper: 239, count: 0 },
+        { bin_label: "240–259", bin_lower: 240, bin_upper: 259, count: 1 },
+        { bin_label: "260–279", bin_lower: 260, bin_upper: 279, count: 0 },
+        { bin_label: "280–299", bin_lower: 280, bin_upper: 299, count: 0 },
+        { bin_label: "300–319", bin_lower: 300, bin_upper: 319, count: 0 },
+        { bin_label: "320–339", bin_lower: 320, bin_upper: 339, count: 0 },
+        { bin_label: "340–359", bin_lower: 340, bin_upper: 359, count: 0 },
+        { bin_label: "360–379", bin_lower: 360, bin_upper: 379, count: 0 },
+        { bin_label: "380–399", bin_lower: 380, bin_upper: 399, count: 0 },
+        { bin_label: "400+", bin_lower: 400, bin_upper: null, count: 1 },
+        { bin_label: "Unknown", bin_lower: null, bin_upper: null, count: 3 },
+      ],
+    },
+  },
+  {
+    name: "fetchStatsCo2ByCounty",
+    url: "/api/v1/vehicles/stats/co2-by-county",
+    fetcher: fetchStatsCo2ByCounty,
+    samplePayload: {
+      snapshot_date: "2026-01-01",
+      items: [
+        {
+          apskritis_code: "KAU",
+          apskritis_description_en: "Kaunas",
+          avg_co2_g_per_km: 211.25,
+          vehicle_count: 4,
+        },
+        {
+          apskritis_code: "VIL",
+          apskritis_description_en: "Vilnius",
+          avg_co2_g_per_km: 168.0,
+          vehicle_count: 5,
+        },
+      ],
+    },
+  },
+  {
+    name: "fetchStatsEuroByFuel",
+    url: "/api/v1/vehicles/stats/euro-by-fuel",
+    fetcher: fetchStatsEuroByFuel,
+    samplePayload: {
+      snapshot_date: "2026-01-01",
+      // Each fuel emits all 8 Euro buckets in fixed sibling-owned order.
+      items: [
+        { emission_standard: "Euro 1", degalai_code: "Dyzelinas", count: 0 },
+        { emission_standard: "Euro 2", degalai_code: "Dyzelinas", count: 0 },
+        { emission_standard: "Euro 3", degalai_code: "Dyzelinas", count: 1 },
+        { emission_standard: "Euro 4", degalai_code: "Dyzelinas", count: 0 },
+        { emission_standard: "Euro 5", degalai_code: "Dyzelinas", count: 2 },
+        { emission_standard: "Euro 6", degalai_code: "Dyzelinas", count: 2 },
+        { emission_standard: "Other", degalai_code: "Dyzelinas", count: 0 },
+        { emission_standard: "Unknown", degalai_code: "Dyzelinas", count: 0 },
+      ],
+    },
+  },
+  {
+    name: "fetchStatsCo2Total",
+    url: "/api/v1/vehicles/stats/co2-total",
+    fetcher: fetchStatsCo2Total,
+    // Flat shape — no items list (mirrors StatsTotal precedent).
+    samplePayload: {
+      snapshot_date: "2026-01-01",
+      total_co2_g_per_km: 1520,
+      total_co2_tonnes_per_km: 0.0,
+      active_vehicle_count: 11,
+      covered_vehicle_count: 8,
     },
   },
 ]
@@ -357,6 +497,43 @@ describe("stats *QueryOptions() factories", () => {
       expectedKey: ["vehicles", "stats", "by-emission-standard"],
       expectedUrl: "/api/v1/vehicles/stats/by-emission-standard",
     },
+    // dashboard-fuel-emissions T07 — 6 new owned factories.
+    {
+      name: "dashboardStatsByFuelDetailQueryOptions",
+      factory: dashboardStatsByFuelDetailQueryOptions,
+      expectedKey: ["vehicles", "stats", "by-fuel-detail"],
+      expectedUrl: "/api/v1/vehicles/stats/by-fuel-detail",
+    },
+    {
+      name: "dashboardStatsEvAdoptionByYearQueryOptions",
+      factory: dashboardStatsEvAdoptionByYearQueryOptions,
+      expectedKey: ["vehicles", "stats", "ev-adoption-by-year"],
+      expectedUrl: "/api/v1/vehicles/stats/ev-adoption-by-year",
+    },
+    {
+      name: "dashboardStatsCo2DistributionQueryOptions",
+      factory: dashboardStatsCo2DistributionQueryOptions,
+      expectedKey: ["vehicles", "stats", "co2-distribution"],
+      expectedUrl: "/api/v1/vehicles/stats/co2-distribution",
+    },
+    {
+      name: "dashboardStatsCo2ByCountyQueryOptions",
+      factory: dashboardStatsCo2ByCountyQueryOptions,
+      expectedKey: ["vehicles", "stats", "co2-by-county"],
+      expectedUrl: "/api/v1/vehicles/stats/co2-by-county",
+    },
+    {
+      name: "dashboardStatsEuroByFuelQueryOptions",
+      factory: dashboardStatsEuroByFuelQueryOptions,
+      expectedKey: ["vehicles", "stats", "euro-by-fuel"],
+      expectedUrl: "/api/v1/vehicles/stats/euro-by-fuel",
+    },
+    {
+      name: "dashboardStatsCo2TotalQueryOptions",
+      factory: dashboardStatsCo2TotalQueryOptions,
+      expectedKey: ["vehicles", "stats", "co2-total"],
+      expectedUrl: "/api/v1/vehicles/stats/co2-total",
+    },
   ]
 
   it.each(cases)(
@@ -446,6 +623,13 @@ describe("public type surface", () => {
     expectTypeOf(
       fetchStatsByEmissionStandard,
     ).returns.resolves.toEqualTypeOf<StatsByEmissionStandard>()
+    // dashboard-fuel-emissions T07 — 6 new owned fetchers.
+    expectTypeOf(fetchStatsByFuelDetail).returns.resolves.toEqualTypeOf<StatsByFuelDetail>()
+    expectTypeOf(fetchStatsEvAdoptionByYear).returns.resolves.toEqualTypeOf<StatsEvAdoptionByYear>()
+    expectTypeOf(fetchStatsCo2Distribution).returns.resolves.toEqualTypeOf<StatsCo2Distribution>()
+    expectTypeOf(fetchStatsCo2ByCounty).returns.resolves.toEqualTypeOf<StatsCo2ByCounty>()
+    expectTypeOf(fetchStatsEuroByFuel).returns.resolves.toEqualTypeOf<StatsEuroByFuel>()
+    expectTypeOf(fetchStatsCo2Total).returns.resolves.toEqualTypeOf<StatsCo2Total>()
   })
 
   it("item-row interfaces match the documented snake_case wire shape", () => {
@@ -470,6 +654,37 @@ describe("public type surface", () => {
     const age: AgeStatItem = { age_bucket: "<3 yrs", count: 0 }
     const powertrain: PowertrainStatItem = { powertrain: "BEV", count: 1 }
     const emission: EmissionStandardStatItem = { emission_standard: "Euro 6", count: 4 }
+    // dashboard-fuel-emissions T07 — 6 new owned item shapes.
+    const fuelDetail: FuelDetailStatItem = {
+      degalai_code: "Dyzelinas",
+      degalai_description_en: "Diesel",
+      count: 5,
+    }
+    const ev: EvAdoptionItem = { year: 2020, bev_count: 1, hybrid_count: 0 }
+    const bin: Co2BinItem = {
+      bin_label: "0–19",
+      bin_lower: 0,
+      bin_upper: 19,
+      count: 0,
+    }
+    const co2County: Co2ByCountyItem = {
+      apskritis_code: "VIL",
+      apskritis_description_en: "Vilnius",
+      avg_co2_g_per_km: 168.0,
+      vehicle_count: 5,
+    }
+    const euroByFuel: EuroByFuelItem = {
+      emission_standard: "Euro 6",
+      degalai_code: "Dyzelinas",
+      count: 2,
+    }
+    const co2Total: StatsCo2Total = {
+      snapshot_date: "2026-01-01",
+      total_co2_g_per_km: 1520,
+      total_co2_tonnes_per_km: 0.0,
+      active_vehicle_count: 11,
+      covered_vehicle_count: 8,
+    }
 
     expect(cat.kategorija_klase_code).toBe("M1")
     expect(fuel.fuel_category).toBe("diesel")
@@ -478,6 +693,12 @@ describe("public type surface", () => {
     expect(age.age_bucket).toBe("<3 yrs")
     expect(powertrain.powertrain).toBe("BEV")
     expect(emission.emission_standard).toBe("Euro 6")
+    expect(fuelDetail.degalai_code).toBe("Dyzelinas")
+    expect(ev.year).toBe(2020)
+    expect(bin.bin_label).toBe("0–19")
+    expect(co2County.apskritis_code).toBe("VIL")
+    expect(euroByFuel.emission_standard).toBe("Euro 6")
+    expect(co2Total.total_co2_tonnes_per_km).toBe(0.0)
   })
 })
 

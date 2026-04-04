@@ -142,9 +142,24 @@ const BY_CATEGORY_PAYLOAD = {
   items: [{ kategorija_klase_code: "M1", kategorija_klase_description_en: null, count: 10 }],
 }
 
+// fuel-category-derivation REQ-5: 8 fixed-order fuel_category buckets;
+// zero-count buckets included.
 const BY_FUEL_PAYLOAD = {
   snapshot_date: "2026-01-01",
-  items: [{ degalai_code: "Dyzelinas", degalai_description_en: null, count: 10 }],
+  items: [
+    { fuel_category: "no_engine", fuel_category_description_en: "No engine (trailer)", count: 0 },
+    { fuel_category: "electric", fuel_category_description_en: "Pure electric", count: 0 },
+    { fuel_category: "hybrid", fuel_category_description_en: "Hybrid", count: 0 },
+    { fuel_category: "diesel", fuel_category_description_en: "Diesel", count: 10 },
+    { fuel_category: "petrol", fuel_category_description_en: "Petrol", count: 0 },
+    { fuel_category: "petrol_gas", fuel_category_description_en: "Petrol / gas", count: 0 },
+    {
+      fuel_category: "ice_unspecified",
+      fuel_category_description_en: "ICE — fuel unspecified",
+      count: 0,
+    },
+    { fuel_category: "unknown", fuel_category_description_en: "Unknown", count: 0 },
+  ],
 }
 
 const BY_OWNER_TYPE_PAYLOAD = {
@@ -170,6 +185,33 @@ const BY_AGE_PAYLOAD = {
   ],
 }
 
+// T07: 2 new stats payloads — fixed bucket order. Added to mockAllStatsHappy
+// so the dashboard's expanded fan-out (8 stats endpoints) gets full mock
+// coverage on success-path tests.
+const BY_POWERTRAIN_PAYLOAD = {
+  snapshot_date: "2026-01-01",
+  items: [
+    { powertrain: "BEV", count: 0 },
+    { powertrain: "Hybrid", count: 0 },
+    { powertrain: "ICE", count: 8 },
+    { powertrain: "Unknown", count: 2 },
+  ],
+}
+
+const BY_EMISSION_STANDARD_PAYLOAD = {
+  snapshot_date: "2026-01-01",
+  items: [
+    { emission_standard: "Euro 1", count: 0 },
+    { emission_standard: "Euro 2", count: 0 },
+    { emission_standard: "Euro 3", count: 0 },
+    { emission_standard: "Euro 4", count: 1 },
+    { emission_standard: "Euro 5", count: 3 },
+    { emission_standard: "Euro 6", count: 4 },
+    { emission_standard: "Other", count: 0 },
+    { emission_standard: "Unknown", count: 2 },
+  ],
+}
+
 function mockAllStatsHappy() {
   mockUrl("/api/v1/vehicles/stats/total", { status: 200, body: TOTAL_PAYLOAD })
   mockUrl("/api/v1/vehicles/stats/by-category", { status: 200, body: BY_CATEGORY_PAYLOAD })
@@ -177,6 +219,11 @@ function mockAllStatsHappy() {
   mockUrl("/api/v1/vehicles/stats/by-owner-type", { status: 200, body: BY_OWNER_TYPE_PAYLOAD })
   mockUrl("/api/v1/vehicles/stats/by-county", { status: 200, body: BY_COUNTY_PAYLOAD })
   mockUrl("/api/v1/vehicles/stats/by-age", { status: 200, body: BY_AGE_PAYLOAD })
+  mockUrl("/api/v1/vehicles/stats/by-powertrain", { status: 200, body: BY_POWERTRAIN_PAYLOAD })
+  mockUrl("/api/v1/vehicles/stats/by-emission-standard", {
+    status: 200,
+    body: BY_EMISSION_STANDARD_PAYLOAD,
+  })
 }
 
 beforeEach(() => {
@@ -309,7 +356,7 @@ describe("FleetOverviewPage (/_layout/index) — T05", () => {
     expect(await screen.findByText(/Total/)).toBeInTheDocument()
   })
 
-  it("issues exactly 7 fetches on a successful render (1 pointer + 6 stats)", async () => {
+  it("issues exactly 9 fetches on a successful render (1 pointer + 8 stats)", async () => {
     mockUrl("/api/v1/vehicles/snapshots/latest", { status: 200, body: SNAPSHOT_PAYLOAD })
     mockAllStatsHappy()
 
@@ -319,10 +366,11 @@ describe("FleetOverviewPage (/_layout/index) — T05", () => {
 
     await screen.findByText("Lithuanian vehicle fleet — data as of 2026-01-01")
 
-    // Wait until all 7 expected URLs have been hit. The pointer fires first;
-    // the 6 stats fan out only after the pointer succeeds (REQ-9).
+    // Wait until all 9 expected URLs have been hit. The pointer fires first;
+    // the 8 stats fan out only after the pointer succeeds (REQ-9 +
+    // emissions-widgets T07).
     await waitFor(() => {
-      expect(fetchedUrls.length).toBe(7)
+      expect(fetchedUrls.length).toBe(9)
     })
 
     expect(fetchedUrls.some((u) => u.endsWith("/api/v1/vehicles/snapshots/latest"))).toBe(true)
@@ -332,5 +380,9 @@ describe("FleetOverviewPage (/_layout/index) — T05", () => {
     expect(fetchedUrls.some((u) => u.endsWith("/api/v1/vehicles/stats/by-owner-type"))).toBe(true)
     expect(fetchedUrls.some((u) => u.endsWith("/api/v1/vehicles/stats/by-county"))).toBe(true)
     expect(fetchedUrls.some((u) => u.endsWith("/api/v1/vehicles/stats/by-age"))).toBe(true)
+    expect(fetchedUrls.some((u) => u.endsWith("/api/v1/vehicles/stats/by-powertrain"))).toBe(true)
+    expect(fetchedUrls.some((u) => u.endsWith("/api/v1/vehicles/stats/by-emission-standard"))).toBe(
+      true,
+    )
   })
 })

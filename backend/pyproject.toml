@@ -1,0 +1,158 @@
+[project]
+name = "autointel"
+version = "0.1.0"
+description = "AutoIntel — Open data analytics platform for Lithuanian transport sector"
+requires-python = ">=3.12,<4.0"
+dependencies = [
+    "fastapi[standard]>=0.115.0",
+    "pydantic>=2.0",
+    "pydantic-settings>=2.2.1",
+    "sqlalchemy>=2.0",
+    "psycopg[binary]>=3.1.13",
+    "alembic>=1.12.1",
+    "httpx>=0.25.1",
+    "tenacity>=8.2.3",
+    "sentry-sdk[fastapi]>=2",
+    "redis>=5.0,<6",
+    "logfire>=0.30",
+    "google-cloud-secret-manager>=2.18",
+    "asyncpg>=0.29",
+    "fastapi-limiter>=0.1.6",
+    "typer>=0.12",
+    "celery[redis]>=5.3",
+    "fastapi-users[sqlalchemy]>=13",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.4.1",
+    "ruff>=0.2.2",
+    "coverage>=7.4.3",
+    "fakeredis>=2.23",
+    "mypy>=1.20.2",
+    "vulture>=2.16",
+    "deptry>=0.25.1",
+    "pytest-cov>=5.0",
+    "testcontainers[postgres]>=4.0",
+    "pytest-asyncio>=0.23",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+pythonpath = ["."]
+
+[tool.ruff]
+target-version = "py312"
+exclude = ["alembic/versions"]
+line-length = 90
+
+[tool.ruff.format]
+line-ending = "auto"
+
+[tool.ruff.lint]
+select = [
+    "E",  # pycodestyle errors
+    "W",  # pycodestyle warnings
+    "F",  # pyflakes
+    "I",  # isort
+    "S",  # flake8-bandit (security)
+    "B",  # flake8-bugbear
+    "C4",  # flake8-comprehensions
+    "SIM", # flake8-simplify
+    "UP",  # pyupgrade
+    "TCH", # flake8-type-checking
+    "ARG001", # unused arguments in functions
+    "RUF", # Ruff-specific rules
+]
+ignore = [
+    "B008",  # do not perform function calls in argument defaults
+    "W191",  # indentation contains tabs
+    "B904",  # Allow raising exceptions without from e, for HTTPException
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Auto-generated Alembic migrations: relax security/type-checking/Ruff-specific
+# rules that false-positive on boilerplate (hardcoded strings, no type hints).
+"alembic/versions/*" = ["S", "TCH", "RUF"]
+# Tests legitimately use `assert` (S101); fixture values like "password",
+# "token" trip S105/S106 constantly; subprocess-to-grep in infra tests is
+# intentional (S603/S607).
+"tests/**" = ["S101", "S105", "S106", "S603", "S607"]
+
+[tool.ruff.lint.pyupgrade]
+keep-runtime-typing = true
+
+[tool.mypy]
+python_version = "3.12"
+plugins = ["sqlalchemy.ext.mypy.plugin"]
+# tests/ is excluded from the mypy gate — test code is dynamic by nature
+# (SQLAlchemy where-clauses, typer.CliRunner, dependency-injection overrides)
+# and mypy's plugin has documented gaps there. Production code in app/ is
+# the checked surface.
+exclude = ["alembic/versions/", "tests/"]
+
+[[tool.mypy.overrides]]
+# celery ships without py.typed; its runtime imports are fine.
+module = ["celery", "celery.*"]
+ignore_missing_imports = true
+
+[tool.deptry.per_rule_ignores]
+# DEP002: "defined but not used" — false positives for drivers / framework
+# extras / planned CLI entrypoints that are consumed at runtime without a
+# direct `import X` statement in the current tree. Per REQ-5 + ADR-0006.
+# DEP003 (transitive) and DEP004 (misplaced dev-dep) are left at defaults
+# so real findings surface as T08 residuals, not silenced.
+DEP002 = [
+    # ADR-0006-called-out extras contract: `fastapi[standard]` pulls uvicorn
+    # and standard tooling; base `fastapi` import path is the consumed API.
+    "fastapi",
+    # Postgres driver used via SQLAlchemy DSN (`postgresql+psycopg://...`);
+    # `[binary]` extras ship libpq — no direct `import psycopg` yet.
+    "psycopg",
+    # Async Postgres driver used via SQLAlchemy DSN
+    # (`postgresql+asyncpg://...`); not imported directly.
+    "asyncpg",
+    # Used by FastAPI's TestClient and the Sentry SDK HTTP transport;
+    # consumed indirectly, no direct `import httpx` in current tree.
+    "httpx",
+    # Retry lib consumed transitively by google-cloud-secret-manager;
+    # keep declared so it is pinned at the project level.
+    "tenacity",
+    # Sentry FastAPI integration: `sentry-sdk[fastapi]` extras contract;
+    # the `sentry_sdk` module name is the actual import path.
+    "sentry-sdk",
+    # Rate-limit middleware for planned auth wiring; declared ahead of
+    # the feature that imports it. Re-evaluate once that feature lands.
+    "fastapi-limiter",
+    # CLI entrypoint for planned `python -m app` management commands;
+    # declared ahead of the feature that imports it.
+    "typer",
+]
+
+# DEP003: "transitive" — these modules are legitimately imported but pulled
+# in via direct-dep extras. Listing them would be redundant pinning.
+DEP003 = [
+    # fastapi-users[sqlalchemy] extras → exposes fastapi_users_db_sqlalchemy
+    "fastapi_users_db_sqlalchemy",
+    # FastAPI re-exports starlette at its public surface; we hit starlette
+    # types directly (Request, Response, etc.) via the re-export.
+    "starlette",
+    # pydantic re-exports pydantic_core internals (e.g. MultiHostUrl) that
+    # we use for typed URL construction.
+    "pydantic_core",
+    # fastapi-users default PasswordHelper ships pwdlib; we reference it
+    # for the Argon2 hasher type.
+    "pwdlib",
+    # fastapi-limiter bundles pyrate_limiter for its bucket algorithms.
+    "pyrate_limiter",
+    # python-dotenv comes in via pydantic-settings; used by alembic/env.py
+    # to auto-load repo-root .env so `uv run alembic` needs no env exports.
+    "dotenv",
+]

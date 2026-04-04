@@ -1,0 +1,65 @@
+- generic [ref=e2]:
+  - generic [ref=e188]:
+    - generic [ref=e190]:
+      - img "AutoIntel.lt" [ref=e192]
+      - generic [ref=e193]:
+        - link "Fleet Overview" [ref=e194] [cursor=pointer]:
+          - /url: /
+          - generic [ref=e195]:
+            - img [ref=e196]
+            - paragraph [ref=e199]: Fleet Overview
+        - link "Brands & Models" [ref=e200] [cursor=pointer]:
+          - /url: /brands
+          - generic [ref=e201]:
+            - img [ref=e202]
+            - paragraph [ref=e207]: Brands & Models
+        - link "Regions" [ref=e208] [cursor=pointer]:
+          - /url: /regions
+          - generic [ref=e209]:
+            - img [ref=e210]
+            - paragraph [ref=e212]: Regions
+        - link "Fuel & Emissions" [ref=e213] [cursor=pointer]:
+          - /url: /fuel
+          - generic [ref=e214]:
+            - img [ref=e215]
+            - paragraph [ref=e217]: Fuel & Emissions
+        - link "Age & Mileage" [ref=e218] [cursor=pointer]:
+          - /url: /age
+          - generic [ref=e219]:
+            - img [ref=e220]
+            - paragraph [ref=e223]: Age & Mileage
+        - link "Import Origins" [ref=e224] [cursor=pointer]:
+          - /url: /origins
+          - generic [ref=e225]:
+            - img [ref=e226]
+            - paragraph [ref=e229]: Import Origins
+        - link "Analytics" [ref=e230] [cursor=pointer]:
+          - /url: /analytics
+          - generic [ref=e231]:
+            - img [ref=e232]
+            - paragraph [ref=e233]: Analytics
+        - link "Settings" [ref=e234] [cursor=pointer]:
+          - /url: /settings
+          - generic [ref=e235]:
+            - img [ref=e236]
+            - paragraph [ref=e239]: Settings
+    - generic [ref=e240]:
+      - generic [ref=e241]:
+        - paragraph [ref=e242]: Lithuanian Vehicle Fleet Analytics
+        - generic [ref=e243]:
+          - paragraph [ref=e244]: admin@example.com
+          - button "Log out" [ref=e245] [cursor=pointer]
+      - generic [ref=e248]:
+        - paragraph [ref=e249]: Welcome, admin@example.com
+        - paragraph [ref=e250]: No vehicle data has been imported yet. Contact your administrator.
+  - contentinfo:
+    - button "Open TanStack Router Devtools" [ref=e15] [cursor=pointer]:
+      - generic [ref=e16]:
+        - img [ref=e18]
+        - img [ref=e53]
+      - generic [ref=e87]: "-"
+      - generic [ref=e88]: TanStack Router
+  - generic [ref=e89]:
+    - img [ref=e91]
+    - button "Open Tanstack query devtools" [ref=e139] [cursor=pointer]:
+      - img [ref=e140]

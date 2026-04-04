@@ -1,0 +1,8 @@
+# Terraform artefacts — generated, never committed.
+#
+# .terraform.lock.hcl is intentionally committed — do not ignore
+.terraform/
+*.tfstate
+*.tfstate.backup
+*.tfplan
+crash.log

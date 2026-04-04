@@ -427,3 +427,284 @@ export function dashboardStatsByEmissionStandardQueryOptions() {
     retry: dashboardRetry,
   })
 }
+
+// ---------------------------------------------------------------------------
+// dashboard-fuel-emissions T07 — 6 new owned endpoints. Append-only on this
+// file per the parallel-edit hot-spot rule (see notes.md): never reorder or
+// modify the sibling-owned exports above. Each new factory:
+//
+//   - reuses `dashboardStatsQueryKeyPrefix` (so the existing Retry button
+//     invalidates them via prefix-match);
+//   - pins `staleTime: 30_000` (matches the rest of the dashboard surface);
+//   - uses `dashboardRetry` (no retry on 401 / 404).
+//
+// Throws `DashboardUnauthorizedError` on 401, `DashboardNetworkError` on
+// network failure, `DashboardEmptyError` on 404 — reuses the helpers above.
+// ---------------------------------------------------------------------------
+
+// -- Types: response shapes (mirror backend Pydantic models verbatim) -------
+
+/**
+ * Row in `StatsByFuelDetail.items` (dashboard-fuel-emissions REQ-1).
+ *
+ * Lookup-keyed envelope: `degalai_code` (from the joined `degalai` lookup,
+ * or the literal `"Unknown"` for rows whose `degalai_id` was NULL after
+ * the ingest's `_str_or_none` collapse) + `degalai_description_en`
+ * (nullable; `null` for the `Unknown` bucket and for any fuel code whose
+ * lookup row carries a NULL English description).
+ *
+ * NOTE: distinct from `FuelStatItem` above, which groups by the derived
+ * 8-bucket `fuel_category` enum on the Fleet Overview surface. The deep-
+ * dive `/fuel-emissions` dashboard surfaces the raw lookup-keyed
+ * breakdown (no top-N truncation).
+ */
+export interface FuelDetailStatItem {
+  degalai_code: string
+  degalai_description_en: string | null
+  count: number
+}
+
+/**
+ * `GET /api/v1/vehicles/stats/by-fuel-detail` 200 body. Per-`DEGALAI`
+ * counts for the resolved snapshot, sorted desc by `count`. NO top-N
+ * truncation — every distinct fuel code present in the snapshot appears
+ * exactly once. Rows with NULL `degalai_id` collapse into a single
+ * `"Unknown"` bucket only when its count > 0.
+ */
+export interface StatsByFuelDetail {
+  snapshot_date: string
+  items: FuelDetailStatItem[]
+}
+
+/** Row in `StatsEvAdoptionByYear.items` (REQ-2). */
+export interface EvAdoptionItem {
+  year: number
+  bev_count: number
+  hybrid_count: number
+}
+
+/**
+ * `GET /api/v1/vehicles/stats/ev-adoption-by-year` 200 body. Per-year BEV
+ * + Hybrid registration counts inside the 15-year window ending at the
+ * snapshot's calendar year (`(snapshot_year - 14)..snapshot_year`,
+ * inclusive). Items are sorted asc by `year`. Leading zero-years (where
+ * BOTH `bev_count` and `hybrid_count` are 0 from the start of the window
+ * until the first non-zero year) are SUPPRESSED; mid-window zero-years
+ * are PRESERVED with both counts == 0 so the line chart keeps a stable
+ * x-axis. Rows with NULL `pirm_reg_data_lt` are excluded entirely.
+ */
+export interface StatsEvAdoptionByYear {
+  snapshot_date: string
+  items: EvAdoptionItem[]
+}
+
+/**
+ * Row in `StatsCo2Distribution.items` (REQ-3).
+ *
+ * `bin_label` is one of the 22 fixed labels in stable order; `bin_lower`
+ * + `bin_upper` carry integer bounds for the 20 standard 20-g/km bins
+ * (e.g. `0–19` -> lower=0, upper=19), `bin_lower=400, bin_upper=null` for
+ * the `400+` overflow bucket, and both `null` for `Unknown`. The standard
+ * bin labels use a U+2013 EN DASH separator (NOT hyphen-minus) — same
+ * cross-stack invariant the backend asserts byte-exact.
+ */
+export interface Co2BinItem {
+  bin_label: string
+  bin_lower: number | null
+  bin_upper: number | null
+  count: number
+}
+
+/**
+ * `GET /api/v1/vehicles/stats/co2-distribution` 200 body. `items` is
+ * ALWAYS 22 elements long, in the FIXED order
+ * (`0–19`, `20–39`, ..., `380–399`, `400+`, `Unknown`) — 20 standard
+ * 20-g/km bins covering 0..399, plus a `400+` overflow bucket and an
+ * `Unknown` bucket — INCLUDING zero-count buckets. Same fixed-order
+ * envelope precedent as `StatsByAge` / `StatsByPowertrain` /
+ * `StatsByEmissionStandard`. Per-row CO₂ uses the
+ * `COALESCE(co2_kiekis_wltp, co2_kiekis)` fallback; rows where both
+ * columns are NULL bucket as `Unknown`.
+ */
+export interface StatsCo2Distribution {
+  snapshot_date: string
+  items: Co2BinItem[]
+}
+
+/**
+ * Row in `StatsCo2ByCounty.items` (REQ-4).
+ *
+ * `apskritis_code` is the county code (`VIL`, `KAU`, ...) or `Unknown`
+ * for rows whose `apskritis_id` is NULL. `avg_co2_g_per_km` is the
+ * arithmetic mean of per-row CO₂ (after the WLTP -> NEDC fallback)
+ * rounded to 2 dp server-side; `null` when zero rows are covered for
+ * the county. `vehicle_count` counts only covered rows (per-row CO₂
+ * non-null) — rows whose CO₂ is NULL after the fallback are excluded
+ * from BOTH the numerator and denominator per REQ-4 acceptance.
+ */
+export interface Co2ByCountyItem {
+  apskritis_code: string
+  apskritis_description_en: string | null
+  avg_co2_g_per_km: number | null
+  vehicle_count: number
+}
+
+/**
+ * `GET /api/v1/vehicles/stats/co2-by-county` 200 body. Mean per-row CO₂
+ * per `APSKRITIS` for the resolved snapshot, sorted desc by
+ * `avg_co2_g_per_km` with `null` values sorted last.
+ */
+export interface StatsCo2ByCounty {
+  snapshot_date: string
+  items: Co2ByCountyItem[]
+}
+
+/**
+ * Row in `StatsEuroByFuel.items` (REQ-5).
+ *
+ * `emission_standard` uses the canonical sibling-owned 8-bucket scheme
+ * byte-exact: `Euro 1`, `Euro 2`, `Euro 3`, `Euro 4`, `Euro 5`, `Euro 6`,
+ * `Other`, `Unknown` (regular ASCII space). `degalai_code` matches the
+ * REQ-1 bucketing (`Unknown` collapses NULL `degalai_id`). `count` cells
+ * with `0` are STILL emitted so every fuel carries all 8 Euro buckets.
+ */
+export interface EuroByFuelItem {
+  emission_standard: string
+  degalai_code: string
+  count: number
+}
+
+/**
+ * `GET /api/v1/vehicles/stats/euro-by-fuel` 200 body. Per-(Euro × Fuel)
+ * counts for the resolved snapshot. For EVERY fuel code present in the
+ * snapshot, ALL 8 Euro buckets are emitted in the fixed sibling-owned
+ * order (`Euro 1`, `Euro 2`, `Euro 3`, `Euro 4`, `Euro 5`, `Euro 6`,
+ * `Other`, `Unknown`) — INCLUDING zero-count cells — so the stacked bar
+ * chart renders 8 stable stack layers per fuel.
+ */
+export interface StatsEuroByFuel {
+  snapshot_date: string
+  items: EuroByFuelItem[]
+}
+
+/**
+ * `GET /api/v1/vehicles/stats/co2-total` 200 body. Flat scalar shape (no
+ * `items` list) — distinct from the lookup-keyed envelopes above. The
+ * tonnes conversion (`total_co2_g_per_km / 1_000_000`, rounded to 2 dp)
+ * is server-side so the frontend renders the value verbatim.
+ *
+ * - `total_co2_g_per_km` — integer sum of per-row CO₂ across active rows
+ *   (`dae_statusas.code == "T"`) with non-null per-row CO₂.
+ * - `total_co2_tonnes_per_km` — same value converted to tonnes.
+ * - `active_vehicle_count` — count of all active rows (denominator of
+ *   the "Based on X of Y active vehicles" subtext).
+ * - `covered_vehicle_count` — count of active rows with non-null per-row
+ *   CO₂ (numerator of the same subtext).
+ */
+export interface StatsCo2Total {
+  snapshot_date: string
+  total_co2_g_per_km: number
+  total_co2_tonnes_per_km: number
+  active_vehicle_count: number
+  covered_vehicle_count: number
+}
+
+// -- Endpoint URL constants --------------------------------------------------
+
+const URL_STATS_BY_FUEL_DETAIL = "/api/v1/vehicles/stats/by-fuel-detail"
+const URL_STATS_EV_ADOPTION_BY_YEAR = "/api/v1/vehicles/stats/ev-adoption-by-year"
+const URL_STATS_CO2_DISTRIBUTION = "/api/v1/vehicles/stats/co2-distribution"
+const URL_STATS_CO2_BY_COUNTY = "/api/v1/vehicles/stats/co2-by-county"
+const URL_STATS_EURO_BY_FUEL = "/api/v1/vehicles/stats/euro-by-fuel"
+const URL_STATS_CO2_TOTAL = "/api/v1/vehicles/stats/co2-total"
+
+// -- Public fetch functions --------------------------------------------------
+
+export async function fetchStatsByFuelDetail(): Promise<StatsByFuelDetail> {
+  return fetchJson<StatsByFuelDetail>(URL_STATS_BY_FUEL_DETAIL)
+}
+
+export async function fetchStatsEvAdoptionByYear(): Promise<StatsEvAdoptionByYear> {
+  return fetchJson<StatsEvAdoptionByYear>(URL_STATS_EV_ADOPTION_BY_YEAR)
+}
+
+export async function fetchStatsCo2Distribution(): Promise<StatsCo2Distribution> {
+  return fetchJson<StatsCo2Distribution>(URL_STATS_CO2_DISTRIBUTION)
+}
+
+export async function fetchStatsCo2ByCounty(): Promise<StatsCo2ByCounty> {
+  return fetchJson<StatsCo2ByCounty>(URL_STATS_CO2_BY_COUNTY)
+}
+
+export async function fetchStatsEuroByFuel(): Promise<StatsEuroByFuel> {
+  return fetchJson<StatsEuroByFuel>(URL_STATS_EURO_BY_FUEL)
+}
+
+export async function fetchStatsCo2Total(): Promise<StatsCo2Total> {
+  return fetchJson<StatsCo2Total>(URL_STATS_CO2_TOTAL)
+}
+
+// -- Cache-key constants -----------------------------------------------------
+
+const dashboardStatsByFuelDetailQueryKey = ["vehicles", "stats", "by-fuel-detail"] as const
+const dashboardStatsEvAdoptionByYearQueryKey = ["vehicles", "stats", "ev-adoption-by-year"] as const
+const dashboardStatsCo2DistributionQueryKey = ["vehicles", "stats", "co2-distribution"] as const
+const dashboardStatsCo2ByCountyQueryKey = ["vehicles", "stats", "co2-by-county"] as const
+const dashboardStatsEuroByFuelQueryKey = ["vehicles", "stats", "euro-by-fuel"] as const
+const dashboardStatsCo2TotalQueryKey = ["vehicles", "stats", "co2-total"] as const
+
+// -- queryOptions factories --------------------------------------------------
+
+export function dashboardStatsByFuelDetailQueryOptions() {
+  return queryOptions<StatsByFuelDetail, Error>({
+    queryKey: dashboardStatsByFuelDetailQueryKey as unknown as string[],
+    queryFn: fetchStatsByFuelDetail,
+    staleTime: 30_000,
+    retry: dashboardRetry,
+  })
+}
+
+export function dashboardStatsEvAdoptionByYearQueryOptions() {
+  return queryOptions<StatsEvAdoptionByYear, Error>({
+    queryKey: dashboardStatsEvAdoptionByYearQueryKey as unknown as string[],
+    queryFn: fetchStatsEvAdoptionByYear,
+    staleTime: 30_000,
+    retry: dashboardRetry,
+  })
+}
+
+export function dashboardStatsCo2DistributionQueryOptions() {
+  return queryOptions<StatsCo2Distribution, Error>({
+    queryKey: dashboardStatsCo2DistributionQueryKey as unknown as string[],
+    queryFn: fetchStatsCo2Distribution,
+    staleTime: 30_000,
+    retry: dashboardRetry,
+  })
+}
+
+export function dashboardStatsCo2ByCountyQueryOptions() {
+  return queryOptions<StatsCo2ByCounty, Error>({
+    queryKey: dashboardStatsCo2ByCountyQueryKey as unknown as string[],
+    queryFn: fetchStatsCo2ByCounty,
+    staleTime: 30_000,
+    retry: dashboardRetry,
+  })
+}
+
+export function dashboardStatsEuroByFuelQueryOptions() {
+  return queryOptions<StatsEuroByFuel, Error>({
+    queryKey: dashboardStatsEuroByFuelQueryKey as unknown as string[],
+    queryFn: fetchStatsEuroByFuel,
+    staleTime: 30_000,
+    retry: dashboardRetry,
+  })
+}
+
+export function dashboardStatsCo2TotalQueryOptions() {
+  return queryOptions<StatsCo2Total, Error>({
+    queryKey: dashboardStatsCo2TotalQueryKey as unknown as string[],
+    queryFn: fetchStatsCo2Total,
+    staleTime: 30_000,
+    retry: dashboardRetry,
+  })
+}

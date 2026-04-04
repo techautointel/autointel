@@ -30,9 +30,11 @@
 // refetch.
 
 import {
+  Box,
   Button,
   Card,
   Container,
+  Heading,
   HStack,
   SimpleGrid,
   Spinner,
@@ -41,12 +43,15 @@ import {
 } from "@chakra-ui/react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { createFileRoute } from "@tanstack/react-router"
+import { FiArchive, FiCheckCircle, FiDatabase } from "react-icons/fi"
 
 import { AgeChart } from "@/components/FleetOverview/AgeChart"
 import { CategoryChart } from "@/components/FleetOverview/CategoryChart"
 import { CountyChart } from "@/components/FleetOverview/CountyChart"
+import { EmissionStandardChart } from "@/components/FleetOverview/EmissionStandardChart"
 import { FuelChart } from "@/components/FleetOverview/FuelChart"
 import { OwnerTypeChart } from "@/components/FleetOverview/OwnerTypeChart"
+import { PowertrainChart } from "@/components/FleetOverview/PowertrainChart"
 import { useAuth } from "@/hooks/useAuth"
 import {
   DashboardEmptyError,
@@ -54,8 +59,10 @@ import {
   dashboardStatsByAgeQueryOptions,
   dashboardStatsByCategoryQueryOptions,
   dashboardStatsByCountyQueryOptions,
+  dashboardStatsByEmissionStandardQueryOptions,
   dashboardStatsByFuelQueryOptions,
   dashboardStatsByOwnerTypeQueryOptions,
+  dashboardStatsByPowertrainQueryOptions,
   dashboardStatsQueryKeyPrefix,
   dashboardStatsTotalQueryOptions,
 } from "@/lib/dashboard"
@@ -69,6 +76,9 @@ const EMPTY_STATE_COPY = "No vehicle data has been imported yet. Contact your ad
 const LOADING_ARIA_LABEL = "Loading dashboard data"
 const ERROR_COPY = "Failed to load dashboard data."
 const HEADER_PATTERN = (date: string) => `Lithuanian vehicle fleet — data as of ${date}`
+
+const numberFormatter = new Intl.NumberFormat("en-US")
+const fmt = (n: number): string => numberFormatter.format(n)
 
 // ---------------------------------------------------------------------------
 // Route definition
@@ -112,6 +122,14 @@ export function FleetOverviewPage() {
     ...dashboardStatsByAgeQueryOptions(),
     enabled: statsEnabled,
   })
+  const statsByPowertrainQuery = useQuery({
+    ...dashboardStatsByPowertrainQueryOptions(),
+    enabled: statsEnabled,
+  })
+  const statsByEmissionStandardQuery = useQuery({
+    ...dashboardStatsByEmissionStandardQueryOptions(),
+    enabled: statsEnabled,
+  })
 
   const statsQueries = [
     statsTotalQuery,
@@ -120,6 +138,8 @@ export function FleetOverviewPage() {
     statsByOwnerTypeQuery,
     statsByCountyQuery,
     statsByAgeQuery,
+    statsByPowertrainQuery,
+    statsByEmissionStandardQuery,
   ] as const
 
   // Compute the dashboard body once via a discriminated branch. The wrapping
@@ -191,42 +211,128 @@ export function FleetOverviewPage() {
 
     return (
       <VStack align="stretch" gap={6}>
-        <Text fontSize="3xl" fontWeight="bold" color="ui.text.primary">
+        <Heading as="h1" size="2xl" color="ui.text.primary">
           {HEADER_PATTERN(pointer.snapshot_date)}
-        </Text>
+        </Heading>
 
-        <Card.Root bg="ui.surface" borderWidth="1px" borderColor="ui.border" borderRadius="card">
-          <Card.Body p={6}>
-            <VStack align="stretch" gap={2}>
-              <Text fontSize="5xl" fontWeight="bold" color="ui.text.primary">
-                {total.total_active}
-              </Text>
-              <Text fontSize="sm" color="ui.text.secondary">
-                Active vehicles
-              </Text>
-              <Text fontSize="sm" color="ui.text.muted">
-                Deregistered: {total.total_deregistered}
-              </Text>
-              <Text fontSize="sm" color="ui.text.muted">
-                Total: {total.total}
-              </Text>
-            </VStack>
-          </Card.Body>
-        </Card.Root>
+        <SimpleGrid columns={{ base: 1, md: 3 }} gap={4}>
+          <Card.Root
+            borderWidth="1px"
+            borderColor="ui.border"
+            borderRadius="card"
+            position="relative"
+            overflow="hidden"
+            style={{
+              background:
+                "linear-gradient(to right, var(--chakra-colors-blue-100) 0%, var(--chakra-colors-blue-50) 35%, var(--chakra-colors-ui-surface) 75%)",
+            }}
+          >
+            <Card.Body p={6}>
+              <HStack justify="space-between" align="center" gap={4}>
+                <VStack align="start" gap={2}>
+                  <Text fontSize="sm" color="ui.text.primary" fontWeight="medium">
+                    Active vehicles
+                  </Text>
+                  <Text
+                    fontSize="4xl"
+                    fontWeight="bold"
+                    color="ui.text.primary"
+                    style={{ fontVariantNumeric: "tabular-nums" }}
+                  >
+                    {fmt(total.total_active)}
+                  </Text>
+                </VStack>
+                <Box color="ui.primary" display="flex" alignItems="center">
+                  <FiCheckCircle size={56} aria-hidden />
+                </Box>
+              </HStack>
+            </Card.Body>
+          </Card.Root>
 
-        <SimpleGrid data-testid="charts-grid" columns={{ base: 1, md: 2, lg: 3 }} gap={4}>
-          <CategoryChart data={statsByCategoryQuery.data?.items ?? []} />
-          <FuelChart data={statsByFuelQuery.data?.items ?? []} />
-          <OwnerTypeChart data={statsByOwnerTypeQuery.data?.items ?? []} />
-          <CountyChart data={statsByCountyQuery.data?.items ?? []} />
-          <AgeChart data={statsByAgeQuery.data?.items ?? []} />
+          <Card.Root
+            borderWidth="1px"
+            borderColor="ui.border"
+            borderRadius="card"
+            position="relative"
+            overflow="hidden"
+            style={{
+              background:
+                "linear-gradient(to right, var(--chakra-colors-orange-100) 0%, var(--chakra-colors-orange-50) 35%, var(--chakra-colors-ui-surface) 75%)",
+            }}
+          >
+            <Card.Body p={6}>
+              <HStack justify="space-between" align="center" gap={4}>
+                <VStack align="start" gap={2}>
+                  <Text fontSize="sm" color="ui.text.primary" fontWeight="medium">
+                    Deregistered
+                  </Text>
+                  <Text
+                    fontSize="4xl"
+                    fontWeight="bold"
+                    color="ui.text.primary"
+                    style={{ fontVariantNumeric: "tabular-nums" }}
+                  >
+                    {fmt(total.total_deregistered)}
+                  </Text>
+                </VStack>
+                <Box color="ui.warning" display="flex" alignItems="center">
+                  <FiArchive size={56} aria-hidden />
+                </Box>
+              </HStack>
+            </Card.Body>
+          </Card.Root>
+
+          <Card.Root
+            borderWidth="1px"
+            borderColor="ui.border"
+            borderRadius="card"
+            position="relative"
+            overflow="hidden"
+            style={{
+              background:
+                "linear-gradient(to right, var(--chakra-colors-cyan-100) 0%, var(--chakra-colors-cyan-50) 35%, var(--chakra-colors-ui-surface) 75%)",
+            }}
+          >
+            <Card.Body p={6}>
+              <HStack justify="space-between" align="center" gap={4}>
+                <VStack align="start" gap={2}>
+                  <Text fontSize="sm" color="ui.text.primary" fontWeight="medium">
+                    Total ever registered
+                  </Text>
+                  <Text
+                    fontSize="4xl"
+                    fontWeight="bold"
+                    color="ui.text.primary"
+                    style={{ fontVariantNumeric: "tabular-nums" }}
+                  >
+                    {fmt(total.total)}
+                  </Text>
+                </VStack>
+                <Box color="ui.secondary" display="flex" alignItems="center">
+                  <FiDatabase size={56} aria-hidden />
+                </Box>
+              </HStack>
+            </Card.Body>
+          </Card.Root>
         </SimpleGrid>
+
+        <VStack data-testid="charts-grid" align="stretch" gap={4}>
+          <CategoryChart data={statsByCategoryQuery.data?.items ?? []} />
+          <SimpleGrid columns={{ base: 1, lg: 2 }} gap={4}>
+            <CountyChart data={statsByCountyQuery.data?.items ?? []} />
+            <FuelChart data={statsByFuelQuery.data?.items ?? []} />
+            <AgeChart data={statsByAgeQuery.data?.items ?? []} />
+            <OwnerTypeChart data={statsByOwnerTypeQuery.data?.items ?? []} />
+            <PowertrainChart data={statsByPowertrainQuery.data?.items ?? []} />
+            <EmissionStandardChart data={statsByEmissionStandardQuery.data?.items ?? []} />
+          </SimpleGrid>
+        </VStack>
       </VStack>
     )
   })()
 
   return (
-    <Container maxW="full" p={0}>
+    <Container as="main" maxW="full" p={0}>
       <VStack align="stretch" gap={6}>
         {user?.email && (
           <Text fontSize="lg" color="ui.text.secondary">

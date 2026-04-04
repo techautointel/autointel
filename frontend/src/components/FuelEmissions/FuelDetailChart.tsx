@@ -1,0 +1,70 @@
+// FuelDetailChart — bar chart of all fuel codes (REQ-1 widget #1 of the
+// Fuel & Emissions chart grid).
+//
+// Spec: render the full `/api/v1/vehicles/stats/by-fuel-detail` payload
+// without any top-N truncation. Backend already sorts desc by count and
+// collapses NULL `degalai_id` rows into a single `Unknown` bucket — this
+// chart is a thin presentation wrapper.
+
+import { Card } from "@chakra-ui/react"
+import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
+
+import type { FuelDetailStatItem } from "@/lib/dashboard"
+import { system } from "@/theme"
+
+const PRIMARY_FILL = system.token.var("colors.ui.primary")
+const BORDER_STROKE = system.token.var("colors.ui.border")
+
+const numberFormatter = new Intl.NumberFormat("en-US")
+
+const formatTooltipValue = (
+  value: number | string | ReadonlyArray<number | string> | undefined,
+): string => {
+  if (typeof value === "number") return numberFormatter.format(value)
+  if (typeof value === "string") {
+    const n = Number(value)
+    return Number.isFinite(n) ? numberFormatter.format(n) : value
+  }
+  return String(value ?? "")
+}
+
+interface FuelDetailChartProps {
+  data: FuelDetailStatItem[]
+}
+
+export function FuelDetailChart({ data }: FuelDetailChartProps) {
+  const chartData = data.map((item) => ({
+    name: item.degalai_description_en ?? item.degalai_code,
+    value: item.count,
+  }))
+
+  return (
+    <Card.Root
+      bg="ui.surface"
+      borderWidth="1px"
+      borderColor="ui.border"
+      borderRadius="card"
+      cursor="default"
+      data-testid="chart-fuel-detail"
+      role="region"
+      aria-label="Fuel type distribution"
+    >
+      <Card.Header>
+        <Card.Title as="h2" fontSize="md" color="ui.text.primary">
+          Fuel type distribution
+        </Card.Title>
+      </Card.Header>
+      <Card.Body p={4}>
+        <ResponsiveContainer width="100%" height={300}>
+          <BarChart data={chartData} margin={{ top: 8, right: 16, left: 0, bottom: 8 }}>
+            <CartesianGrid horizontal vertical={false} stroke={BORDER_STROKE} />
+            <XAxis dataKey="name" interval={0} tick={{ fontSize: 12 }} />
+            <YAxis allowDecimals={false} />
+            <Tooltip formatter={formatTooltipValue} />
+            <Bar dataKey="value" fill={PRIMARY_FILL} isAnimationActive={false} />
+          </BarChart>
+        </ResponsiveContainer>
+      </Card.Body>
+    </Card.Root>
+  )
+}

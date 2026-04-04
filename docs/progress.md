@@ -4,9 +4,9 @@
 
 ## Summary
 
-- **Features in flight**: 1 (chakra-token-sweep — spec phase)
-- **Features done**: 17 (16 prior + vehicle-age-fallback)
-- **Last activity**: 2026-04-27 11:15 — `vehicle-age-fallback` FEATURE DONE 6/6 ✅; vehicle age now derived from a 3-tier fallback (`GAMYBOS_METAI` → `PIRM_REG_DATA` → `PIRM_REG_DATA_LT`) with companion `vehicle_age_years_source` column; Alembic migration `4f0a9c75db47` applied + backfilled 2.33M rows in 3m 11s; **dashboard age-chart "unknown" dropped from 2,208,853 (94.7%) → 9,189 (0.4%)**; 740 backend tests passing.
+- **Features in flight**: 2 (fleet-database — plan done, impl pending; chakra-token-sweep — spec phase, obsolete)
+- **Features done**: 18 (17 prior + fuel-category-derivation)
+- **Last activity**: 2026-04-27 14:50 — `fleet-database` PLAN created 14 tasks (12 mandatory + 2 optional); single page at `/fleet/explore` with modal filter + 4-card aggregate panel + DataTable row table; single endpoint `POST /api/v1/vehicles/query` with FilterSpec + named-aggregations registry; Postgres-only (Redis deferred); risks flagged: parallel-session diff hygiene on routes/schemas/Sidebar (T01/T04/T11), `extra="forbid"` deploy-ordering, worst-case `by_marke_top_20` perf unverified (T13 optional), `contains` on `komercinis_pav` is seq-scan.
 
 **Overnight summary**: two major specs shipped between 22:30 (2026-04-26) and 02:30 (2026-04-27): fleet-overview-dashboard delivered the M3 contractual milestone (Fleet Overview dashboard with 5 Recharts visualizations, browser-probe PASS); data-ingestion-tp-perf rewrote the CSV ingest pipeline using psycopg async COPY + collision-count via GROUP BY on staging + drop-and-recreate indexes pattern — confirmed by REQ-EQ to be byte-identical to the legacy loader. 22 commits total this session.
 
@@ -14,7 +14,7 @@
 
 | Feature | Phase | Task | Last update | Status |
 |---|---|---|---|---|
-| chakra-token-sweep | spec | — | 2026-04-27 | 3 open Qs (token-mapping strategy) — blocks `/plan` until resolved via `/refine` |
+| fleet-database | plan done, impl pending | — | 2026-04-27T14:50Z | 14 tasks ready (12 mandatory + 2 optional) |
 
 ## Done
 
@@ -37,11 +37,23 @@
 | fleet-overview-dashboard | 9/9 | 2026-04-27 |
 | data-ingestion-tp-perf | 13/13 | 2026-04-27 |
 | vehicle-age-fallback | 6/6 | 2026-04-27 |
+| fuel-category-derivation | 7/7 | 2026-04-27 |
 
 ## Log (append-only, newest first, last 50)
 
 <!-- Format: `- YYYY-MM-DDTHH:MMZ  <slug>  <task|phase>  <transition>  <note>` -->
 
+- 2026-04-27T14:50Z  fleet-database  PLAN  created  14 tasks (12 mandatory + 2 optional T13 perf-check + T14 final-gate); single page /fleet/explore + single endpoint POST /api/v1/vehicles/query w/ FilterSpec + named-aggregations registry; Postgres-only (Redis-ready interface, no wiring); modal popup UI; risks=parallel-session diff hygiene on T01/T04/T11
+- 2026-04-27T14:39Z  fleet-database  SPEC  created  12 REQs, 0 open questions; canonical "Fleet Database" page realizing roadmap QB-1; reuses <DataTable> primitive + fuel_category column
+- 2026-04-27T13:30Z  fuel-category-derivation  FEATURE  DONE  7/7 tasks ✅; 8-bucket fuel_category derivation (no_engine/electric/hybrid/diesel/petrol/petrol_gas/ice_unspecified/unknown) with companion fuel_category_source column; Alembic migration f4f825345ec7 applied + backfilled 2.33M rows in 10m 34s; /stats/by-fuel reshaped to use fuel_category instead of degalai_id; distribution=ice_unspecified 1.03M / diesel 627k / no_engine 236k / petrol 222k / hybrid 121k / petrol_gas 54k / electric 26k / unknown 17.5k
+- 2026-04-27T10:03Z  architecture  DECIDE  1 ADR created: 0023 (ui-designer agent + /design-ui stage between /plan and /implement, refines ADR-0021 + ADR-0022); CLAUDE.md Authoritative-docs + Agents updated; rubric §10 + §11 locked-in
+- 2026-04-27T09:32Z  fleet-overview-dashboard  DESIGN-REVIEW  POLISHED  iter=6; KPI label contrast fix landed (3.90→14.63:1 min, AAA pass); axe=0
+- 2026-04-27T09:25Z  fleet-overview-dashboard  DESIGN-REVIEW  NEEDS-WORK  iter=5; gradient KPI cards (blue/amber/cyan washes, 56px icons right); 1 contrast fail on labels (slate-500 on blue.100 = 3.90:1 AA fail); fix=promote to ui.text.primary
+- 2026-04-27T08:50Z  fleet-overview-dashboard  DESIGN-REVIEW  POLISHED  iter=4; user-driven changes (KPI icons, full-width Category hero, cursor:default on charts) verified; axe=0; most rubric sections at 5; CategoryChart 2.14× wider than half-cards
+- 2026-04-27T08:40Z  chakra-token-sweep  SPEC  OBSOLETE  work absorbed by fleet-overview design polish iter1→iter3; 0 hex literals remain in tsx; spec retained for audit trail
+- 2026-04-27T08:38Z  fleet-overview-dashboard  DESIGN-REVIEW  POLISHED  iter=3; 0 axe violations; all rubric sections ≥4; chakra-token-sweep work absorbed (5 chart files now use `system.token.var(...)`); rubric §8 marked out-of-scope (desktop-only project)
+- 2026-04-27T08:35Z  fleet-overview-dashboard  DESIGN-REVIEW  NEEDS-WORK  iter=2; 3 fixes (1 P0 pie clip + 2 P1 a11y); 8 rubric scores moved up vs iter1 (§4 1→5, §10 1→5, §3 3→5, §6 2→4, §9 2→4, §2 2→4, §1 3→4, §5 3→4); axe contrast 4→0
+- 2026-04-27T08:14Z  fleet-overview-dashboard  DESIGN-REVIEW  NEEDS-WORK  9 fixes (4 P0 / 3 P1 / 2 P2) + 3 axe-moderate; iter=1; calibration PASS — agent caught all 5 known hex violations and named tokens not hexes
 - 2026-04-27T07:55Z  chakra-token-sweep  SPEC  created  4 REQs, 3 open questions (primary: token-mapping strategy A/B/C — blocks /plan)
 - 2026-04-27T07:51Z  architecture  DECIDE  2 ADRs created: 0021 (Chakra UI v3 + theme tokens as frontend UI standard), 0022 (design-reviewer agent as /loop iteration trigger, refines ADR-0002); CLAUDE.md Stack + Agents + loop-safety>Gates updated
 - 2026-04-26T16:00Z  data-ingestion-tp  PLAN  created  13 tasks (T07/T08 HUMAN-GATED migration ship+apply; T12 manual benchmark; soft_identity_hash + 9-field SHA-256 composition is load-bearing for cross-snapshot tracking)
@@ -106,3 +118,48 @@
 - 2026-04-24T09:02Z  architecture  DECIDE  2 ADRs created: 0003 (Modular-monolith backend layout), 0004 (Defer full CQRS); CLAUDE.md Stack section updated
 - 2026-04-24T08:45Z  architecture  DECIDE  1 ADR created: 0002 (Defer Playwright E2E and scope to qa-engineer visual review); CLAUDE.md loop-safety section updated
 - 2026-04-24T08:23Z  architecture  DECIDE  1 ADR created: 0001 (Use Postgres 16 as primary database)
+- 2026-04-27T08:24Z  fleet-overview-emissions-widgets  LOOP  STARTED  6-spec chain initiated; 8 tasks for this slug
+- 2026-04-27T08:24Z  fleet-overview-emissions-widgets  T01  IMPL  invoking implementer (authoritative helpers + schemas + 14-row fixture)
+- 2026-04-27T08:41Z  fleet-overview-emissions-widgets  T01  IMPL→REVIEW  reviewer ACCEPT (38 tests, all gates green)
+- 2026-04-27T08:41Z  fleet-overview-emissions-widgets  T02  IMPL  invoking implementer (/stats/by-powertrain endpoint + helper)
+- 2026-04-27T08:52Z  fleet-overview-emissions-widgets  T02  IMPL→REVIEW  reviewer ACCEPT (3 endpoint tests green, 781/82s backend gate)
+- 2026-04-27T08:52Z  fleet-overview-emissions-widgets  T03  IMPL  invoking implementer (/stats/by-emission-standard + SQL/Python parity test)
+- 2026-04-27T09:09Z  fleet-overview-emissions-widgets  T03  IMPL→REVIEW  reviewer ACCEPT (parity test green, 785/85s backend gate)
+- 2026-04-27T09:09Z  fleet-overview-emissions-widgets  T04  IMPL  invoking implementer (frontend lib types + factories)
+- 2026-04-27T09:17Z  fleet-overview-emissions-widgets  T04  IMPL→REVIEW  reviewer ACCEPT (68 lib tests, frontend gate green)
+- 2026-04-27T09:17Z  fleet-overview-emissions-widgets  T05  IMPL  invoking implementer (EmissionStandardChart bar, 8 buckets)
+- 2026-04-27T09:26Z  fleet-overview-emissions-widgets  T05  IMPL→REVIEW  reviewer ACCEPT (4 chart tests, frontend gate 180/25 files)
+- 2026-04-27T09:26Z  fleet-overview-emissions-widgets  T06  IMPL  invoking implementer (PowertrainChart donut)
+- 2026-04-27T09:33Z  fleet-overview-emissions-widgets  T06  IMPL→REVIEW  reviewer ACCEPT (5 chart tests, gate 185/26 files)
+- 2026-04-27T09:33Z  fleet-overview-emissions-widgets  T07  IMPL  invoking implementer (route wiring + integration test)
+- 2026-04-27T09:51Z  fleet-overview-emissions-widgets  T07  IMPL→REVIEW  reviewer ACCEPT (5+187/26 frontend, 819 backend, boundary deviation justified)
+- 2026-04-27T09:51Z  fleet-overview-emissions-widgets  T08+QA  QA  invoking qa-engineer (two-pass browser-probe + full-feature review)
+- 2026-04-27T10:16Z  fleet-overview-emissions-widgets  T08+QA  QA  PASS — both passes green, 0 defects, 0 new tasks
+- 2026-04-27T10:16Z  fleet-overview-emissions-widgets  ALL  DESIGN-REVIEW  invoking design-reviewer iter=1
+- 2026-04-27T10:22Z  fleet-overview-emissions-widgets  ALL  DESIGN-REVIEW  NEEDS-WORK 5 fixes (iter 1)
+- 2026-04-27T10:22Z  fleet-overview-emissions-widgets  Tdesign-1  IMPL  invoking implementer (5 design fixes)
+- 2026-04-27T10:30Z  fleet-overview-emissions-widgets  Tdesign-1  IMPL→REVIEW  reviewer ACCEPT (10 chart tests, 188 frontend gate)
+- 2026-04-27T10:30Z  fleet-overview-emissions-widgets  ALL  DESIGN-REVIEW  invoking design-reviewer iter=2
+- 2026-04-27T10:35Z  fleet-overview-emissions-widgets  ALL  DESIGN-REVIEW CAPPED  NEEDS-WORK iter 2 (1 blocking + 1 polish; Legend text contrast fix surfaced)
+- 2026-04-27T10:35Z  fleet-overview-emissions-widgets  LOOP  DONE  8 tasks + 1 design pass; outstanding contrast fix in design-review.md iter 2
+- 2026-04-27T10:35Z  dashboard-fuel-emissions  LOOP  STARTED  next in 6-spec chain; consumes the just-shipped authoritative endpoint + helper
+- 2026-04-27T11:12Z  dashboard-fuel-emissions  T01  IMPL  invoking implementer (dependency check + 12-row fixture + failing test)
+- 2026-04-27T11:22Z  data-restore  RESTORED  vehicle_snapshots=2,333,665 (post-T08 truncate workaround)
+- 2026-04-27T11:22Z  dashboard-fuel-emissions  T01  IMPL→REVIEW  reviewer ACCEPT (TDD scaffold, 12-row fixture, dependency check passed)
+- 2026-04-27T11:22Z  dashboard-fuel-emissions  T02  IMPL  invoking implementer (/stats/by-fuel-detail endpoint + helper + schema)
+- 2026-04-27T11:36Z  dashboard-fuel-emissions  T02  IMPL→REVIEW  reviewer ACCEPT (3 endpoint tests, 832 backend gate)
+- 2026-04-27T11:36Z  dashboard-fuel-emissions  T03  IMPL  invoking implementer (_per_row_co2_expr helper + /stats/co2-total)
+- 2026-04-27T11:47Z  dashboard-fuel-emissions  T03  IMPL→REVIEW  reviewer ACCEPT (3 co2_total tests, 835 gate)
+- 2026-04-27T11:47Z  dashboard-fuel-emissions  T04  IMPL  invoking implementer (CO2 histogram + by-county)
+- 2026-04-27T12:04Z  dashboard-fuel-emissions  T04  IMPL→REVIEW  reviewer ACCEPT (6 co2 tests, 841 gate; spec prose 23 vs 22 drift filed)
+- 2026-04-27T12:04Z  dashboard-fuel-emissions  T05  IMPL  invoking implementer (EV adoption + Euro x Fuel)
+- 2026-04-27T12:25Z  dashboard-fuel-emissions  T05  IMPL→REVIEW  reviewer ACCEPT (6 ev/euro tests, 901 backend gate; 2015-trim judgment correct)
+- 2026-04-27T12:25Z  dashboard-fuel-emissions  T06  IMPL  invoking implementer (empty-DB-404 matrix + explicit-pin parity)
+- 2026-04-27T12:36Z  dashboard-fuel-emissions  T06  IMPL→REVIEW  reviewer ACCEPT (12 matrix tests, 907 gate; filters.py red flagged - foreign track)
+- 2026-04-27T12:36Z  dashboard-fuel-emissions  T07  IMPL  invoking implementer (frontend lib/dashboard.ts factories)
+- 2026-04-27T12:46Z  dashboard-fuel-emissions  T07  IMPL→REVIEW  reviewer ACCEPT (104 lib tests, frontend gate green)
+- 2026-04-27T12:46Z  dashboard-fuel-emissions  T08  IMPL  invoking implementer (7 chart components + tests)
+- 2026-04-27T13:13Z  dashboard-fuel-emissions  T08  IMPL→REVIEW  reviewer ACCEPT (25 chart tests, 249 frontend gate)
+- 2026-04-27T13:13Z  dashboard-fuel-emissions  T09  IMPL  invoking implementer (route shell + frozen UI strings + state-machine)
+- 2026-04-27T13:25Z  dashboard-fuel-emissions  T09  IMPL→REVIEW  reviewer ACCEPT (6 state-machine tests, 255 frontend gate)
+- 2026-04-27T13:25Z  dashboard-fuel-emissions  T10  IMPL  invoking implementer (sidebar entry)

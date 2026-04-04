@@ -1,6 +1,7 @@
 import { Box, Flex, Text, VStack } from "@chakra-ui/react"
 import { Link, useRouterState } from "@tanstack/react-router"
 import {
+  FiActivity,
   FiBarChart2,
   FiGlobe,
   FiHome,
@@ -19,6 +20,7 @@ interface NavItem {
 
 const navItems: NavItem[] = [
   { label: "Fleet Overview", icon: FiHome, to: "/" },
+  { label: "Fuel & Emissions", icon: FiActivity, to: "/fuel-emissions" },
   { label: "Brands & Models", icon: FiTruck, to: "/brands" },
   { label: "Regions", icon: FiMap, to: "/regions" },
   { label: "Fuel & Emissions", icon: FiZap, to: "/fuel" },
@@ -34,6 +36,8 @@ const Sidebar = () => {
 
   return (
     <Box
+      as="nav"
+      aria-label="Primary"
       display={{ base: "none", md: "flex" }}
       flexDirection="column"
       position="sticky"

@@ -1,0 +1,87 @@
+// EmissionStandardChart (FuelEmissions widget #3 — REQ-11).
+//
+// Per spec REQ-11: this widget MUST consume the sibling-owned
+// `/api/v1/vehicles/stats/by-emission-standard` endpoint via the shared
+// `dashboardStatsByEmissionStandardQueryOptions` factory imported from
+// `@/lib/dashboard`. NO new fetcher, NO new query-options factory may be
+// introduced under `components/FuelEmissions/` — the unit test grep-checks
+// for any literal `fetch(.*by-emission-standard)` under this folder and
+// fails the gate if a duplicate is introduced.
+//
+// The component takes NO data prop — it self-fetches via `useQuery` so the
+// route shell (T09) can simply mount it without prop-drilling. The retry
+// button on the route still works because the cache key starts with
+// `dashboardStatsQueryKeyPrefix` (sibling-owned factory honours that
+// invariant).
+
+import { Card } from "@chakra-ui/react"
+import { useQuery } from "@tanstack/react-query"
+import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
+
+import { dashboardStatsByEmissionStandardQueryOptions } from "@/lib/dashboard"
+import { system } from "@/theme"
+
+const PRIMARY_FILL = system.token.var("colors.ui.primary")
+const BORDER_STROKE = system.token.var("colors.ui.border")
+
+const numberFormatter = new Intl.NumberFormat("en-US")
+
+const formatTooltipValue = (
+  value: number | string | ReadonlyArray<number | string> | undefined,
+): string => {
+  if (typeof value === "number") return numberFormatter.format(value)
+  if (typeof value === "string") {
+    const n = Number(value)
+    return Number.isFinite(n) ? numberFormatter.format(n) : value
+  }
+  return String(value ?? "")
+}
+
+export function EmissionStandardChart() {
+  const { data } = useQuery(dashboardStatsByEmissionStandardQueryOptions())
+
+  // Preserve the backend-fixed 8-bucket sibling order
+  // (`Euro 1`..`Euro 6`, `Other`, `Unknown`) — including zero-count
+  // buckets — so the chart renders 8 stable bars on every snapshot.
+  const chartData = (data?.items ?? []).map((item) => ({
+    name: item.emission_standard,
+    value: item.count,
+  }))
+
+  return (
+    <Card.Root
+      bg="ui.surface"
+      borderWidth="1px"
+      borderColor="ui.border"
+      borderRadius="card"
+      cursor="default"
+      data-testid="chart-emission-standard"
+      role="region"
+      aria-label="Emission standard distribution"
+    >
+      <Card.Header>
+        <Card.Title as="h2" fontSize="md" color="ui.text.primary">
+          Emission standard distribution
+        </Card.Title>
+      </Card.Header>
+      <Card.Body p={4}>
+        <ResponsiveContainer width="100%" height={300}>
+          <BarChart data={chartData} margin={{ top: 8, right: 16, left: 0, bottom: 8 }}>
+            <CartesianGrid horizontal vertical={false} stroke={BORDER_STROKE} />
+            <XAxis
+              dataKey="name"
+              interval={0}
+              angle={-30}
+              textAnchor="end"
+              height={50}
+              tick={{ fontSize: 12 }}
+            />
+            <YAxis allowDecimals={false} />
+            <Tooltip formatter={formatTooltipValue} />
+            <Bar dataKey="value" fill={PRIMARY_FILL} isAnimationActive={false} minPointSize={1} />
+          </BarChart>
+        </ResponsiveContainer>
+      </Card.Body>
+    </Card.Root>
+  )
+}

@@ -1,0 +1,332 @@
+"""Application settings — runtime-resolved through ``SecretProvider``.
+
+Secret-backed fields (``DATABASE_URL``, ``REDIS_URL``, ``AUTH_SESSION_SECRET``,
+``AUTH_ADMIN_SEED_PASSWORD``, ``SENTRY_DSN``, ``LOGFIRE_TOKEN``) are resolved
+exactly once at ``Settings()`` construction time via ``get_secret_provider``
+(``EnvSecretProvider`` in local dev, ``SecretManagerProvider`` in
+staging/production). Non-secret fields (``ENVIRONMENT``, ``API_V1_STR``,
+``BACKEND_CORS_ORIGINS``, ``FRONTEND_HOST``, ``PROJECT_NAME``, the
+``POSTGRES_*`` / ``REDIS_HOST`` local-compose fields) continue to read
+directly from the environment via ``pydantic-settings``.
+
+The module-level ``settings`` singleton satisfies the process-lifetime
+cache contract in REQ-1: once ``Settings()`` runs, subsequent attribute
+access returns cached values and never re-invokes the provider. Secret
+rotation requires a process restart.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import warnings
+from functools import cache
+from pathlib import Path
+from typing import Annotated, Any, Literal, Self
+
+from pydantic import (
+    AnyUrl,
+    BeforeValidator,
+    HttpUrl,
+    PostgresDsn,
+    SecretStr,
+    computed_field,
+    model_validator,
+)
+from pydantic_core import MultiHostUrl
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# pydantic-settings only loads `.env` values into model fields — it does NOT
+# populate `os.environ`. The `EnvSecretProvider` (used during Settings
+# validation for secret-backed fields) reads `os.environ` directly, so the
+# `.env` file is invisible to it unless we load it into the process
+# environment first. Done before Settings() is constructed at module bottom.
+# Tests opt out via `_PYDANTIC_SETTINGS_DISABLE_ENV_FILE` (set in conftest.py)
+# so per-test monkeypatch.delenv stays authoritative.
+if not os.environ.get("_PYDANTIC_SETTINGS_DISABLE_ENV_FILE"):
+    try:
+        from dotenv import load_dotenv
+
+        # Walk up: app/core/config.py -> app/core -> app -> backend -> repo root
+        _ENV_FILE = Path(__file__).resolve().parents[3] / ".env"
+        if _ENV_FILE.is_file():
+            load_dotenv(_ENV_FILE, override=False)
+    except ImportError:  # pragma: no cover — pulled in via pydantic-settings
+        pass
+
+# Resolve ``app.core.secrets`` lazily at Settings() construction time via
+# ``sys.modules`` so test doubles that patch
+# ``app.core.secrets.get_secret_provider`` on the live module object in
+# ``sys.modules`` are always observed — even across test-suite
+# isolation boundaries where ``app.core`` package attributes may drift
+# from ``sys.modules`` (see tests/core/test_secrets_env_provider.py
+# which imports a sentinel copy of ``app.core.secrets`` and whose
+# teardown only restores the ``sys.modules`` entry).
+
+
+def parse_cors(v: Any) -> list[str] | str:
+    if isinstance(v, str) and not v.startswith("["):
+        return [i.strip() for i in v.split(",")]
+    elif isinstance(v, list | str):
+        return v
+    raise ValueError(v)
+
+
+@cache
+def _resolve_all_secrets(
+    environment: str,
+    use_postgres_fallback: bool,
+    postgres_dsn_fallback: str | None,
+) -> dict[str, str | None]:
+    """Resolve every secret-backed field via the ``SecretProvider`` once.
+
+    Memoized on ``environment`` + the local-compose fallback inputs so
+    that pydantic-settings' repeated validator invocations during a
+    single ``Settings()`` construction do not multiply ``provider.get``
+    calls (REQ-1: exactly one provider call per key per process
+    startup).
+
+    Cached across ``Settings()`` instances in the same process — secret
+    rotation requires a process restart (per ADR-0016 and spec
+    Non-goals). Tests that exercise the provider spy must reset this
+    cache between cases; see ``Settings.model_post_init`` docstring.
+    """
+    # Resolve via sys.modules at call time (see module-level comment).
+    # Ensure ``app.core.secrets`` is imported; then look it up through
+    # ``sys.modules`` so test-time monkey-patches of
+    # ``app.core.secrets.get_secret_provider`` on the live module object
+    # are always observed.
+    import app.core.secrets  # noqa: F401 (ensure sys.modules entry)
+
+    provider = sys.modules["app.core.secrets"].get_secret_provider(environment)
+    if use_postgres_fallback:
+        database_url: str | None = postgres_dsn_fallback
+    else:
+        database_url = provider.get("DATABASE_URL")
+    return {
+        "DATABASE_URL": database_url,
+        "REDIS_URL": provider.get("REDIS_URL") or "",
+        "AUTH_SESSION_SECRET": provider.get("AUTH_SESSION_SECRET") or "",
+        "AUTH_ADMIN_SEED_PASSWORD": (provider.get("AUTH_ADMIN_SEED_PASSWORD") or ""),
+        "SENTRY_DSN": provider.get("SENTRY_DSN"),
+        "LOGFIRE_TOKEN": provider.get("LOGFIRE_TOKEN"),
+    }
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        # `.env` is loaded for normal dev/CLI use (alembic, make dev). The test
+        # suite opts out by setting `_PYDANTIC_SETTINGS_DISABLE_ENV_FILE=1` in
+        # conftest.py so per-test monkeypatch.delenv can force fail-fast paths.
+        env_file=(
+            None if os.environ.get("_PYDANTIC_SETTINGS_DISABLE_ENV_FILE") else "../.env"
+        ),
+        env_ignore_empty=True,
+        extra="ignore",
+    )
+
+    # --- Non-secret fields (REQ-8: read directly from env) -----------------
+    API_V1_STR: str = "/api/v1"
+    FRONTEND_HOST: str = "http://localhost:5173"
+    # REQ-9: Literal enforcement rejects invalid slugs BEFORE any provider
+    # code path runs — pydantic validation fires during __init__ before
+    # the model_validator below executes.
+    ENVIRONMENT: Literal["local", "staging", "production"] = "local"
+    PROJECT_NAME: str = "AutoIntel"
+
+    BACKEND_CORS_ORIGINS: Annotated[list[AnyUrl] | str, BeforeValidator(parse_cors)] = [
+        "http://localhost",  # type: ignore[list-item]  # pydantic coerces str → AnyUrl at validate time
+        "http://localhost:5173",  # type: ignore[list-item]
+        "http://localhost:5174",  # type: ignore[list-item]
+        "http://localhost:8000",  # type: ignore[list-item]
+    ]
+
+    # --- Local-compose convenience (non-secret; direct-from-env) ----------
+    # Preserved so existing Docker Compose workflows keep working. These
+    # feed the DATABASE_URL fallback when ENVIRONMENT == "local" AND
+    # DATABASE_URL is unset (REQ-8 mitigation path).
+    POSTGRES_SERVER: str = "db"
+    POSTGRES_PORT: int = 5432
+    POSTGRES_USER: str = "autointel"
+    POSTGRES_PASSWORD: str = "autointel"  # noqa: S105 — dev-only default; real value from .env / Secret Manager
+    POSTGRES_DB: str = "autointel"
+
+    # --- Redis 7 fail-fast fields (redis-setup REQ-2; direct-from-env) ----
+    REDIS_HOST: str
+    REDIS_PASSWORD: SecretStr
+    REDIS_PORT: int = 6379
+    REDIS_DB_CACHE: int = 0
+    REDIS_DB_CELERY_BROKER: int = 2
+    REDIS_DB_CELERY_RESULT: int = 3
+
+    # --- Secret-backed fields (REQ-1: resolved once via provider) ---------
+    # These are populated by ``_resolve_secrets`` at construction time and
+    # hold the concrete values for the process lifetime. Defaults are
+    # intentionally ``None`` / empty so pydantic does not try to read them
+    # directly from env — the model validator below overwrites them.
+    DATABASE_URL: str | None = None
+    REDIS_URL: str = ""
+    AUTH_SESSION_SECRET: str = ""
+    AUTH_ADMIN_SEED_PASSWORD: str = ""
+    SENTRY_DSN: HttpUrl | None = None
+    LOGFIRE_TOKEN: str | None = None
+
+    # --- Auth foundation (non-secret; direct-from-env) -------------------
+    # auth-foundation T03 (REQ-10, REQ-15). ``AUTH_SESSION_SECRET`` and
+    # ``AUTH_ADMIN_SEED_PASSWORD`` are secret-backed (declared above);
+    # these three fields configure non-secret auth knobs consumed by
+    # ``modules/auth/password.py`` (bcrypt cost), ``deps.py`` (cookie
+    # transport), and ``manager.py`` (DatabaseStrategy lifetime).
+    AUTH_BCRYPT_ROUNDS: int = 12
+    SESSION_COOKIE_NAME: str = "autointel_session"
+    SESSION_LIFETIME_SECONDS: int = 604800  # 7 days
+
+    # --- Observability wiring (non-secret; direct-from-env) ---------------
+    # REQ-3 / REQ-4: ``GIT_SHA`` is the Sentry release tag (falls back to
+    # the literal ``"unknown"`` in ``init_observability`` when unset);
+    # ``LOGFIRE_TRACES_SAMPLE_RATE`` overrides the 0.1 default head sampling
+    # rate. Both are non-secret and read directly from env.
+    LOGFIRE_TRACES_SAMPLE_RATE: float = 0.1
+    GIT_SHA: str | None = None
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def all_cors_origins(self) -> list[str]:
+        return [str(origin).rstrip("/") for origin in self.BACKEND_CORS_ORIGINS] + [
+            self.FRONTEND_HOST
+        ]
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def SQLALCHEMY_DATABASE_URI(self) -> PostgresDsn:
+        """Assemble a Postgres DSN from the local-compose POSTGRES_* fields.
+
+        Kept for backward compatibility with existing callers; new code
+        should consume ``settings.DATABASE_URL`` (populated via the
+        ``SecretProvider``) directly.
+        """
+        return MultiHostUrl.build(  # type: ignore[return-value]  # MultiHostUrl is the PostgresDsn runtime type
+            scheme="postgresql+asyncpg",
+            username=self.POSTGRES_USER,
+            password=self.POSTGRES_PASSWORD,
+            host=self.POSTGRES_SERVER,
+            port=self.POSTGRES_PORT,
+            path=self.POSTGRES_DB,
+        )
+
+    def _check_default_secret(self, var_name: str, value: str | None) -> None:
+        if value == "changethis":
+            message = (
+                f'The value of {var_name} is "changethis", '
+                "for security, please change it, at least for deployments."
+            )
+            if self.ENVIRONMENT == "local":
+                warnings.warn(message, stacklevel=1)
+            else:
+                raise ValueError(message)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _resolve_secrets(cls, data: Any) -> Any:
+        """Resolve every secret-backed field through the ``SecretProvider``.
+
+        Runs exactly once per ``Settings()`` instantiation (REQ-1). The
+        resolved values are injected into the model-initialization data
+        dict BEFORE field validation, so pydantic's default "set once,
+        read cached" semantics apply to the resulting instance — no
+        ``validate_assignment`` and no post-init mutation needed.
+
+        ``ENVIRONMENT`` must be validated against the canonical set
+        (REQ-9) before any provider code path runs. We read it from the
+        pre-validation data dict (falling back to ``os.environ``) and
+        hand it to ``get_secret_provider``, which itself raises
+        ``ValueError`` on an invalid slug BEFORE any provider I/O. The
+        subsequent pydantic ``Literal`` validation then surfaces the
+        same rejection to the caller as ``ValidationError`` — so the
+        Literal enforcement remains the user-facing error surface for
+        invalid ``ENVIRONMENT`` values, while this validator guards
+        against touching the provider with an invalid slug.
+        """
+        if not isinstance(data, dict):
+            return data
+
+        environment = data.get("ENVIRONMENT") or os.environ.get(
+            "ENVIRONMENT",
+            "local",
+        )
+        # REQ-9: only the canonical slugs ever reach a provider. Invalid
+        # values still raise ValidationError via the Literal typing on
+        # the ENVIRONMENT field; this short-circuit prevents the
+        # provider factory from running first with a garbage slug.
+        if environment not in {"local", "staging", "production"}:
+            return data
+
+        # Local-compose fallback: when ENVIRONMENT=local AND
+        # DATABASE_URL is not present in the env, skip the provider call
+        # for that key (which would otherwise raise
+        # MissingRequiredSecretError) and derive a DSN from the
+        # POSTGRES_* local-compose fields so Docker Compose workflows
+        # keep working without rewriting ``.env``. REQ-1: DATABASE_URL
+        # is still counted as exactly one resolution per Settings()
+        # construction — via the provider OR the fallback, never both.
+        use_postgres_fallback = (
+            environment == "local"
+            and os.environ.get("DATABASE_URL") is None
+            and data.get("DATABASE_URL") is None
+        )
+        postgres_dsn_fallback = (
+            cls._assemble_postgres_dsn(data) if use_postgres_fallback else None
+        )
+
+        resolved = _resolve_all_secrets(
+            environment,
+            use_postgres_fallback,
+            postgres_dsn_fallback,
+        )
+        # Inject resolved values into the pre-validation data dict.
+        for key, value in resolved.items():
+            data[key] = value
+        return data
+
+    @staticmethod
+    def _assemble_postgres_dsn(data: dict[str, Any]) -> str:
+        """Build a Postgres DSN from POSTGRES_* env/data for local-compose
+        fallback (REQ-8 mitigation)."""
+        user = data.get("POSTGRES_USER") or os.environ.get(
+            "POSTGRES_USER",
+            "autointel",
+        )
+        password = data.get("POSTGRES_PASSWORD") or os.environ.get(
+            "POSTGRES_PASSWORD",
+            "autointel",
+        )
+        server = data.get("POSTGRES_SERVER") or os.environ.get(
+            "POSTGRES_SERVER",
+            "db",
+        )
+        port = int(
+            data.get("POSTGRES_PORT") or os.environ.get("POSTGRES_PORT", "5432"),
+        )
+        db = data.get("POSTGRES_DB") or os.environ.get("POSTGRES_DB", "autointel")
+        return str(
+            MultiHostUrl.build(
+                scheme="postgresql+asyncpg",
+                username=user,
+                password=password,
+                host=server,
+                port=port,
+                path=db,
+            ),
+        )
+
+    @model_validator(mode="after")
+    def _enforce_non_default_secrets(self) -> Self:
+        """Legacy ``changethis`` guard on POSTGRES_PASSWORD — preserved
+        from the prior implementation. ``SECRET_KEY`` is no longer
+        used; ``AUTH_SESSION_SECRET`` has no generated default, so an
+        absent value fails fast via the provider."""
+        self._check_default_secret("POSTGRES_PASSWORD", self.POSTGRES_PASSWORD)
+        return self
+
+
+settings = Settings()  # type: ignore

@@ -1,0 +1,7 @@
+dist/
+node_modules/
+src/client/
+coverage/
+package-lock.json
+openapi.json
+src/routeTree.gen.ts

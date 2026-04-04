@@ -1,19 +1,20 @@
 // OwnerTypeChart — pie chart of the Fizinis vs Juridinis split (`VALD_TIPAS`).
 //
 // REQ-10 acceptance: "by-owner-type (pie, 2 slices)". Renders the
-// `/api/v1/vehicles/stats/by-owner-type` payload as a 2-slice donut. Uses
-// `<Cell>` per slice to assign distinct colours so the legend / tooltip is
-// readable; otherwise Recharts paints both slices in the same default colour.
+// `/api/v1/vehicles/stats/by-owner-type` payload as a 2-slice donut. The
+// largest slice gets `ui.primary`; smaller slices get `ui.text.muted` so a
+// single accent draws the eye to the dominant category. Identity comes
+// from the `<Legend>` below the pie — labels are not painted on slices,
+// which prevents the long "Juridinis: 81%" text from clipping the card.
 
 import { Card } from "@chakra-ui/react"
-import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from "recharts"
+import { Cell, Legend, Pie, PieChart, ResponsiveContainer, Tooltip } from "recharts"
 
 import type { OwnerTypeStatItem } from "@/lib/dashboard"
+import { system } from "@/theme"
 
-// Distinct slice colours so Fizinis / Juridinis are visually separable. Any
-// extra Unknown bucket cycles back to the first colour — fine for v1 since
-// the contract guarantees ≤3 slices.
-const SLICE_COLORS = ["#3182ce", "#dd6b20", "#718096"]
+const PRIMARY_FILL = system.token.var("colors.ui.primary")
+const MUTED_FILL = system.token.var("colors.ui.text.muted")
 
 interface OwnerTypeChartProps {
   data: OwnerTypeStatItem[]
@@ -31,10 +32,13 @@ export function OwnerTypeChart({ data }: OwnerTypeChartProps) {
       borderWidth="1px"
       borderColor="ui.border"
       borderRadius="card"
+      cursor="default"
       data-testid="chart-owner-type"
+      role="region"
+      aria-label="Vehicle distribution by owner type"
     >
       <Card.Header>
-        <Card.Title fontSize="md" color="ui.text.primary">
+        <Card.Title as="h2" fontSize="md" color="ui.text.primary">
           Owner type
         </Card.Title>
       </Card.Header>
@@ -45,15 +49,15 @@ export function OwnerTypeChart({ data }: OwnerTypeChartProps) {
               data={chartData}
               dataKey="value"
               nameKey="name"
-              outerRadius={100}
-              label
+              outerRadius={90}
               isAnimationActive={false}
             >
               {chartData.map((entry, index) => (
-                <Cell key={entry.name} fill={SLICE_COLORS[index % SLICE_COLORS.length]} />
+                <Cell key={entry.name} fill={index === 0 ? PRIMARY_FILL : MUTED_FILL} />
               ))}
             </Pie>
             <Tooltip />
+            <Legend verticalAlign="bottom" height={32} />
           </PieChart>
         </ResponsiveContainer>
       </Card.Body>

@@ -1,0 +1,76 @@
+// Co2DistributionChart — 22-bin CO₂ histogram (REQ-3 widget #4).
+//
+// Backend ALWAYS returns 22 items in fixed order (20 standard 20-g/km
+// bins covering 0..399 + `400+` overflow + `Unknown`) per the cross-stack
+// `CO2_BIN_LABELS` contract. Preserves insertion order — no client-side
+// sort or pad.
+
+import { Card } from "@chakra-ui/react"
+import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
+
+import type { Co2BinItem } from "@/lib/dashboard"
+import { system } from "@/theme"
+
+const PRIMARY_FILL = system.token.var("colors.ui.primary")
+const BORDER_STROKE = system.token.var("colors.ui.border")
+
+const numberFormatter = new Intl.NumberFormat("en-US")
+
+const formatTooltipValue = (
+  value: number | string | ReadonlyArray<number | string> | undefined,
+): string => {
+  if (typeof value === "number") return numberFormatter.format(value)
+  if (typeof value === "string") {
+    const n = Number(value)
+    return Number.isFinite(n) ? numberFormatter.format(n) : value
+  }
+  return String(value ?? "")
+}
+
+interface Co2DistributionChartProps {
+  data: Co2BinItem[]
+}
+
+export function Co2DistributionChart({ data }: Co2DistributionChartProps) {
+  const chartData = data.map((item) => ({
+    name: item.bin_label,
+    value: item.count,
+  }))
+
+  return (
+    <Card.Root
+      bg="ui.surface"
+      borderWidth="1px"
+      borderColor="ui.border"
+      borderRadius="card"
+      cursor="default"
+      data-testid="chart-co2-distribution"
+      role="region"
+      aria-label="CO₂ distribution"
+    >
+      <Card.Header>
+        <Card.Title as="h2" fontSize="md" color="ui.text.primary">
+          CO₂ distribution
+        </Card.Title>
+      </Card.Header>
+      <Card.Body p={4}>
+        <ResponsiveContainer width="100%" height={320}>
+          <BarChart data={chartData} margin={{ top: 8, right: 16, left: 0, bottom: 12 }}>
+            <CartesianGrid horizontal vertical={false} stroke={BORDER_STROKE} />
+            <XAxis
+              dataKey="name"
+              interval={0}
+              angle={-45}
+              textAnchor="end"
+              height={70}
+              tick={{ fontSize: 11 }}
+            />
+            <YAxis allowDecimals={false} />
+            <Tooltip formatter={formatTooltipValue} />
+            <Bar dataKey="value" fill={PRIMARY_FILL} isAnimationActive={false} minPointSize={1} />
+          </BarChart>
+        </ResponsiveContainer>
+      </Card.Body>
+    </Card.Root>
+  )
+}

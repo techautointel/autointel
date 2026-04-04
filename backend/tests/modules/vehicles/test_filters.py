@@ -1,0 +1,577 @@
+"""Unit tests for ``app.modules.vehicles.filters`` (fleet-database T01 + T02).
+
+Realizes spec REQ-1 (validation matrix for the 14-key ``FilterSpec`` +
+per-dimension operator whitelist) and REQ-2 (translation of a validated
+spec to a SQLAlchemy ``WHERE``-clause). TDD RED → GREEN.
+
+Coverage matrix (per ``docs/specs/fleet-database/tasks.md`` § T01):
+
+1. Happy path per operator: ``in`` (marke), ``eq`` (dae_statusas_code),
+   ``contains`` (komercinis_pav), ``gte`` + ``lte`` (gamybos_metai).
+2. Reject unknown filter key — ``extra="forbid"`` boundary.
+3. Reject unsupported operator on a known key
+   (``gamybos_metai.contains`` is invalid).
+4. Reject out-of-bound ``gamybos_metai`` (1899 too low; 2101 too high).
+5. ``FilterSpec()`` empty validates fine.
+6. Parametrised "extra-key" coverage to lock in the
+   ``model_config = ConfigDict(extra="forbid")`` boundary.
+
+T02 coverage (per ``docs/specs/fleet-database/tasks.md`` § T02):
+
+- Per-operator ``build_where_clause`` SQL emission: ``in`` (marke),
+  ``eq`` (dae_statusas_code, FK-keyed), ``contains`` (komercinis_pav),
+  range ``gte``+``lte`` (gamybos_metai), single-bound date range
+  (pirm_reg_data_lt).
+- Multi-dimension conjunction at the top level.
+- Empty ``FilterSpec()`` → ``sa.true()``.
+"""
+
+from __future__ import annotations
+
+import pytest
+from pydantic import ValidationError
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.sql.elements import ColumnElement
+
+from app.modules.vehicles.filters import (
+    ALLOWED_FILTER_KEYS,
+    OPERATOR_REGISTRY,
+    ContainsFilter,
+    EqFilter,
+    FilterSpec,
+    InFilter,
+    RangeFilter,
+    build_where_clause,
+)
+
+
+def _compile_sql(expr: ColumnElement[bool]) -> str:
+    """Compile a SQLAlchemy expression to literal-bind Postgres SQL.
+
+    Used by the ``build_where_clause`` tests so assertions can pin the
+    SQL substring verbatim (operator + value + lookup-table reference).
+    """
+
+    return str(
+        expr.compile(
+            dialect=postgresql.dialect(),
+            compile_kwargs={"literal_binds": True},
+        )
+    )
+
+
+# ---------------------------------------------------------------------------
+# Sub-model happy-path coverage
+# ---------------------------------------------------------------------------
+
+
+def test_in_filter_uses_in_alias_in_json() -> None:
+    """``InFilter`` accepts JSON key ``"in"`` (NOT ``"in_"``) via Field alias."""
+
+    spec = InFilter.model_validate({"in": ["BMW", "AUDI"]})
+
+    assert spec.model_dump(by_alias=True) == {"in": ["BMW", "AUDI"]}
+
+
+def test_in_filter_rejects_in_underscore_key() -> None:
+    """The Pythonic name ``in_`` MUST NOT be accepted as JSON input —
+    the alias is the only valid key. ``populate_by_name=False`` keeps
+    the wire shape honest."""
+
+    with pytest.raises(ValidationError):
+        InFilter.model_validate({"in_": ["BMW"]})
+
+
+def test_eq_filter_happy_path() -> None:
+    spec = EqFilter.model_validate({"eq": "T"})
+
+    assert spec.eq == "T"
+
+
+def test_contains_filter_happy_path() -> None:
+    spec = ContainsFilter.model_validate({"contains": "M3"})
+
+    assert spec.contains == "M3"
+
+
+def test_range_filter_accepts_gte_only() -> None:
+    spec = RangeFilter.model_validate({"gte": 2020})
+
+    assert spec.gte == 2020
+    assert spec.lte is None
+
+
+def test_range_filter_accepts_lte_only() -> None:
+    spec = RangeFilter.model_validate({"lte": 2026})
+
+    assert spec.gte is None
+    assert spec.lte == 2026
+
+
+def test_range_filter_accepts_both_bounds() -> None:
+    spec = RangeFilter.model_validate({"gte": 2020, "lte": 2026})
+
+    assert spec.gte == 2020
+    assert spec.lte == 2026
+
+
+# ---------------------------------------------------------------------------
+# FilterSpec — happy path per operator (T01 acceptance #1)
+# ---------------------------------------------------------------------------
+
+
+def test_filter_spec_in_operator_marke() -> None:
+    """REQ-1 happy path: ``marke.in`` accepts an array of strings."""
+
+    spec = FilterSpec.model_validate({"marke": {"in": ["BMW", "AUDI"]}})
+
+    assert spec.marke is not None
+    assert spec.marke.in_ == ["BMW", "AUDI"]
+
+
+def test_filter_spec_eq_operator_dae_statusas_code() -> None:
+    """REQ-1 happy path: ``dae_statusas_code.eq`` accepts a single string."""
+
+    spec = FilterSpec.model_validate({"dae_statusas_code": {"eq": "T"}})
+
+    assert spec.dae_statusas_code is not None
+    assert spec.dae_statusas_code.eq == "T"
+
+
+def test_filter_spec_contains_operator_komercinis_pav() -> None:
+    """REQ-1 happy path: ``komercinis_pav.contains`` accepts a substring."""
+
+    spec = FilterSpec.model_validate({"komercinis_pav": {"contains": "M3"}})
+
+    assert spec.komercinis_pav is not None
+    assert spec.komercinis_pav.contains == "M3"
+
+
+def test_filter_spec_range_operator_gamybos_metai() -> None:
+    """REQ-1 happy path: ``gamybos_metai.gte/lte`` accepts an int range."""
+
+    spec = FilterSpec.model_validate({"gamybos_metai": {"gte": 2020, "lte": 2026}})
+
+    assert spec.gamybos_metai is not None
+    assert spec.gamybos_metai.gte == 2020
+    assert spec.gamybos_metai.lte == 2026
+
+
+def test_filter_spec_empty_validates() -> None:
+    """REQ-1 acceptance #5: the empty spec is a valid universal-match input.
+
+    The where-clause helper in T02 will translate this to ``sa.true()``;
+    here we just assert the Pydantic shape accepts it.
+    """
+
+    spec = FilterSpec()
+
+    assert spec.model_dump(exclude_none=True) == {}
+
+
+def test_filter_spec_multi_dim_validates() -> None:
+    """Combining two dimensions is valid — the AND-combination semantics
+    are realized in T02's where-clause builder; this assertion only
+    locks in that the Pydantic shape doesn't reject the combo."""
+
+    spec = FilterSpec.model_validate(
+        {
+            "marke": {"in": ["BMW"]},
+            "gamybos_metai": {"gte": 2020, "lte": 2026},
+        }
+    )
+
+    assert spec.marke is not None
+    assert spec.marke.in_ == ["BMW"]
+    assert spec.gamybos_metai is not None
+    assert spec.gamybos_metai.gte == 2020
+
+
+# ---------------------------------------------------------------------------
+# Reject unknown filter key — extra="forbid" boundary (T01 acceptance #2 / #6)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "extra_key",
+    [
+        "unknown_field",
+        "MARKE",  # case-sensitive — the model uses snake_case names
+        "make",  # human label, not the model field
+        "random_typo",
+        "vin",  # plausible but not in the v1 14-key set
+    ],
+)
+def test_filter_spec_rejects_unknown_filter_key(extra_key: str) -> None:
+    """REQ-1 acceptance: posting an unknown filter key raises
+    ValidationError (the route layer translates this to HTTP 422 with
+    the offending key in the body)."""
+
+    with pytest.raises(ValidationError) as excinfo:
+        FilterSpec.model_validate({extra_key: {"in": ["X"]}})
+
+    # The 422-detail contract requires the offending key to be visible.
+    assert extra_key in str(excinfo.value)
+
+
+def test_filter_spec_extra_forbid_is_load_bearing() -> None:
+    """The ``model_config = ConfigDict(extra="forbid")`` line is the
+    REQ-1 422-on-unknown-key boundary. Asserting it directly here so
+    a future "let's switch to extra='ignore' for compat" PR fails this
+    test rather than silently breaking REQ-1."""
+
+    assert FilterSpec.model_config.get("extra") == "forbid"
+
+
+# ---------------------------------------------------------------------------
+# Reject unsupported operator on a known key (T01 acceptance #3)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("dim", "bad_payload"),
+    [
+        # ``gamybos_metai`` accepts gte/lte ONLY — contains is invalid.
+        ("gamybos_metai", {"contains": "20"}),
+        # ``marke`` accepts ``in`` only — eq / contains / gte are wrong.
+        ("marke", {"eq": "BMW"}),
+        ("marke", {"contains": "BMW"}),
+        # ``komercinis_pav`` accepts contains ONLY.
+        ("komercinis_pav", {"in": ["M3"]}),
+        ("komercinis_pav", {"eq": "M3"}),
+        # ``dae_statusas_code`` accepts eq ONLY.
+        ("dae_statusas_code", {"in": ["T"]}),
+        ("dae_statusas_code", {"contains": "T"}),
+        # ``rida`` / ``galia`` accept gte/lte only.
+        ("rida", {"in": [10000]}),
+        ("galia", {"contains": "100"}),
+        # ``apskritis_code`` accepts in ONLY.
+        ("apskritis_code", {"contains": "VIL"}),
+    ],
+)
+def test_filter_spec_rejects_unsupported_operator(
+    dim: str, bad_payload: dict[str, object]
+) -> None:
+    """REQ-1 acceptance: posting a supported key with an unsupported
+    operator raises ValidationError (e.g., ``gamybos_metai.contains``)."""
+
+    with pytest.raises(ValidationError):
+        FilterSpec.model_validate({dim: bad_payload})
+
+
+# ---------------------------------------------------------------------------
+# Reject out-of-bound ``gamybos_metai`` (T01 acceptance #4)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"gte": 1899},
+        {"lte": 2101},
+        {"gte": 1700, "lte": 1800},
+        {"gte": 0},
+        {"lte": 9999},
+    ],
+)
+def test_filter_spec_rejects_out_of_bound_gamybos_metai(
+    payload: dict[str, int],
+) -> None:
+    """REQ-1 acceptance: ``gamybos_metai`` bounds enforce 1900 ≤ v ≤ 2100.
+    Anything outside that window raises ValidationError."""
+
+    with pytest.raises(ValidationError):
+        FilterSpec.model_validate({"gamybos_metai": payload})
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"gte": 1900},
+        {"lte": 2100},
+        {"gte": 1900, "lte": 2100},
+        {"gte": 2020, "lte": 2026},
+    ],
+)
+def test_filter_spec_accepts_in_bound_gamybos_metai(
+    payload: dict[str, int],
+) -> None:
+    """The 1900 / 2100 bounds are INCLUSIVE per the REQ-1 description
+    ("``gamybos_metai.gte`` < 1900 or > 2100" is rejected — the
+    boundary values themselves pass)."""
+
+    spec = FilterSpec.model_validate({"gamybos_metai": payload})
+
+    assert spec.gamybos_metai is not None
+
+
+# ---------------------------------------------------------------------------
+# OPERATOR_REGISTRY + ALLOWED_FILTER_KEYS contract (T01 design.md)
+# ---------------------------------------------------------------------------
+
+
+def test_allowed_filter_keys_is_14_dimension_whitelist() -> None:
+    """The 14-key whitelist must match the spec verbatim. A future
+    rename / addition / removal MUST come with a coordinated edit
+    here so the contract remains explicit."""
+
+    expected = frozenset(
+        {
+            "marke",
+            "komercinis_pav",
+            "kategorija_klase_code",
+            "apskritis_code",
+            "savivaldybe",
+            "fuel_category",
+            "vald_tipas_code",
+            "dae_statusas_code",
+            "kilmes_salis",
+            "spalva",
+            "gamybos_metai",
+            "rida",
+            "galia",
+            "pirm_reg_data_lt",
+        }
+    )
+
+    assert expected == ALLOWED_FILTER_KEYS
+
+
+def test_operator_registry_covers_every_dimension() -> None:
+    """Every key in ``ALLOWED_FILTER_KEYS`` MUST appear in the
+    operator registry — and vice-versa, no extras."""
+
+    assert set(OPERATOR_REGISTRY.keys()) == set(ALLOWED_FILTER_KEYS)
+
+
+@pytest.mark.parametrize(
+    ("dim", "expected_ops"),
+    [
+        ("marke", frozenset({"in"})),
+        ("komercinis_pav", frozenset({"contains"})),
+        ("kategorija_klase_code", frozenset({"in"})),
+        ("apskritis_code", frozenset({"in"})),
+        ("savivaldybe", frozenset({"in"})),
+        ("fuel_category", frozenset({"in"})),
+        ("vald_tipas_code", frozenset({"in", "eq"})),
+        ("dae_statusas_code", frozenset({"eq"})),
+        ("kilmes_salis", frozenset({"in"})),
+        ("spalva", frozenset({"in"})),
+        ("gamybos_metai", frozenset({"gte", "lte"})),
+        ("rida", frozenset({"gte", "lte"})),
+        ("galia", frozenset({"gte", "lte"})),
+        ("pirm_reg_data_lt", frozenset({"gte", "lte"})),
+    ],
+)
+def test_operator_registry_per_dim_contract(
+    dim: str, expected_ops: frozenset[str]
+) -> None:
+    """Each dimension's operator-set is explicitly pinned so the
+    spec REQ-1 14-dim x N-op matrix lives in one place."""
+
+    assert OPERATOR_REGISTRY[dim] == expected_ops
+
+
+# ---------------------------------------------------------------------------
+# T02 — build_where_clause SQL emission (REQ-2)
+# ---------------------------------------------------------------------------
+#
+# Each test below builds a ``FilterSpec`` with one or two dimensions
+# active, calls :func:`build_where_clause` to produce a SQLAlchemy
+# ``ColumnElement[bool]`` and compiles it to literal-bind Postgres SQL
+# via :func:`_compile_sql`. Assertions pin the SQL substring verbatim
+# (operator + value + lookup-table reference) — the test catches both
+# correctness (right operator) and regression (wrong column / wrong
+# lookup-FK shape).
+
+
+def test_build_where_clause_empty_spec_returns_true() -> None:
+    """REQ-2 acceptance: empty spec → ``sa.true()`` (matches every row).
+
+    The compiled SQL on the Postgres dialect is the literal ``"true"``;
+    callers (``query_vehicles`` in T03) feed this directly into a
+    ``select(...).where(...)`` and Postgres folds it away at plan time.
+    """
+
+    spec = FilterSpec()
+    sql = _compile_sql(build_where_clause(spec))
+
+    assert sql.strip() == "true"
+
+
+def test_build_where_clause_marke_in() -> None:
+    """REQ-2 acceptance: ``marke.in = ["BMW", "AUDI"]`` →
+    ``vehicle_snapshots.marke IN ('BMW', 'AUDI')``."""
+
+    spec = FilterSpec.model_validate({"marke": {"in": ["BMW", "AUDI"]}})
+    sql = _compile_sql(build_where_clause(spec))
+
+    assert "vehicle_snapshots.marke IN ('BMW', 'AUDI')" in sql
+
+
+def test_build_where_clause_komercinis_pav_contains() -> None:
+    """REQ-2 acceptance: ``komercinis_pav.contains = "M3"`` → Postgres
+    case-insensitive substring (``ILIKE '%M3%'``).
+
+    Note: ``literal_binds=True`` on the Postgres dialect escapes the
+    ``%`` percent literal as ``%%`` because the compiler reserves a
+    single ``%`` for printf-style placeholders the DBAPI would
+    interpolate. The on-the-wire SQL the driver actually sends is
+    ``ILIKE '%M3%'`` — the doubled percents are a compile-time
+    rendering artefact, NOT an extra literal Postgres sees. We assert
+    the doubled form here because that's what
+    ``str(expr.compile(...literal_binds=True))`` emits; the runtime
+    behavior is unchanged.
+    """
+
+    spec = FilterSpec.model_validate({"komercinis_pav": {"contains": "M3"}})
+    sql = _compile_sql(build_where_clause(spec))
+
+    assert "vehicle_snapshots.komercinis_pav ILIKE '%%M3%%'" in sql
+
+
+def test_build_where_clause_gamybos_metai_range() -> None:
+    """REQ-2 acceptance: ``gamybos_metai.gte = 2020, lte = 2026`` →
+    ``vehicle_snapshots.gamybos_metai >= 2020 AND
+    vehicle_snapshots.gamybos_metai <= 2026``."""
+
+    spec = FilterSpec.model_validate({"gamybos_metai": {"gte": 2020, "lte": 2026}})
+    sql = _compile_sql(build_where_clause(spec))
+
+    assert "vehicle_snapshots.gamybos_metai >= 2020" in sql
+    assert "vehicle_snapshots.gamybos_metai <= 2026" in sql
+
+
+def test_build_where_clause_gamybos_metai_gte_only() -> None:
+    """A single-bound range emits only the ``>=`` predicate — the
+    missing bound is NOT silently substituted with a sentinel."""
+
+    spec = FilterSpec.model_validate({"gamybos_metai": {"gte": 2020}})
+    sql = _compile_sql(build_where_clause(spec))
+
+    assert "vehicle_snapshots.gamybos_metai >= 2020" in sql
+    assert "<=" not in sql
+
+
+def test_build_where_clause_pirm_reg_data_lt_gte_date() -> None:
+    """REQ-2 acceptance: ``pirm_reg_data_lt.gte = "2024-01-01"`` →
+    a date-typed predicate referencing the column verbatim. Pydantic
+    coerces the ISO-string to a ``date`` object via ``RangeFilter``;
+    SQLAlchemy renders it back as ``'2024-01-01'`` literal."""
+
+    spec = FilterSpec.model_validate({"pirm_reg_data_lt": {"gte": "2024-01-01"}})
+    sql = _compile_sql(build_where_clause(spec))
+
+    assert "vehicle_snapshots.pirm_reg_data_lt >= '2024-01-01'" in sql
+
+
+def test_build_where_clause_dae_statusas_code_eq_uses_lookup_fk() -> None:
+    """REQ-2 acceptance: ``dae_statusas_code.eq = "T"`` resolves the
+    lookup-FK predicate via an ``EXISTS`` scalar subquery against the
+    ``dae_statusas`` lookup table (the implementer-chosen shape — see
+    notes.md). The compiled SQL must reference both ``dae_statusas.code
+    = 'T'`` and the FK-equality (``dae_statusas.id =
+    vehicle_snapshots.dae_statusas_id``) so the predicate is correctly
+    bound to the parent row."""
+
+    spec = FilterSpec.model_validate({"dae_statusas_code": {"eq": "T"}})
+    sql = _compile_sql(build_where_clause(spec))
+
+    assert "dae_statusas.code = 'T'" in sql
+    assert "dae_statusas.id = vehicle_snapshots.dae_statusas_id" in sql
+
+
+def test_build_where_clause_apskritis_code_in_uses_lookup_fk() -> None:
+    """FK-keyed ``in`` predicate: ``apskritis_code.in = ["VIL", "KAU"]``
+    → ``EXISTS`` subquery referencing ``apskritis.code IN ('VIL', 'KAU')``
+    bound to the parent row via the FK equality."""
+
+    spec = FilterSpec.model_validate({"apskritis_code": {"in": ["VIL", "KAU"]}})
+    sql = _compile_sql(build_where_clause(spec))
+
+    assert "apskritis.code IN ('VIL', 'KAU')" in sql
+    assert "apskritis.id = vehicle_snapshots.apskritis_id" in sql
+
+
+def test_build_where_clause_kategorija_klase_code_in_uses_lookup_fk() -> None:
+    """FK-keyed ``in`` predicate via ``kategorija_klase`` lookup."""
+
+    spec = FilterSpec.model_validate({"kategorija_klase_code": {"in": ["M1"]}})
+    sql = _compile_sql(build_where_clause(spec))
+
+    assert "kategorija_klase.code IN ('M1')" in sql
+    assert "kategorija_klase.id = vehicle_snapshots.kategorija_klase_id" in sql
+
+
+def test_build_where_clause_vald_tipas_code_eq_uses_lookup_fk() -> None:
+    """FK-keyed union ``in | eq`` predicate via ``vald_tipas`` lookup —
+    equality flavour."""
+
+    spec = FilterSpec.model_validate({"vald_tipas_code": {"eq": "Fizinis"}})
+    sql = _compile_sql(build_where_clause(spec))
+
+    assert "vald_tipas.code = 'Fizinis'" in sql
+    assert "vald_tipas.id = vehicle_snapshots.vald_tipas_id" in sql
+
+
+def test_build_where_clause_vald_tipas_code_in_uses_lookup_fk() -> None:
+    """FK-keyed union ``in | eq`` predicate via ``vald_tipas`` lookup —
+    array-membership flavour."""
+
+    spec = FilterSpec.model_validate(
+        {"vald_tipas_code": {"in": ["Fizinis", "Juridinis"]}}
+    )
+    sql = _compile_sql(build_where_clause(spec))
+
+    assert "vald_tipas.code IN ('Fizinis', 'Juridinis')" in sql
+
+
+def test_build_where_clause_savivaldybe_in_is_direct_column() -> None:
+    """``savivaldybe`` is a direct ``String`` column on
+    ``vehicle_snapshots`` (NOT FK-keyed) — emits a plain ``IN`` predicate
+    with no lookup-table reference."""
+
+    spec = FilterSpec.model_validate({"savivaldybe": {"in": ["Vilniaus m."]}})
+    sql = _compile_sql(build_where_clause(spec))
+
+    assert "vehicle_snapshots.savivaldybe IN ('Vilniaus m.')" in sql
+
+
+def test_build_where_clause_fuel_category_in_is_direct_column() -> None:
+    """``fuel_category`` is a direct derived column on
+    ``vehicle_snapshots`` populated by the
+    ``fuel-category-derivation`` migration — NOT FK-keyed. Emits a
+    plain ``IN`` predicate without joining a lookup table."""
+
+    spec = FilterSpec.model_validate({"fuel_category": {"in": ["diesel", "petrol"]}})
+    sql = _compile_sql(build_where_clause(spec))
+
+    assert "vehicle_snapshots.fuel_category IN ('diesel', 'petrol')" in sql
+
+
+def test_build_where_clause_multi_dim_combines_with_and() -> None:
+    """REQ-2 acceptance: a multi-dimension spec emits a top-level ``AND``
+    conjunction; each dimension's predicate is preserved verbatim."""
+
+    spec = FilterSpec.model_validate(
+        {
+            "marke": {"in": ["BMW"]},
+            "gamybos_metai": {"gte": 2020},
+        }
+    )
+    sql = _compile_sql(build_where_clause(spec))
+
+    assert "vehicle_snapshots.marke IN ('BMW')" in sql
+    assert "vehicle_snapshots.gamybos_metai >= 2020" in sql
+    # Both predicates are present and joined by AND at the top level.
+    assert " AND " in sql
+
+
+def test_build_where_clause_returns_column_element() -> None:
+    """Type contract: the helper returns a SQLAlchemy ``ColumnElement``
+    so the caller can pass it to ``select(...).where(...)`` directly."""
+
+    spec = FilterSpec.model_validate({"marke": {"in": ["BMW"]}})
+    expr = build_where_clause(spec)
+
+    assert isinstance(expr, ColumnElement)

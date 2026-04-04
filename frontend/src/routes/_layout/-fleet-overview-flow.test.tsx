@@ -49,7 +49,7 @@ import {
   createRoute,
   createRouter,
 } from "@tanstack/react-router"
-import { screen, waitFor } from "@testing-library/react"
+import { fireEvent, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest"
 
 import { renderWithProviders } from "@/test/renderWithProviders"
@@ -258,12 +258,24 @@ const BY_CATEGORY_PAYLOAD = {
   ],
 }
 
+// fuel-category-derivation REQ-5: backend now returns 8 fixed-order
+// fuel_category buckets (NOT raw DEGALAI codes). Zero-count buckets are
+// included so the chart renders a stable 8-slot layout.
 const BY_FUEL_PAYLOAD = {
   snapshot_date: "2026-01-01",
   items: [
-    { degalai_code: "Dyzelinas", degalai_description_en: null, count: 28 },
-    { degalai_code: "Benzinas", degalai_description_en: null, count: 15 },
-    { degalai_code: "Elektra", degalai_description_en: null, count: 7 },
+    { fuel_category: "no_engine", fuel_category_description_en: "No engine (trailer)", count: 0 },
+    { fuel_category: "electric", fuel_category_description_en: "Pure electric", count: 7 },
+    { fuel_category: "hybrid", fuel_category_description_en: "Hybrid", count: 0 },
+    { fuel_category: "diesel", fuel_category_description_en: "Diesel", count: 28 },
+    { fuel_category: "petrol", fuel_category_description_en: "Petrol", count: 15 },
+    { fuel_category: "petrol_gas", fuel_category_description_en: "Petrol / gas", count: 0 },
+    {
+      fuel_category: "ice_unspecified",
+      fuel_category_description_en: "ICE — fuel unspecified",
+      count: 0,
+    },
+    { fuel_category: "unknown", fuel_category_description_en: "Unknown", count: 0 },
   ],
 }
 
@@ -297,6 +309,32 @@ const BY_AGE_PAYLOAD = {
   ],
 }
 
+// T07: 2 new stats payloads — fixed bucket order with at least one non-zero
+// per bucket OR explicit `count: 0` (mirrors the backend shape).
+const BY_POWERTRAIN_PAYLOAD = {
+  snapshot_date: "2026-01-01",
+  items: [
+    { powertrain: "BEV", count: 4 },
+    { powertrain: "Hybrid", count: 6 },
+    { powertrain: "ICE", count: 38 },
+    { powertrain: "Unknown", count: 2 },
+  ],
+}
+
+const BY_EMISSION_STANDARD_PAYLOAD = {
+  snapshot_date: "2026-01-01",
+  items: [
+    { emission_standard: "Euro 1", count: 1 },
+    { emission_standard: "Euro 2", count: 2 },
+    { emission_standard: "Euro 3", count: 5 },
+    { emission_standard: "Euro 4", count: 10 },
+    { emission_standard: "Euro 5", count: 15 },
+    { emission_standard: "Euro 6", count: 12 },
+    { emission_standard: "Other", count: 3 },
+    { emission_standard: "Unknown", count: 2 },
+  ],
+}
+
 function mockAllStatsHappy() {
   mockUrl("/api/v1/vehicles/stats/total", { status: 200, body: TOTAL_PAYLOAD })
   mockUrl("/api/v1/vehicles/stats/by-category", { status: 200, body: BY_CATEGORY_PAYLOAD })
@@ -304,6 +342,11 @@ function mockAllStatsHappy() {
   mockUrl("/api/v1/vehicles/stats/by-owner-type", { status: 200, body: BY_OWNER_TYPE_PAYLOAD })
   mockUrl("/api/v1/vehicles/stats/by-county", { status: 200, body: BY_COUNTY_PAYLOAD })
   mockUrl("/api/v1/vehicles/stats/by-age", { status: 200, body: BY_AGE_PAYLOAD })
+  mockUrl("/api/v1/vehicles/stats/by-powertrain", { status: 200, body: BY_POWERTRAIN_PAYLOAD })
+  mockUrl("/api/v1/vehicles/stats/by-emission-standard", {
+    status: 200,
+    body: BY_EMISSION_STANDARD_PAYLOAD,
+  })
 }
 
 beforeEach(() => {
@@ -346,8 +389,10 @@ afterEach(() => {
 // ---------------------------------------------------------------------------
 
 describe("Fleet Overview integration flow — T08", () => {
-  it("renders header + totals card + all 5 chart containers + sidebar entry on a happy-path mount", async () => {
-    // REQ-9 + REQ-10 + REQ-11: pointer 200 + 6 stats 200 → success branch.
+  it("renders header + totals card + all 7 chart containers + sidebar entry on a happy-path mount", async () => {
+    // REQ-9 + REQ-10 + REQ-11: pointer 200 + 8 stats 200 → success branch.
+    // T07 expands the fan-out from 6 to 8 stats endpoints by adding
+    // /stats/by-powertrain and /stats/by-emission-standard.
     mockUrl("/api/v1/vehicles/snapshots/latest", { status: 200, body: SNAPSHOT_PAYLOAD })
     mockAllStatsHappy()
 
@@ -372,13 +417,15 @@ describe("Fleet Overview integration flow — T08", () => {
     expect(await screen.findByText(/Deregistered/)).toBeInTheDocument()
     expect(await screen.findByText(/Total/)).toBeInTheDocument()
 
-    // All 5 chart containers present (REQ-10): each chart's `Card.Root`
-    // carries a `data-testid="chart-<dim>"` attribute.
+    // All 7 chart containers present (REQ-10 + T07 emissions widgets): each
+    // chart's `Card.Root` carries a `data-testid="chart-<dim>"` attribute.
     expect(await screen.findByTestId("chart-category")).toBeInTheDocument()
     expect(await screen.findByTestId("chart-fuel")).toBeInTheDocument()
     expect(await screen.findByTestId("chart-owner-type")).toBeInTheDocument()
     expect(await screen.findByTestId("chart-county")).toBeInTheDocument()
     expect(await screen.findByTestId("chart-age")).toBeInTheDocument()
+    expect(await screen.findByTestId("chart-powertrain")).toBeInTheDocument()
+    expect(await screen.findByTestId("chart-emission-standard")).toBeInTheDocument()
 
     // No spinner (REQ-11): the loading branch is gone after fetches resolve.
     expect(screen.queryByLabelText("Loading dashboard data")).toBeNull()
@@ -425,9 +472,15 @@ describe("Fleet Overview integration flow — T08", () => {
     ).toBeInTheDocument()
 
     // No /stats/* fetch was ever issued — REQ-9 acceptance: pointer 404
-    // short-circuits the fan-out.
+    // short-circuits the fan-out. T07: assert NEITHER of the 2 new
+    // /stats/by-powertrain nor /stats/by-emission-standard endpoints is
+    // fetched (in addition to the 6 pre-T07 endpoints).
     const statsCalls = fetchedUrls.filter((u) => u.includes("/api/v1/vehicles/stats/"))
     expect(statsCalls).toHaveLength(0)
+    expect(fetchedUrls.some((u) => u.endsWith("/api/v1/vehicles/stats/by-powertrain"))).toBe(false)
+    expect(fetchedUrls.some((u) => u.endsWith("/api/v1/vehicles/stats/by-emission-standard"))).toBe(
+      false,
+    )
   })
 
   it("transitions from spinner (Loading dashboard data) to loaded dashboard once fetches resolve", async () => {
@@ -438,9 +491,9 @@ describe("Fleet Overview integration flow — T08", () => {
     // To deterministically observe the spinner BEFORE queries settle, the
     // pointer fetch is deferred via an externally-resolvable Promise. Until
     // we call `resolvePointer()`, the dashboard sits in the loading branch
-    // (the pointer gates the 6 stats fetches; while it's pending, only the
+    // (the pointer gates the 8 stats fetches; while it's pending, only the
     // single pointer fetch is in-flight and the spinner renders). After
-    // `resolvePointer()` fires, the pointer + 6 stats all settle 200 and
+    // `resolvePointer()` fires, the pointer + 8 stats all settle 200 and
     // the success branch renders.
     type PointerResolver = (value: Response) => void
     const resolverHolder: { current: PointerResolver | null } = { current: null }
@@ -467,6 +520,10 @@ describe("Fleet Overview integration flow — T08", () => {
         return buildResponse({ status: 200, body: BY_COUNTY_PAYLOAD })
       if (url.endsWith("/api/v1/vehicles/stats/by-age"))
         return buildResponse({ status: 200, body: BY_AGE_PAYLOAD })
+      if (url.endsWith("/api/v1/vehicles/stats/by-powertrain"))
+        return buildResponse({ status: 200, body: BY_POWERTRAIN_PAYLOAD })
+      if (url.endsWith("/api/v1/vehicles/stats/by-emission-standard"))
+        return buildResponse({ status: 200, body: BY_EMISSION_STANDARD_PAYLOAD })
 
       throw new Error(`Unexpected fetch ${url}`)
     })
@@ -502,17 +559,93 @@ describe("Fleet Overview integration flow — T08", () => {
     })
   })
 
-  // NOTE: the optional error-to-recovery test (per the T08 brief: "(Optional)
-  // Error-to-recovery via Retry") is intentionally omitted from this file.
-  // REQ-12's error-state + Retry-invalidates-prefix contract is exhaustively
-  // covered by the unit-level test in `-index.test.tsx` (T05's "renders the
-  // byte-exact error copy + Retry button when /stats/total fails ..." test).
-  // Repeating it here would require either (a) waiting for the dashboard's
-  // per-query retry chain (`failureCount < 3` × 6 endpoints) which empirically
-  // exceeds 3s in jsdom even with `retryDelay: 0` and pushes the file over
-  // the < 5s wall-time budget, or (b) module-mocking `lib/dashboard` to
-  // override the retry predicate — both paths add complexity for no
-  // additional REQ coverage. Keeping this file focused on the three
-  // integration-level scenarios the orchestrator brief flagged as required:
-  // happy-path, empty-DB, loading-to-loaded.
+  it("keeps the byte-exact `Loading dashboard data` aria-label as the only loading indicator while the 2 new stats endpoints are pending", async () => {
+    // REQ-11 + T07: the new /stats/by-powertrain and /stats/by-emission-standard
+    // queries are appended to `statsQueries`, so the existing single-spinner
+    // predicate (`statsQueries.some(q => q.isPending && fetchStatus !== "idle")`)
+    // covers them too. Mock the 2 new endpoints as pending while pointer + 6
+    // existing stats resolve — the spinner MUST still render and there must
+    // be exactly ONE loading indicator (no extra spinner introduced by T07).
+    mockUrl("/api/v1/vehicles/snapshots/latest", { status: 200, body: SNAPSHOT_PAYLOAD })
+    mockUrl("/api/v1/vehicles/stats/total", { status: 200, body: TOTAL_PAYLOAD })
+    mockUrl("/api/v1/vehicles/stats/by-category", { status: 200, body: BY_CATEGORY_PAYLOAD })
+    mockUrl("/api/v1/vehicles/stats/by-fuel", { status: 200, body: BY_FUEL_PAYLOAD })
+    mockUrl("/api/v1/vehicles/stats/by-owner-type", { status: 200, body: BY_OWNER_TYPE_PAYLOAD })
+    mockUrl("/api/v1/vehicles/stats/by-county", { status: 200, body: BY_COUNTY_PAYLOAD })
+    mockUrl("/api/v1/vehicles/stats/by-age", { status: 200, body: BY_AGE_PAYLOAD })
+    mockUrl("/api/v1/vehicles/stats/by-powertrain", { status: 200, pending: true })
+    mockUrl("/api/v1/vehicles/stats/by-emission-standard", { status: 200, pending: true })
+
+    const queryClient = freshQueryClient()
+    queryClient.setQueryData(["currentUser"], ALICE)
+
+    const router = buildRouter({ initialPath: "/", queryClient })
+    renderWithProviders(<RouterProvider router={router} />, { queryClient })
+
+    // Wait for the byte-exact pending /stats/by-powertrain fetch to be issued
+    // — proves the dashboard fanned out the new query AND the query is still
+    // pending (the mock never resolves).
+    await waitFor(() => {
+      expect(fetchedUrls.some((u) => u.endsWith("/api/v1/vehicles/stats/by-powertrain"))).toBe(true)
+      expect(
+        fetchedUrls.some((u) => u.endsWith("/api/v1/vehicles/stats/by-emission-standard")),
+      ).toBe(true)
+    })
+
+    // Single byte-exact spinner is rendered while the 2 new stats are pending.
+    const spinners = await screen.findAllByLabelText("Loading dashboard data")
+    expect(spinners).toHaveLength(1)
+
+    // Header is NOT rendered — the loading branch short-circuits before the
+    // success branch (the 2 new queries keep `statsQueries.some(q => q.isPending …)`
+    // true).
+    expect(screen.queryByText("Lithuanian vehicle fleet — data as of 2026-01-01")).toBeNull()
+  })
+
+  it("renders byte-exact `Failed to load dashboard data.` when /stats/by-powertrain returns 500 and Retry re-fetches it", async () => {
+    // REQ-12 + T07: the 2 new stats queries are appended to `statsQueries`,
+    // so the existing `statsQueries.some(q => q.isError)` predicate covers
+    // them. A 500 from /stats/by-powertrain MUST surface the byte-exact
+    // error alert; clicking Retry MUST re-fire the powertrain query via the
+    // shared ["vehicles", "stats"] prefix invalidation.
+    mockUrl("/api/v1/vehicles/snapshots/latest", { status: 200, body: SNAPSHOT_PAYLOAD })
+    mockUrl("/api/v1/vehicles/stats/total", { status: 200, body: TOTAL_PAYLOAD })
+    mockUrl("/api/v1/vehicles/stats/by-category", { status: 200, body: BY_CATEGORY_PAYLOAD })
+    mockUrl("/api/v1/vehicles/stats/by-fuel", { status: 200, body: BY_FUEL_PAYLOAD })
+    mockUrl("/api/v1/vehicles/stats/by-owner-type", { status: 200, body: BY_OWNER_TYPE_PAYLOAD })
+    mockUrl("/api/v1/vehicles/stats/by-county", { status: 200, body: BY_COUNTY_PAYLOAD })
+    mockUrl("/api/v1/vehicles/stats/by-age", { status: 200, body: BY_AGE_PAYLOAD })
+    mockUrl("/api/v1/vehicles/stats/by-powertrain", { status: 500, body: { detail: "boom" } })
+    mockUrl("/api/v1/vehicles/stats/by-emission-standard", {
+      status: 200,
+      body: BY_EMISSION_STANDARD_PAYLOAD,
+    })
+
+    const queryClient = freshQueryClient()
+    queryClient.setQueryData(["currentUser"], ALICE)
+
+    const router = buildRouter({ initialPath: "/", queryClient })
+    renderWithProviders(<RouterProvider router={router} />, { queryClient })
+
+    // Byte-exact error copy renders.
+    expect(await screen.findByText("Failed to load dashboard data.")).toBeInTheDocument()
+
+    // Capture the count of /stats/by-powertrain requests issued so far.
+    const beforeRetry = fetchedUrls.filter((u) =>
+      u.endsWith("/api/v1/vehicles/stats/by-powertrain"),
+    ).length
+
+    // Click Retry — invalidates the shared prefix and re-fires the
+    // powertrain query.
+    const retryButton = await screen.findByRole("button", { name: "Retry" })
+    fireEvent.click(retryButton)
+
+    // /stats/by-powertrain MUST be re-fetched.
+    await waitFor(() => {
+      const afterRetry = fetchedUrls.filter((u) =>
+        u.endsWith("/api/v1/vehicles/stats/by-powertrain"),
+      ).length
+      expect(afterRetry).toBeGreaterThan(beforeRetry)
+    })
+  })
 })

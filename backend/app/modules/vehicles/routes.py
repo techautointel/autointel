@@ -44,17 +44,32 @@ from app.modules.vehicles import services, stats
 from app.modules.vehicles.schemas import (
     AgeStatItem,
     CategoryStatItem,
+    Co2BinItem,
+    Co2ByCountyItem,
     CountyStatItem,
+    EmissionStandardStatItem,
+    EuroByFuelItem,
+    EvAdoptionItem,
+    FuelDetailStatItem,
     FuelStatItem,
     LatestSnapshotPointer,
     LookupRow,
     OwnerTypeStatItem,
+    PowertrainStatItem,
     SnapshotSummary,
     StatsByAge,
     StatsByCategory,
     StatsByCounty,
+    StatsByEmissionStandard,
     StatsByFuel,
+    StatsByFuelDetail,
     StatsByOwnerType,
+    StatsByPowertrain,
+    StatsCo2ByCounty,
+    StatsCo2Distribution,
+    StatsCo2Total,
+    StatsEuroByFuel,
+    StatsEvAdoptionByYear,
     StatsTotal,
 )
 
@@ -447,6 +462,676 @@ async def get_stats_by_age(
         snapshot_date=resolved,
         items=[AgeStatItem(**row) for row in rows],
     )
+
+
+# ---------------------------------------------------------------------------
+# fleet-overview-emissions-widgets T02 — by-powertrain endpoint (REQ-1).
+# ---------------------------------------------------------------------------
+#
+# Mirrors :func:`get_stats_by_age`'s shape — the items list is ALWAYS a
+# fixed-length list in the spec's FIXED order, INCLUDING zero-count
+# buckets. The helper handles the bucket-padding internally; the route
+# layer simply wraps the helper's output in the envelope schema.
+#
+# Empty-DB-404 contract is identical to the 6 existing stats endpoints
+# (mirrors fleet-overview-dashboard REQ-7) — fires only when no
+# successful import exists yet AND no explicit ``snapshot_date`` was
+# supplied. The ``derive_powertrain`` Python helper in ``services.py``
+# is the canonical per-row implementation imported by
+# ``dashboard-fuel-emissions``; this endpoint is the SQL aggregate side
+# of the same precedence rule (BEV → Hybrid → ICE → Unknown).
+
+
+@router.get("/stats/by-powertrain", response_model=StatsByPowertrain)
+async def get_stats_by_powertrain(
+    snapshot_date: date | None = None,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsByPowertrain:
+    """REQ-1: per-derived-powertrain counts for the resolved snapshot.
+
+    Returns ``{snapshot_date, items: [{powertrain, count}, ...]}`` where
+    items is ALWAYS a 4-element list in the FIXED order
+    ``["BEV", "Hybrid", "ICE", "Unknown"]``, INCLUDING zero-count
+    buckets — the client renders a stable 4-slice donut without padding
+    the response on the frontend (mirrors the ``stats_by_age`` precedent
+    from ``fleet-overview-dashboard``).
+
+    Bucket precedence (mirrors
+    :func:`app.modules.vehicles.services.derive_powertrain` — the
+    canonical Python helper imported by ``dashboard-fuel-emissions``):
+
+    * ``"BEV"``     — joined ``elektrine_tp.code == 'Y'``.
+    * ``"Hybrid"``  — joined ``hibridines_tp_kategorija.code`` is
+                     non-NULL, non-empty, and not the publisher's
+                     ``"--"`` sentinel.
+    * ``"ICE"``     — joined ``degalai.code`` is non-NULL, non-empty,
+                     and not ``"--"`` (a real fuel value).
+    * ``"Unknown"`` — none of the above (NULL FKs / sentinel codes).
+
+    The four byte-exact bucket labels (``BEV`` / ``Hybrid`` / ``ICE`` /
+    ``Unknown``) are a cross-dashboard contract — see spec § Constraints.
+
+    Empty-DB-404 contract: same as :func:`get_stats_by_age` — 404 with
+    body ``{"detail": "no snapshots ingested yet"}`` only when no
+    explicit ``snapshot_date`` was supplied AND no successful imports
+    exist; an explicit pin to a non-existent date returns 200 with all
+    4 zero-count buckets.
+    """
+
+    resolved = await services.resolve_snapshot_date(session, snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+
+    rows = await stats.stats_by_powertrain(session, resolved)
+    return StatsByPowertrain(
+        snapshot_date=resolved,
+        items=[PowertrainStatItem(**row) for row in rows],
+    )
+
+
+# ---------------------------------------------------------------------------
+# fleet-overview-emissions-widgets T03 — by-emission-standard endpoint (REQ-2).
+# ---------------------------------------------------------------------------
+#
+# This endpoint is the **authoritative cross-dashboard source** for
+# Euro-standard distribution. ``dashboard-fuel-emissions`` (DB-4)
+# consumes it directly rather than defining a duplicate endpoint. The
+# 8-bucket scheme, fixed order, and byte-exact display labels (``Euro
+# 1`` .. ``Euro 6`` / ``Other`` / ``Unknown``) are a frozen contract —
+# any change requires a coordinated ``/refine`` of every consuming spec
+# (see spec § Constraints + design.md § "Authoritative endpoint +
+# helper").
+#
+# Mirrors :func:`get_stats_by_age` / :func:`get_stats_by_powertrain` —
+# the items list is ALWAYS a fixed-length list in the spec's FIXED
+# order, INCLUDING zero-count buckets. The helper handles the bucket-
+# padding internally; the route layer simply wraps the helper's output
+# in the envelope schema. Empty-DB-404 contract is identical to the 7
+# existing stats endpoints (mirrors fleet-overview-dashboard REQ-7).
+
+
+@router.get("/stats/by-emission-standard", response_model=StatsByEmissionStandard)
+async def get_stats_by_emission_standard(
+    snapshot_date: date | None = None,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsByEmissionStandard:
+    """REQ-2: per-Euro-level counts for the resolved snapshot.
+
+    Returns ``{snapshot_date, items: [{emission_standard, count}, ...]}``
+    where items is ALWAYS an **8-element** list in the FIXED order
+    ``["Euro 1", "Euro 2", "Euro 3", "Euro 4", "Euro 5", "Euro 6",
+    "Other", "Unknown"]``, INCLUDING zero-count buckets — the client
+    renders a stable 8-bar chart without padding the response on the
+    frontend (mirrors the ``stats_by_age`` precedent from
+    ``fleet-overview-dashboard``).
+
+    Bucket scheme (mirrors
+    :func:`app.modules.vehicles.services.bucket_emission_standard` —
+    the canonical Python helper imported by ``dashboard-fuel-emissions``):
+
+    * ``"Unknown"`` — NULL / empty / ``--`` (after trim).
+    * ``"Euro 1"`` .. ``"Euro 5"`` — case-insensitive POSIX regex
+      ``^\\s*EURO\\s*N\\y`` (word-boundary-terminated).
+    * ``"Euro 6"`` — case-insensitive ``^\\s*EURO\\s*6`` (NOT
+      word-boundary-terminated so sub-classes ``EURO6 AP`` /
+      ``EURO 6 AG`` / ``EURO6AJ`` all collapse).
+    * ``"Other"`` — any non-empty value that did NOT match a Euro
+      pattern (vendor tags, national standards, exotic codes).
+
+    The eight byte-exact bucket labels are a **cross-dashboard
+    contract** — see spec § Constraints. The
+    ``test_sql_python_parity_emission_standard`` integration test
+    asserts the SQL CASE expression and the Python helper agree on
+    every fixture row, guarding against drift.
+
+    Empty-DB-404 contract: same as :func:`get_stats_by_age` — 404 with
+    body ``{"detail": "no snapshots ingested yet"}`` only when no
+    explicit ``snapshot_date`` was supplied AND no successful imports
+    exist; an explicit pin to a non-existent date returns 200 with all
+    8 zero-count buckets.
+    """
+
+    resolved = await services.resolve_snapshot_date(session, snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+
+    rows = await stats.stats_by_emission_standard(session, resolved)
+    return StatsByEmissionStandard(
+        snapshot_date=resolved,
+        items=[EmissionStandardStatItem(**row) for row in rows],
+    )
+
+
+# ---------------------------------------------------------------------------
+# dashboard-fuel-emissions T02 — by-fuel-detail endpoint (REQ-1).
+# ---------------------------------------------------------------------------
+#
+# Deep-dive counterpart to ``/stats/by-fuel`` — full ``DEGALAI`` breakdown
+# (one entry per distinct fuel code, sorted desc by count, NULL-FK rows
+# collapsed into ``"Unknown"`` only when count > 0). NO top-N truncation:
+# the ``/fuel-emissions`` dashboard surfaces every fuel.
+#
+# Mirrors ``/stats/by-category`` / ``/stats/by-county`` shape exactly —
+# auth + snapshot-defaulting + empty-DB-404 contract identical to the
+# 8 existing stats endpoints (REQ-7 of dashboard-fuel-emissions).
+
+
+@router.get("/stats/by-fuel-detail", response_model=StatsByFuelDetail)
+async def get_stats_by_fuel_detail(
+    snapshot_date: date | None = None,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsByFuelDetail:
+    """REQ-1 (dashboard-fuel-emissions): per-``DEGALAI`` counts for the resolved snapshot.
+
+    Returns ``{snapshot_date, items: [{degalai_code,
+    degalai_description_en, count}, ...]}`` sorted by ``count`` desc.
+    Rows with NULL ``degalai_id`` collapse into a single ``"Unknown"``
+    bucket (only included when its count > 0). NO top-N truncation.
+
+    Distinct from :func:`get_stats_by_fuel` (which groups by the derived
+    8-bucket ``fuel_category`` enum on the Fleet Overview surface) — this
+    endpoint feeds the deep-dive ``/fuel-emissions`` dashboard's widget #1
+    with the raw lookup-keyed breakdown.
+
+    Empty-DB-404 contract: returns 404 with body ``{"detail": "no
+    snapshots ingested yet"}`` only when no successful import exists yet
+    AND no explicit ``snapshot_date`` was supplied (REQ-7 of
+    dashboard-fuel-emissions). An explicit pin to a non-existent date
+    returns 200 with ``items: []``.
+    """
+
+    resolved = await services.resolve_snapshot_date(session, snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+
+    rows = await stats.stats_by_fuel_detail(session, resolved)
+    return StatsByFuelDetail(
+        snapshot_date=resolved,
+        items=[FuelDetailStatItem(**row) for row in rows],
+    )
+
+
+# ---------------------------------------------------------------------------
+# dashboard-fuel-emissions T03 — co2-total endpoint (REQ-6).
+# ---------------------------------------------------------------------------
+#
+# Headline indicator for the ``/fuel-emissions`` page: per-km CO₂ proxy
+# summed over active vehicles where per-row CO₂ is non-null after the
+# WLTP -> NEDC fallback. Carries denominator-clarity counts
+# (``active_vehicle_count`` / ``covered_vehicle_count``) so the frontend
+# can render a "Based on X of Y active vehicles" subtext without a
+# second roundtrip.
+#
+# Mirrors :func:`get_stats_total`'s shape — auth + snapshot-defaulting +
+# byte-exact empty-DB-404 contract identical to the 9 existing stats
+# endpoints. The disclaimer string ("Per-km proxy only ...") lives in
+# the frontend (TotalCo2Card.tsx in T08), NOT in this response — the
+# API is the authoritative source of the four numeric values.
+
+
+@router.get("/stats/co2-total", response_model=StatsCo2Total)
+async def get_stats_co2_total(
+    snapshot_date: date | None = None,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsCo2Total:
+    """REQ-6 (dashboard-fuel-emissions): active-fleet per-km CO₂ proxy
+    for the resolved snapshot.
+
+    Returns ``{snapshot_date, total_co2_g_per_km,
+    total_co2_tonnes_per_km, active_vehicle_count,
+    covered_vehicle_count}`` where:
+
+    * ``total_co2_g_per_km`` sums ``COALESCE(co2_kiekis_wltp,
+      co2_kiekis)`` across rows where ``dae_statusas.code == "T"`` AND
+      per-row CO₂ is non-null after the fallback. 0 when no eligible
+      rows exist.
+    * ``total_co2_tonnes_per_km`` = ``total_co2_g_per_km / 1_000_000``
+      rounded to 2 dp (server-side conversion so the frontend renders
+      verbatim).
+    * ``active_vehicle_count`` is the count of all active rows.
+    * ``covered_vehicle_count`` is the count of active rows whose
+      per-row CO₂ is non-null after the fallback (numerator-side
+      companion to ``active_vehicle_count``).
+
+    Empty-DB-404 contract: returns 404 with body ``{"detail": "no
+    snapshots ingested yet"}`` only when no successful import exists yet
+    AND no explicit ``snapshot_date`` was supplied (REQ-7 of
+    dashboard-fuel-emissions). An explicit pin to a non-existent date
+    returns 200 with all-zero numeric fields.
+    """
+
+    resolved = await services.resolve_snapshot_date(session, snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+
+    metrics = await stats.stats_co2_total(session, resolved)
+    return StatsCo2Total(
+        snapshot_date=resolved,
+        total_co2_g_per_km=metrics["total_co2_g_per_km"],
+        total_co2_tonnes_per_km=metrics["total_co2_tonnes_per_km"],
+        active_vehicle_count=metrics["active_vehicle_count"],
+        covered_vehicle_count=metrics["covered_vehicle_count"],
+    )
+
+
+# ---------------------------------------------------------------------------
+# dashboard-fuel-emissions T04 — co2-distribution endpoint (REQ-3) +
+# co2-by-county endpoint (REQ-4).
+# ---------------------------------------------------------------------------
+#
+# Both endpoints reuse :func:`_per_row_co2_expr` (T03) for the WLTP ->
+# NEDC fallback. ``/co2-distribution`` returns a 22-bucket fixed-order
+# histogram (zero-count buckets included for visual stability); the
+# bin-label set is :data:`stats.CO2_BIN_LABELS` and is a cross-stack
+# contract (frontend asserts byte-exact incl. the en-dash).
+# ``/co2-by-county`` returns mean per-row CO₂ per ``APSKRITIS`` sorted
+# desc with NULLs last and ``vehicle_count`` covering only
+# non-null-CO₂ rows per REQ-4 acceptance.
+#
+# Both mirror :func:`get_stats_total`'s shape — auth +
+# snapshot-defaulting + byte-exact empty-DB-404 contract identical to
+# the 10 existing stats endpoints.
+
+
+@router.get("/stats/co2-distribution", response_model=StatsCo2Distribution)
+async def get_stats_co2_distribution(
+    snapshot_date: date | None = None,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsCo2Distribution:
+    """REQ-3 (dashboard-fuel-emissions): per-row CO₂ histogram for the
+    resolved snapshot.
+
+    Returns ``{snapshot_date, items: [{bin_label, bin_lower, bin_upper,
+    count}, ...]}`` where items is ALWAYS a 22-element list in the
+    FIXED order :data:`stats.CO2_BIN_LABELS` — 20 standard 20-g/km bins
+    covering 0..399 plus the ``"400+"`` overflow bucket plus an
+    ``"Unknown"`` bucket — INCLUDING zero-count buckets so the client
+    renders a stable 22-bar histogram without padding the response on
+    the frontend (mirrors the :func:`get_stats_by_age` precedent).
+
+    Per-row CO₂ uses the WLTP -> NEDC fallback
+    (``COALESCE(co2_kiekis_wltp, co2_kiekis)``); rows where both CO₂
+    columns are NULL bucket as ``"Unknown"``. The ``"400+"`` overflow
+    has no fixed upper bound (``bin_upper`` is ``null``); ``"Unknown"``
+    has neither bound.
+
+    Empty-DB-404 contract: returns 404 with body ``{"detail": "no
+    snapshots ingested yet"}`` only when no successful import exists yet
+    AND no explicit ``snapshot_date`` was supplied (REQ-7 of
+    dashboard-fuel-emissions). An explicit pin to a non-existent date
+    returns 200 with all 22 zero-count buckets.
+    """
+
+    resolved = await services.resolve_snapshot_date(session, snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+
+    rows = await stats.stats_co2_distribution(session, resolved)
+    return StatsCo2Distribution(
+        snapshot_date=resolved,
+        items=[Co2BinItem(**row) for row in rows],
+    )
+
+
+@router.get("/stats/co2-by-county", response_model=StatsCo2ByCounty)
+async def get_stats_co2_by_county(
+    snapshot_date: date | None = None,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsCo2ByCounty:
+    """REQ-4 (dashboard-fuel-emissions): per-``APSKRITIS`` mean CO₂ for
+    the resolved snapshot.
+
+    Returns ``{snapshot_date, items: [{apskritis_code,
+    apskritis_description_en, avg_co2_g_per_km, vehicle_count}, ...]}``
+    sorted desc by ``avg_co2_g_per_km`` with NULL values last (counties
+    whose covered row count is zero return ``avg_co2_g_per_km = null``
+    and ``vehicle_count = 0``). Rows with NULL ``apskritis_id`` collapse
+    into a single ``"Unknown"`` bucket (only emitted when at least one
+    such row exists in the snapshot).
+
+    Per-row CO₂ uses the WLTP -> NEDC fallback
+    (``COALESCE(co2_kiekis_wltp, co2_kiekis)``); rows where both CO₂
+    columns are NULL are EXCLUDED from BOTH the numerator (``avg``) and
+    the denominator (``vehicle_count``) per REQ-4 acceptance —
+    ``vehicle_count`` is the count of covered rows for the county, NOT
+    the total per-county row count. ``avg_co2_g_per_km`` is rounded to
+    2 dp server-side.
+
+    Empty-DB-404 contract: returns 404 with body ``{"detail": "no
+    snapshots ingested yet"}`` only when no successful import exists yet
+    AND no explicit ``snapshot_date`` was supplied (REQ-7 of
+    dashboard-fuel-emissions). An explicit pin to a non-existent date
+    returns 200 with ``items: []``.
+    """
+
+    resolved = await services.resolve_snapshot_date(session, snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+
+    rows = await stats.stats_co2_by_county(session, resolved)
+    return StatsCo2ByCounty(
+        snapshot_date=resolved,
+        items=[Co2ByCountyItem(**row) for row in rows],
+    )
+
+
+# ---------------------------------------------------------------------------
+# dashboard-fuel-emissions T05 — ev-adoption-by-year endpoint (REQ-2) +
+# euro-by-fuel endpoint (REQ-5).
+# ---------------------------------------------------------------------------
+#
+# REQ-2 (``/stats/ev-adoption-by-year``) is the time-series feeder for
+# widget #2 of the ``/fuel-emissions`` dashboard — a 2-line chart of BEV
+# vs. Hybrid registrations across the 15-year window ending at the
+# snapshot's calendar year. Helper does the SQL group-by + Python
+# padding + leading-zero left-trim per REQ-2 acceptance.
+#
+# REQ-5 (``/stats/euro-by-fuel``) is the cross-tab feeder for widget #6
+# (stacked bar chart). Reuses the sibling-owned
+# ``_emission_standard_bucket_expr`` so the 8-bucket labels are
+# byte-exact with widget #3's chart. Pads in Python so every fuel code
+# emits all 8 Euro buckets in fixed order.
+#
+# Both mirror :func:`get_stats_total`'s shape — auth +
+# snapshot-defaulting + byte-exact empty-DB-404 contract identical to
+# the 12 existing stats endpoints.
+
+
+@router.get("/stats/ev-adoption-by-year", response_model=StatsEvAdoptionByYear)
+async def get_stats_ev_adoption_by_year(
+    snapshot_date: date | None = None,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsEvAdoptionByYear:
+    """REQ-2 (dashboard-fuel-emissions): per-year BEV + Hybrid
+    registration counts inside the 15-year window for the resolved
+    snapshot.
+
+    Returns ``{snapshot_date, items: [{year, bev_count, hybrid_count},
+    ...]}`` sorted asc by ``year``. Window:
+    ``(snapshot_year - 14) .. snapshot_year`` inclusive (15 years).
+    Leading zero-years (BOTH counts == 0 from the start of the window)
+    are LEFT-TRIMMED until the first non-zero year; mid-window zero
+    years (after the first non-zero) are PRESERVED.
+
+    * ``bev_count`` counts rows where joined ``elektrine_tp.code == "Y"``.
+    * ``hybrid_count`` counts rows where
+      ``hibridines_tp_kategorija_id IS NOT NULL``.
+
+    The two counters are NOT mutually exclusive — column-level signal,
+    NOT precedence-resolved buckets. Rows with NULL ``pirm_reg_data_lt``
+    are EXCLUDED entirely.
+
+    Empty-DB-404 contract: returns 404 with body ``{"detail": "no
+    snapshots ingested yet"}`` only when no successful import exists yet
+    AND no explicit ``snapshot_date`` was supplied (REQ-7 of
+    dashboard-fuel-emissions). An explicit pin to a non-existent date
+    returns 200 with ``items: []`` (no rows in the window -> entire
+    window is leading-zero -> empty list after trim).
+    """
+
+    resolved = await services.resolve_snapshot_date(session, snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+
+    rows = await stats.stats_ev_adoption_by_year(session, resolved)
+    return StatsEvAdoptionByYear(
+        snapshot_date=resolved,
+        items=[EvAdoptionItem(**row) for row in rows],
+    )
+
+
+@router.get("/stats/euro-by-fuel", response_model=StatsEuroByFuel)
+async def get_stats_euro_by_fuel(
+    snapshot_date: date | None = None,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsEuroByFuel:
+    """REQ-5 (dashboard-fuel-emissions): per-(Euro x Fuel) counts for
+    the resolved snapshot.
+
+    Returns ``{snapshot_date, items: [{emission_standard, degalai_code,
+    count}, ...]}`` where:
+
+    * The Euro axis uses the sibling-owned 8-bucket scheme byte-exact
+      (``Euro 1`` .. ``Euro 6``, ``Other``, ``Unknown`` — ASCII space).
+      The same regex normalisation rule from
+      :func:`stats_by_emission_standard` applies (case-insensitive
+      ``^EURO\\s*([1-6])`` match; sub-classes collapse into ``Euro 6``;
+      non-matching non-null codes -> ``Other``; NULL -> ``Unknown``).
+    * The fuel axis uses the same NULL-collapse rule as REQ-1 (rows
+      with NULL ``degalai_id`` -> ``"Unknown"`` bucket).
+    * For EVERY fuel code present in the snapshot, ALL 8 Euro buckets
+      are emitted in fixed sibling order — INCLUDING zero-count cells
+      — so the stacked-bar chart renders 8 stable stack layers per
+      fuel.
+
+    Empty-DB-404 contract: returns 404 with body ``{"detail": "no
+    snapshots ingested yet"}`` only when no successful import exists yet
+    AND no explicit ``snapshot_date`` was supplied (REQ-7 of
+    dashboard-fuel-emissions). An explicit pin to a non-existent date
+    returns 200 with ``items: []`` (no fuel codes in the snapshot ->
+    nothing to pad).
+    """
+
+    resolved = await services.resolve_snapshot_date(session, snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+
+    rows = await stats.stats_euro_by_fuel(session, resolved)
+    return StatsEuroByFuel(
+        snapshot_date=resolved,
+        items=[EuroByFuelItem(**row) for row in rows],
+    )
+
+
+# ---------------------------------------------------------------------------
+# fleet-database T04 — POST /api/v1/vehicles/query (REQ-3).
+# ---------------------------------------------------------------------------
+#
+# Single endpoint that fans out filters + named aggregations + a paginated
+# row page in one round-trip. Composes:
+#
+# * :class:`VehiclesQueryRequest` (Pydantic) carrying ``snapshot_date?``,
+#   ``filters`` (:class:`FilterSpec`), ``aggregations`` (list of v1
+#   registry tokens), ``page``, ``page_size``, ``sort``.
+# * :func:`app.modules.vehicles.queries.query_vehicles` orchestrator that
+#   resolves the snapshot date, builds the WHERE clause once via
+#   :func:`app.modules.vehicles.filters.build_where_clause`, runs only
+#   the requested aggregations, and returns the dict matching
+#   :class:`VehiclesQueryResponse`.
+#
+# 422 boundaries (REQ-1 + REQ-3 + REQ-4 acceptance):
+#
+# * Unknown filter key → Pydantic :class:`FilterSpec`'s
+#   ``model_config = ConfigDict(extra="forbid")`` (T01) raises
+#   ValidationError; FastAPI surfaces 422 with the offending key in
+#   ``detail.loc``.
+# * Unsupported operator on a known key (e.g. ``contains`` on
+#   ``gamybos_metai``) → typed-union sub-model rejection (T01).
+# * Out-of-bound ``gamybos_metai`` → ``GamybosMetaiRangeFilter`` field
+#   validator (1900 ≤ v ≤ 2100, T01).
+# * ``page_size > 100`` → :class:`VehiclesQueryRequest`'s ``Field(le=100)``
+#   bound (T01).
+# * Unknown aggregation token → orchestrator raises :class:`ValueError`
+#   on the registry KeyError (T03); this handler translates to 422 with
+#   the offending name in the response body. The route validates the
+#   aggregations list pre-flight (cheaper than letting the orchestrator
+#   run ``total`` first only to fail on the second name) so callers get
+#   a deterministic error before any DB roundtrip.
+#
+# Empty-DB-404 contract (REQ-3 + the existing ``/stats/*`` precedent):
+#
+# * When ``snapshot_date`` is unpinned AND no successful imports exist,
+#   the route raises 404 with body ``{"detail": "no snapshots ingested
+#   yet"}`` — byte-exact match to ``/snapshots/latest`` and every
+#   ``/stats/*`` endpoint so the frontend's empty-state detection
+#   treats every endpoint uniformly.
+# * When ``snapshot_date`` is explicitly pinned, the orchestrator
+#   returns 200 with empty data even for a non-existent date (the
+#   explicit pin shifts existence-checking to the caller).
+#
+# Parallel-session diff hygiene (risk #1): this route is APPENDED at
+# the END of the file. The parallel ``fleet-overview-emissions-widgets``
+# session has un-staged hunks earlier in the file (imports + routes
+# 464-955); my edits never touch those lines. Schema imports for the
+# request / response envelope live in a colocated ``# noqa: E402``
+# block immediately below this banner so I never edit the parallel
+# session's top-of-file import group. T01 followed the same pattern
+# in ``schemas.py`` — append-at-end + ``# noqa: E402``.
+
+
+# Deferred imports (placed AFTER all existing routes but BEFORE the
+# T04 route's decorator so ``response_model=VehiclesQueryResponse`` and
+# the type hints on ``vehicles_query`` resolve at decorator-application
+# time).
+from app.modules.vehicles.queries import (  # noqa: E402
+    AGGREGATION_REGISTRY,
+    query_vehicles,
+)
+from app.modules.vehicles.schemas import (  # noqa: E402
+    VehiclesQueryRequest,
+    VehiclesQueryResponse,
+)
+from app.modules.vehicles.services import (  # noqa: E402
+    _FUEL_CATEGORY_DESCRIPTIONS,
+)
+
+
+@router.post(
+    "/query",
+    response_model=VehiclesQueryResponse,
+    response_model_exclude_none=True,
+)
+async def vehicles_query(
+    request: VehiclesQueryRequest,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> VehiclesQueryResponse:
+    """REQ-3: paginated row + named-aggregation query for the resolved snapshot.
+
+    Returns ``{snapshot_date, applied_filters, total, aggregations,
+    items, page, page_size, total_pages}`` per :class:`VehiclesQueryResponse`.
+    Aggregations not listed in ``request.aggregations`` are absent from
+    the response JSON (the route response uses
+    ``response_model_exclude_none=True`` so unset
+    :class:`FleetAggregates` fields drop out).
+
+    Auth: requires ``current_active_user`` (mirrors every other
+    ``/vehicles/*`` route).
+
+    422 paths: unknown filter key / unsupported operator / out-of-bound
+    ``gamybos_metai`` / ``page_size > 100`` are caught by Pydantic at
+    request-body parsing (FastAPI surfaces them as 422 with the
+    offending location in ``detail.loc``). Unknown aggregation tokens
+    are validated pre-flight against the v1 registry; 422 with the
+    offending name in the body is the route's contract.
+
+    Empty-DB-404 contract: when ``snapshot_date`` is unpinned AND no
+    successful imports exist, returns 404 with body ``{"detail": "no
+    snapshots ingested yet"}`` — byte-exact match to ``/snapshots/latest``
+    + every ``/stats/*`` endpoint. An explicit pin to a non-existent
+    date returns 200 with empty data.
+    """
+
+    # Pre-flight aggregation-token validation. Cheaper than letting the
+    # orchestrator's ``ValueError`` surface mid-flight after one or more
+    # registry callables have already executed; also produces a
+    # deterministic 422 body listing the FIRST unknown token. Mirrors
+    # the spec's REQ-4 acceptance ("Unknown aggregation name returns
+    # HTTP 422").
+    for name in request.aggregations:
+        if name not in AGGREGATION_REGISTRY:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"unknown aggregation: {name!r}",
+            )
+
+    # Empty-DB-404 short-circuit. The orchestrator would otherwise return
+    # a well-formed empty dict for the unpinned-empty-DB case — we
+    # discriminate at the route layer so the frontend's empty-state
+    # detection path treats every ``/vehicles/*`` endpoint uniformly.
+    if request.snapshot_date is None:
+        resolved = await services.resolve_snapshot_date(session, None)
+        if resolved is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="no snapshots ingested yet",
+            )
+
+    result = await query_vehicles(
+        session,
+        spec=request.filters,
+        aggregations=request.aggregations,
+        page=request.page,
+        page_size=request.page_size,
+        sort=request.sort,
+        snapshot_date=request.snapshot_date,
+    )
+
+    # Project ``fuel_category_description_en`` onto each row from the
+    # frozen :data:`_FUEL_CATEGORY_DESCRIPTIONS` map. The orchestrator's
+    # row-page query (T03) projects 11 columns directly off
+    # ``vehicle_snapshots`` + the 3 lookup-table joins; the description
+    # for the derived ``fuel_category`` enum is a static lookup that the
+    # route layer applies so :class:`VehicleRow` validates cleanly.
+    # Defensive: a row whose ``fuel_category`` is NULL or absent from
+    # the canonical 8-bucket map gets an empty-string description (the
+    # frontend renders a blank cell — never a hard error).
+    items = [
+        {
+            "marke": row.marke,
+            "komercinis_pav": row.komercinis_pav,
+            "gamybos_metai": row.gamybos_metai,
+            "kategorija_klase_code": row.kategorija_klase_code,
+            "kategorija_klase_description_en": row.kategorija_klase_description_en,
+            "fuel_category": row.fuel_category,
+            "fuel_category_description_en": _FUEL_CATEGORY_DESCRIPTIONS.get(
+                row.fuel_category, ""
+            )
+            if row.fuel_category is not None
+            else None,
+            "rida": row.rida,
+            "galia": row.galia,
+            "apskritis_code": row.apskritis_code,
+            "apskritis_description_en": row.apskritis_description_en,
+            "dae_statusas_code": row.dae_statusas_code,
+        }
+        for row in result["items"]
+    ]
+    result = {**result, "items": items}
+
+    return VehiclesQueryResponse.model_validate(result)
 
 
 __all__ = ["router"]

@@ -215,8 +215,8 @@ class StatsByFuel(BaseModel):
     ``["no_engine", "electric", "hybrid", "diesel", "petrol",
     "petrol_gas", "ice_unspecified", "unknown"]`` — zero-count buckets
     ARE INCLUDED so the client renders a stable 8-slot chart without
-    padding the response on the frontend (mirrors the ``StatsByAge``
-    precedent).
+    padding the response on the frontend (mirrors the ``StatsByAge`` /
+    ``StatsByPowertrain`` / ``StatsByEmissionStandard`` precedents).
     """
 
     model_config = ConfigDict(from_attributes=True)
@@ -335,19 +335,696 @@ class StatsByAge(BaseModel):
     items: list[AgeStatItem]
 
 
+# ---------------------------------------------------------------------------
+# fleet-overview-emissions-widgets — by-powertrain / by-emission-standard
+# (REQ-1 / REQ-2). Two new aggregate-stats endpoints introduced as a v1.x
+# add-on to Fleet Overview. Both follow the ``StatsByAge`` shape (no
+# lookup-table-keyed code/description axis — the bucket label IS the
+# semantic identifier) so the items list is ALWAYS the fixed length in
+# the fixed order, including zero-count buckets (mirrors REQ-6's stable-
+# bucket rule for visual stability of the chart).
+#
+# Cross-dashboard contract: ``dashboard-fuel-emissions`` (DB-4) consumes
+# ``StatsByEmissionStandard`` directly (same byte-exact 8-bucket scheme).
+# Any change to the powertrain enum (``BEV``, ``Hybrid``, ``ICE``,
+# ``Unknown``), the 8-bucket emission-standard scheme, or the byte-exact
+# display labels requires a coordinated ``/refine`` of the consuming
+# spec — see fleet-overview-emissions-widgets/spec.md § Constraints.
+# ---------------------------------------------------------------------------
+
+
+class PowertrainStatItem(BaseModel):
+    """One row in :class:`StatsByPowertrain.items` (REQ-1).
+
+    Note: this row OMITS ``description_en`` — the ``powertrain`` label
+    (one of ``"BEV"``, ``"Hybrid"``, ``"ICE"``, ``"Unknown"``) IS the
+    semantic identifier. There is no lookup table for the derived
+    powertrain enum the way the lookup-keyed dimensions have.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    powertrain: str
+    count: int
+
+
+class StatsByPowertrain(BaseModel):
+    """Response body of ``GET /vehicles/stats/by-powertrain`` (REQ-1).
+
+    Per-derived-powertrain counts for the resolved snapshot, computed
+    by the SQL ``CASE WHEN`` mirror of
+    :func:`app.modules.vehicles.services.derive_powertrain`.
+
+    Per REQ-1 acceptance the items list is ALWAYS 4 items long in the
+    FIXED order ``["BEV", "Hybrid", "ICE", "Unknown"]`` — zero-count
+    buckets ARE INCLUDED so the client can render a stable 4-slice
+    donut without padding the response on the frontend (mirrors the
+    ``StatsByAge`` precedent from ``fleet-overview-dashboard``).
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    items: list[PowertrainStatItem]
+
+
+class EmissionStandardStatItem(BaseModel):
+    """One row in :class:`StatsByEmissionStandard.items` (REQ-2).
+
+    Note: this row OMITS ``description_en`` — the ``emission_standard``
+    label (one of ``"Euro 1"``, ``"Euro 2"``, ``"Euro 3"``, ``"Euro 4"``,
+    ``"Euro 5"``, ``"Euro 6"``, ``"Other"``, ``"Unknown"``) IS the
+    semantic identifier. The byte-exact label set is a cross-dashboard
+    contract (see :func:`app.modules.vehicles.services.bucket_emission_standard`).
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    emission_standard: str
+    count: int
+
+
+class StatsByEmissionStandard(BaseModel):
+    """Response body of ``GET /vehicles/stats/by-emission-standard`` (REQ-2).
+
+    Per-Euro-level counts for the resolved snapshot, computed by the
+    SQL ``CASE WHEN`` mirror of
+    :func:`app.modules.vehicles.services.bucket_emission_standard` over
+    ``vehicle_snapshots.tersalu_lygis``.
+
+    Per REQ-2 acceptance the items list is ALWAYS **8 items** long in
+    the FIXED order ``["Euro 1", "Euro 2", "Euro 3", "Euro 4", "Euro 5",
+    "Euro 6", "Other", "Unknown"]`` — zero-count buckets ARE INCLUDED
+    so the client can render a stable 8-bar chart without padding the
+    response on the frontend (mirrors the ``StatsByAge`` precedent).
+    Euro 6 sub-classes (``EURO6 AP``, ``EURO 6 AG``, ``EURO6AJ``) ALL
+    collapse into the single ``"Euro 6"`` bucket; non-empty non-Euro
+    values (vendor tags like ``STAGE V``, ``EEV``) collapse into
+    ``"Other"``; NULL / empty / ``--`` collapse into ``"Unknown"``.
+
+    Cross-dashboard contract: ``dashboard-fuel-emissions`` consumes this
+    response directly. Any change to the bucket scheme requires a
+    coordinated ``/refine`` of that spec.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    items: list[EmissionStandardStatItem]
+
+
+# ---------------------------------------------------------------------------
+# dashboard-fuel-emissions T02 — by-fuel-detail (REQ-1). Full ``DEGALAI``
+# breakdown — distinct from the sibling ``StatsByFuel`` envelope (which
+# groups by the derived 8-bucket ``fuel_category`` enum). REQ-1 of the
+# fuel-emissions dashboard exposes the raw lookup-keyed counts (one entry
+# per distinct ``DEGALAI`` code, sorted desc by count, with NULL-FK rows
+# collapsed into a single ``"Unknown"`` bucket only when count > 0). NO
+# top-N truncation — the deep-dive dashboard surfaces every fuel.
+#
+# Cross-dashboard contract: the payload is consumed exclusively by the
+# fuel-emissions dashboard's widget #1 (``FuelDetailChart``) and is NOT
+# the same shape as the Fleet Overview's ``StatsByFuel`` (which uses the
+# fixed 8-bucket ``fuel_category`` enum). Both endpoints are kept side-
+# by-side in this module for cross-dashboard parity at the schema level.
+# ---------------------------------------------------------------------------
+
+
+class FuelDetailStatItem(BaseModel):
+    """One row in :class:`StatsByFuelDetail.items`
+    (dashboard-fuel-emissions REQ-1).
+
+    Mirrors the lookup-keyed envelope of :class:`CategoryStatItem` /
+    :class:`CountyStatItem` — ``<dim>_code`` + ``<dim>_description_en``
+    (nullable) + ``count``. Rows whose ``degalai_id`` was NULL (after the
+    ingest's ``_str_or_none`` collapse) bucket into a single
+    ``{"degalai_code": "Unknown", "degalai_description_en": null,
+    "count": N}`` entry — only emitted when N > 0.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    degalai_code: str
+    degalai_description_en: str | None
+    count: int
+
+
+class StatsByFuelDetail(BaseModel):
+    """Response body of ``GET /vehicles/stats/by-fuel-detail``
+    (dashboard-fuel-emissions REQ-1).
+
+    Per-``DEGALAI`` counts for the resolved snapshot, sorted desc by
+    ``count``. Returns one item per distinct fuel code present in the
+    snapshot — NO top-N truncation (the deep-dive ``/fuel-emissions``
+    dashboard surfaces every fuel). Rows with NULL ``degalai_id``
+    collapse into a single ``"Unknown"`` bucket only when its count > 0.
+
+    NOTE: distinct from :class:`StatsByFuel`, which groups by the
+    derived 8-bucket ``fuel_category`` enum on the Fleet Overview
+    surface. Both schemas live side-by-side in this module so the
+    cross-dashboard contract is visible in one place.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    items: list[FuelDetailStatItem]
+
+
+# ---------------------------------------------------------------------------
+# dashboard-fuel-emissions T03 — co2-total (REQ-6). Active-fleet per-km CO₂
+# proxy headline indicator. Distinct from the lookup-keyed envelope shape
+# above — the response is a flat object with the four scalar metrics
+# (no ``items`` list, no per-row breakdown). Carries denominator-clarity
+# fields (``active_vehicle_count`` / ``covered_vehicle_count``) so the
+# frontend can render a "Based on X of Y active vehicles" subtext on the
+# indicator card without a second roundtrip.
+#
+# Cross-dashboard contract: the disclaimer string lives in the frontend
+# (see ``TotalCo2Card.tsx`` in T08); the API is the authoritative source
+# of the four numeric values. The tonnes conversion is server-side
+# (rounded to 2 dp) so the frontend renders the value verbatim — no
+# client-side recomputation.
+# ---------------------------------------------------------------------------
+
+
+class StatsCo2Total(BaseModel):
+    """Response body of ``GET /vehicles/stats/co2-total``
+    (dashboard-fuel-emissions REQ-6).
+
+    Fields:
+
+    * ``snapshot_date`` — the resolved snapshot's date key (same as
+      :class:`StatsTotal`).
+    * ``total_co2_g_per_km`` — integer sum of per-row CO₂
+      (``COALESCE(co2_kiekis_wltp, co2_kiekis)``) across rows where
+      ``dae_statusas.code == "T"`` (active) AND per-row CO₂ is non-null
+      after the fallback. 0 when no eligible rows exist.
+    * ``total_co2_tonnes_per_km`` — ``total_co2_g_per_km / 1_000_000``
+      rounded to 2 dp (g -> tonnes conversion is server-side so the
+      frontend renders the value verbatim).
+    * ``active_vehicle_count`` — count of all active rows for the
+      snapshot (``dae_statusas.code == "T"``). Used as the denominator
+      of the "% of active fleet covered" subtext on the indicator card.
+    * ``covered_vehicle_count`` — count of active rows whose per-row
+      CO₂ is non-null after the fallback. The numerator-side companion
+      to ``active_vehicle_count``.
+
+    The frontend's :file:`TotalCo2Card.tsx` (T08) hoists the disclaimer
+    string ("Per-km proxy only ...") as a module-level const — this
+    schema deliberately does NOT carry the disclaimer. The API is the
+    authoritative source of the four numeric values; the prose is a
+    frontend-side responsibility.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    total_co2_g_per_km: int
+    total_co2_tonnes_per_km: float
+    active_vehicle_count: int
+    covered_vehicle_count: int
+
+
+# ---------------------------------------------------------------------------
+# dashboard-fuel-emissions T04 — co2-distribution (REQ-3) + co2-by-county
+# (REQ-4) schemas. Both endpoints surface per-row CO₂ aggregates with the
+# WLTP -> NEDC fallback applied server-side; the histogram is a fixed-22-
+# bucket envelope (zero-count buckets included) and the county breakdown
+# is sorted desc by mean CO₂ with NULLs last.
+#
+# Cross-dashboard contract: the 22-element ``CO2_BIN_LABELS`` tuple in
+# :mod:`app.modules.vehicles.stats` is the source of truth for the bin
+# label set. Frontend tests assert byte-exact list parity (incl. the
+# U+2013 EN DASH separator inside each label); a hyphen-minus drift
+# would break the cross-stack contract.
+# ---------------------------------------------------------------------------
+
+
+class Co2BinItem(BaseModel):
+    """One row in :class:`StatsCo2Distribution.items` (REQ-3).
+
+    Fields:
+
+    * ``bin_label`` — one of the 22 fixed bucket labels in
+      :data:`app.modules.vehicles.stats.CO2_BIN_LABELS` (e.g.
+      ``"0..19"``, ``"400+"``, ``"Unknown"`` — labels use a U+2013 EN
+      DASH separator, NOT a hyphen-minus).
+    * ``bin_lower`` — integer lower bound (inclusive) for the standard
+      20-g/km bins; ``400`` for the ``"400+"`` overflow bucket; ``null``
+      for ``"Unknown"``.
+    * ``bin_upper`` — integer upper bound (inclusive) for the standard
+      20-g/km bins; ``null`` for both the ``"400+"`` overflow bucket
+      (no fixed upper) and ``"Unknown"``.
+    * ``count`` — number of rows whose per-row CO₂ (after the WLTP ->
+      NEDC fallback) falls in this bin. Zero-count buckets are STILL
+      emitted so the chart renders 22 stable bars.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    bin_label: str
+    bin_lower: int | None
+    bin_upper: int | None
+    count: int
+
+
+class StatsCo2Distribution(BaseModel):
+    """Response body of ``GET /vehicles/stats/co2-distribution`` (REQ-3).
+
+    Fixed-bucket histogram of per-row CO₂ in 20 g/km bins from 0 to 400,
+    plus a ``"400+"`` overflow bucket and an ``"Unknown"`` bucket — 22
+    buckets total in stable order. Per-row CO₂ uses the WLTP -> NEDC
+    fallback (``COALESCE(co2_kiekis_wltp, co2_kiekis)``); rows where both
+    CO₂ columns are NULL bucket as ``"Unknown"``.
+
+    Per REQ-3 acceptance the items list is ALWAYS 22 entries long in the
+    fixed order :data:`app.modules.vehicles.stats.CO2_BIN_LABELS` —
+    zero-count buckets ARE INCLUDED so the client renders a stable
+    22-bar histogram without padding the response on the frontend
+    (mirrors the :class:`StatsByAge` / :class:`StatsByPowertrain`
+    precedents).
+
+    The cross-stack en-dash separator (U+2013, NOT hyphen-minus) is
+    asserted byte-exact by the integration test against the frontend's
+    bin-label list.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    items: list[Co2BinItem]
+
+
+class Co2ByCountyItem(BaseModel):
+    """One row in :class:`StatsCo2ByCounty.items` (REQ-4).
+
+    Fields:
+
+    * ``apskritis_code`` — county code (``"VIL"``, ``"KAU"``, ...) or
+      ``"Unknown"`` for rows whose ``apskritis_id`` is NULL.
+    * ``apskritis_description_en`` — county English description from
+      the ``apskritis`` lookup table; ``null`` for the ``"Unknown"``
+      bucket.
+    * ``avg_co2_g_per_km`` — arithmetic mean of per-row CO₂ (after the
+      WLTP -> NEDC fallback), restricted to rows whose per-row CO₂ is
+      non-null. Rounded to 2 dp server-side. ``null`` when no covered
+      rows exist for the county (REQ-4 acceptance).
+    * ``vehicle_count`` — count of covered rows for the county (i.e.
+      rows whose per-row CO₂ is non-null after the fallback). Excludes
+      ``"Unknown"``-CO₂ rows from BOTH the numerator and denominator
+      per REQ-4 acceptance.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    apskritis_code: str
+    apskritis_description_en: str | None
+    avg_co2_g_per_km: float | None
+    vehicle_count: int
+
+
+class StatsCo2ByCounty(BaseModel):
+    """Response body of ``GET /vehicles/stats/co2-by-county`` (REQ-4).
+
+    Mean per-row CO₂ per ``APSKRITIS`` for the resolved snapshot, sorted
+    desc by ``avg_co2_g_per_km`` with NULLs (counties with zero covered
+    rows) at the end. Rows with NULL ``apskritis_id`` collapse into a
+    single ``"Unknown"`` bucket (only emitted when at least one such
+    row exists in the snapshot).
+
+    Per-row CO₂ uses the WLTP -> NEDC fallback
+    (``COALESCE(co2_kiekis_wltp, co2_kiekis)``); rows where both CO₂
+    columns are NULL are EXCLUDED from BOTH the numerator (``avg``) and
+    the denominator (``vehicle_count``) per REQ-4 acceptance —
+    ``vehicle_count`` is the count of covered rows, NOT the total
+    per-county row count.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    items: list[Co2ByCountyItem]
+
+
+# ---------------------------------------------------------------------------
+# dashboard-fuel-emissions T05 — ev-adoption-by-year (REQ-2) +
+# euro-by-fuel (REQ-5) schemas. Both endpoints surface time-series /
+# cross-tab aggregates with strict ordering rules — ev-adoption is sorted
+# asc by year with leading zero-years trimmed; euro-by-fuel emits ALL 8
+# Euro buckets per fuel code in fixed sibling-owned order, including
+# zero-count cells.
+#
+# Cross-stack contract — REQ-5: the 8 Euro labels MUST be byte-exact with
+# the sibling-owned scheme (``Euro 1`` .. ``Euro 6``, ``Other``,
+# ``Unknown``; ASCII space). Frontend tests assert byte-exact across
+# both widget #3 (sibling) and widget #6 (this endpoint) so the chart's
+# stack-key labels match.
+# ---------------------------------------------------------------------------
+
+
+class EvAdoptionItem(BaseModel):
+    """One row in :class:`StatsEvAdoptionByYear.items`
+    (dashboard-fuel-emissions REQ-2).
+
+    Fields:
+
+    * ``year`` — calendar year extracted from ``PIRM_REG_DATA_LT``.
+    * ``bev_count`` — count of rows with joined ``elektrine_tp.code ==
+      "Y"`` for that year. Counts COLUMN-LEVEL signal (NOT the BEV >
+      Hybrid > ICE precedence rule from ``derive_powertrain``) so the
+      multi-line chart reports each line's raw count.
+    * ``hybrid_count`` — count of rows with non-null
+      ``hibridines_tp_kategorija_id`` for that year. The empty /
+      whitespace-only ``HIBRIDINES_TP_KATEGORIJA`` collapse to NULL FK
+      at ingest via ``_str_or_none``, so the FK-non-null check is
+      exact-equivalent to "publisher emitted a non-empty code".
+
+    The two counters are NOT mutually exclusive (a row can be counted
+    in both). Per REQ-2 acceptance the chart reports column-level
+    counts, NOT precedence-resolved buckets.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    year: int
+    bev_count: int
+    hybrid_count: int
+
+
+class StatsEvAdoptionByYear(BaseModel):
+    """Response body of ``GET /vehicles/stats/ev-adoption-by-year``
+    (dashboard-fuel-emissions REQ-2).
+
+    Per-year BEV + Hybrid registration counts inside the 15-year window
+    ending at the snapshot's calendar year (``(snapshot_year - 14) ..
+    snapshot_year`` inclusive). Items are sorted asc by ``year``.
+
+    Window-trim rule: from the start of the window, drop years where
+    BOTH ``bev_count`` AND ``hybrid_count`` == 0, until reaching the
+    first year with non-zero counts. Mid-window zero years (after the
+    first non-zero year) are PRESERVED with both counts == 0 so the
+    line chart keeps a stable x-axis.
+
+    Rows with NULL ``pirm_reg_data_lt`` are EXCLUDED entirely. Rows
+    whose extracted year falls OUTSIDE the 15-year window are also
+    excluded.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    items: list[EvAdoptionItem]
+
+
+class EuroByFuelItem(BaseModel):
+    """One row in :class:`StatsEuroByFuel.items`
+    (dashboard-fuel-emissions REQ-5).
+
+    Fields:
+
+    * ``emission_standard`` — one of the 8 byte-exact sibling-owned
+      labels: ``Euro 1`` .. ``Euro 6``, ``Other``, ``Unknown`` (ASCII
+      space; NOT ``EURO1..EURO6``). The same regex normalisation rule
+      from ``stats_by_emission_standard`` applies (case-insensitive
+      ``^EURO\\s*([1-6])`` match; sub-classes like ``EURO6 AP`` collapse
+      into ``Euro 6``; non-matching non-null codes -> ``Other``;
+      NULL ``tersalu_lygis_id`` -> ``Unknown``).
+    * ``degalai_code`` — fuel-axis code (``"Benzinas"``, ``"Dyzelinas"``,
+      ``"Unknown"`` for NULL ``degalai_id`` rows, etc.) matching the
+      bucketing rule from REQ-1.
+    * ``count`` — number of rows for the (Euro, fuel) cell. ``count: 0``
+      cells are STILL emitted so every fuel code carries all 8 Euro
+      buckets in fixed order.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    emission_standard: str
+    degalai_code: str
+    count: int
+
+
+class StatsEuroByFuel(BaseModel):
+    """Response body of ``GET /vehicles/stats/euro-by-fuel``
+    (dashboard-fuel-emissions REQ-5).
+
+    Per-(Euro x Fuel) counts for the resolved snapshot. The Euro axis
+    uses the sibling-owned 8-bucket scheme (``_emission_standard_bucket_expr``
+    in :mod:`app.modules.vehicles.stats`) verbatim — labels are byte-
+    exact with widget #3 of the dashboard. The fuel axis uses the same
+    NULL-collapse rule as REQ-1 (``"Unknown"`` for NULL ``degalai_id``).
+
+    For EVERY fuel code present in the snapshot, ALL 8 Euro buckets are
+    emitted in fixed sibling order — INCLUDING zero-count cells — so
+    the stacked bar chart renders 8 stable stack layers per fuel.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    items: list[EuroByFuelItem]
+
+
+# ---------------------------------------------------------------------------
+# fleet-database T01 — query envelope, row, and aggregate-row schemas
+# (REQ-3 / REQ-4). These schemas back the single
+# ``POST /api/v1/vehicles/query`` endpoint that powers the Fleet Database
+# page (filters + paginated rows + on-demand aggregations).
+#
+# Re-exports :class:`FilterSpec` from the dedicated
+# :mod:`app.modules.vehicles.filters` module so route handlers can import
+# both the request envelope and the filter shape from this single
+# schemas module — the ``filters`` module owns validation; ``schemas``
+# owns the response/request envelope.
+#
+# Aggregations are OPTIONAL on the response: keys NOT requested in the
+# ``aggregations`` array are omitted from the response (serialized as
+# absent, NOT ``null``) by exposing them as ``Optional[...] = None`` on
+# :class:`FleetAggregates` and serializing with ``model_dump(
+# exclude_none=True)`` at the route layer.
+# ---------------------------------------------------------------------------
+
+from pydantic import Field  # noqa: E402
+
+from app.modules.vehicles.filters import FilterSpec  # noqa: E402
+
+
+class MarkeAggregateRow(BaseModel):
+    """One row of the ``by_marke_top_20`` aggregation (REQ-4).
+
+    The row is keyed by raw ``marke`` (publisher's free-text value, e.g.
+    ``"BMW"`` / ``"AUDI"`` / ``"MERCEDES-BENZ"``) — there is no
+    description axis the way the lookup-keyed dimensions have.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    marke: str
+    count: int
+
+
+class FuelAggregateRow(BaseModel):
+    """One row of the ``by_fuel_category`` aggregation (REQ-4).
+
+    Mirrors :class:`FuelStatItem` exactly (8-bucket canonical fuel
+    enum + non-nullable English description). Aggregation results are
+    returned in the canonical fuel-category display order consistent
+    with ``fuel-category-derivation``.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    fuel_category: str
+    fuel_category_description_en: str
+    count: int
+
+
+class ApskritisAggregateRow(BaseModel):
+    """One row of the ``by_apskritis`` aggregation (REQ-4).
+
+    Mirrors :class:`CountyStatItem`'s lookup-keyed envelope
+    (``apskritis_code`` + nullable ``apskritis_description_en`` +
+    ``count``) — rows whose ``apskritis_id`` is NULL collapse into a
+    single ``"Unknown"`` bucket only when count > 0.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    apskritis_code: str
+    apskritis_description_en: str | None
+    count: int
+
+
+class FleetAggregates(BaseModel):
+    """Envelope of the four named aggregations (REQ-4).
+
+    Each field is ``Optional[...] = None`` so aggregations not requested
+    in the ``aggregations`` array of :class:`VehiclesQueryRequest` are
+    omitted from the JSON response (the route layer serializes the
+    response with ``model_dump(exclude_none=True)``).
+
+    The closed set of 4 aggregations is the v1 registry; v2 adds new
+    aggregations by adding fields here + entries in T03's
+    ``AGGREGATION_REGISTRY``. Adding an aggregation is additive and
+    does NOT break existing clients (unrequested aggregations are
+    absent from the response, requested-but-unknown aggregation names
+    raise HTTP 422 in the route layer).
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    total: int | None = None
+    by_marke_top_20: list[MarkeAggregateRow] | None = None
+    by_fuel_category: list[FuelAggregateRow] | None = None
+    by_apskritis: list[ApskritisAggregateRow] | None = None
+
+
+class VehicleRow(BaseModel):
+    """One row in :attr:`VehiclesQueryResponse.items` (REQ-10).
+
+    Columns are the v1 fixed display set per REQ-10:
+
+    * ``MARKE`` (``marke``) — publisher's raw make string.
+    * ``KOMERCINIS_PAV`` (``komercinis_pav``) — publisher's raw model
+      string.
+    * ``GAMYBOS_METAI`` (``gamybos_metai``) — production year.
+    * ``KATEGORIJA_KLASE`` — surfaced as ``kategorija_klase_code`` plus
+      the joined ``kategorija_klase_description_en`` for the table cell.
+    * ``fuel_category`` — derived 8-bucket enum (one of the closed set
+      from :class:`FuelStatItem`); ``fuel_category_description_en`` is
+      surfaced alongside for cell rendering.
+    * ``RIDA`` (``rida``) — odometer reading in km.
+    * ``GALIA`` (``galia``) — engine power in kW.
+    * ``APSKRITIS`` — surfaced as ``apskritis_code`` plus the joined
+      ``apskritis_description_en``.
+    * ``DAE_STATUSAS`` — surfaced as ``dae_statusas_code`` (``"T"`` =
+      Active, ``"N"`` = Deregistered); the frontend renders the
+      Active/Deregistered label.
+
+    The frontend's :file:`fleet.ts` mirrors this shape verbatim
+    (snake_case keys); any drift surfaces in the route's integration
+    tests and the frontend's vitest assertions.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    marke: str | None
+    komercinis_pav: str | None
+    gamybos_metai: int | None
+    kategorija_klase_code: str | None
+    kategorija_klase_description_en: str | None
+    fuel_category: str | None
+    fuel_category_description_en: str | None
+    rida: int | None
+    galia: int | None
+    apskritis_code: str | None
+    apskritis_description_en: str | None
+    dae_statusas_code: str | None
+
+
+class VehiclesQueryRequest(BaseModel):
+    """Request body of ``POST /api/v1/vehicles/query`` (REQ-3).
+
+    Fields:
+
+    * ``snapshot_date`` — optional explicit snapshot pin; defaults to
+      the latest successfully-imported snapshot via
+      :func:`app.modules.vehicles.services.resolve_snapshot_date`.
+    * ``filters`` — :class:`FilterSpec` re-exported from
+      :mod:`app.modules.vehicles.filters`. ``extra="forbid"`` rejects
+      unknown filter keys with HTTP 422 (per REQ-1 acceptance).
+    * ``aggregations`` — list of named aggregation tokens to compute
+      and include in the response. Tokens MUST be members of the
+      closed v1 set (``"total"``, ``"by_marke_top_20"``,
+      ``"by_fuel_category"``, ``"by_apskritis"``); unknown tokens are
+      rejected by the route layer with HTTP 422 (REQ-4 acceptance).
+    * ``page`` / ``page_size`` — 1-based pagination; ``page_size`` is
+      capped at 100 (Pydantic-level bound) per REQ-3 acceptance.
+    * ``sort`` — sort spec; defaults to ``"-gamybos_metai"`` (descending
+      production year) per REQ-3 acceptance.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    snapshot_date: date | None = None
+    filters: FilterSpec = Field(default_factory=FilterSpec)
+    aggregations: list[str] = Field(default_factory=list)
+    page: int = Field(default=1, ge=1)
+    page_size: int = Field(default=25, ge=1, le=100)
+    sort: str = "-gamybos_metai"
+
+
+class VehiclesQueryResponse(BaseModel):
+    """Response body of ``POST /api/v1/vehicles/query`` (REQ-3).
+
+    Fields:
+
+    * ``snapshot_date`` — the resolved snapshot's date key (echoes the
+      request's pin, or the latest snapshot if unpinned).
+    * ``applied_filters`` — echo of the request's ``filters`` field
+      (post-validation).
+    * ``total`` — total row count for the filtered universe (NOT the
+      page row count); equals ``aggregations.total`` when ``"total"``
+      is requested.
+    * ``aggregations`` — :class:`FleetAggregates` envelope. Only the
+      keys requested in ``VehiclesQueryRequest.aggregations`` are
+      populated; the rest are absent from the JSON output.
+    * ``items`` — the page's :class:`VehicleRow` rows (length
+      ≤ ``page_size``).
+    * ``page`` / ``page_size`` — echo of request pagination.
+    * ``total_pages`` — ``ceil(total / page_size)`` (or 0 when
+      ``total == 0``).
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    applied_filters: FilterSpec
+    total: int
+    aggregations: FleetAggregates
+    items: list[VehicleRow]
+    page: int
+    page_size: int
+    total_pages: int
+
+
 __all__ = [
     "AgeStatItem",
+    "ApskritisAggregateRow",
     "CategoryStatItem",
+    "Co2BinItem",
+    "Co2ByCountyItem",
     "CountyStatItem",
+    "EmissionStandardStatItem",
+    "EuroByFuelItem",
+    "EvAdoptionItem",
+    "FilterSpec",
+    "FleetAggregates",
+    "FuelAggregateRow",
+    "FuelDetailStatItem",
     "FuelStatItem",
     "LatestSnapshotPointer",
     "LookupRow",
+    "MarkeAggregateRow",
     "OwnerTypeStatItem",
+    "PowertrainStatItem",
     "SnapshotSummary",
     "StatsByAge",
     "StatsByCategory",
     "StatsByCounty",
+    "StatsByEmissionStandard",
     "StatsByFuel",
+    "StatsByFuelDetail",
     "StatsByOwnerType",
+    "StatsByPowertrain",
+    "StatsCo2ByCounty",
+    "StatsCo2Distribution",
+    "StatsCo2Total",
+    "StatsEuroByFuel",
+    "StatsEvAdoptionByYear",
     "StatsTotal",
+    "VehicleRow",
+    "VehiclesQueryRequest",
+    "VehiclesQueryResponse",
 ]

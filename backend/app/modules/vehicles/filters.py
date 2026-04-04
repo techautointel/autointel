@@ -1,0 +1,462 @@
+"""``FilterSpec`` Pydantic model + per-dimension operator whitelist.
+
+Realizes ``fleet-database`` REQ-1 (validation gate for the
+``POST /api/v1/vehicles/query`` request body's ``filters`` field) and
+REQ-2 (translation of a validated spec into a SQLAlchemy ``WHERE``
+clause).
+
+Design (per ``docs/specs/fleet-database/design.md`` § "FilterSpec
+shape (Pydantic)" + § "Where-clause translator"):
+
+- Sub-model classes :class:`InFilter`, :class:`EqFilter`,
+  :class:`ContainsFilter`, :class:`RangeFilter` express each operator's
+  payload shape. ``InFilter`` uses ``Field(alias="in")`` so the JSON
+  wire shape is the literal key ``"in"`` (not the Pythonic ``"in_"``);
+  ``populate_by_name=False`` (the default) keeps the alias as the only
+  valid key — consumers MUST send ``{"in": [...]}`` not ``{"in_": [...]}``.
+- :class:`FilterSpec` declares all 14 v1 dimensions as
+  ``Optional[<sub-model>]``. The ``model_config = ConfigDict(extra=
+  "forbid")`` line is the load-bearing 422-on-unknown-key boundary;
+  changing it to ``"ignore"`` would silently break REQ-1 (the
+  ``test_filter_spec_extra_forbid_is_load_bearing`` regression test
+  pins this).
+- Out-of-bound ``gamybos_metai`` (``< 1900`` / ``> 2100``) is enforced
+  via a typed ``GamybosMetaiRangeFilter`` sub-class with bound
+  validators on the ``gte`` / ``lte`` fields. Other range dimensions
+  (``rida``, ``galia``) re-use the bare :class:`RangeFilter` whose
+  bounds are open (any non-negative integer is valid; the SQL layer
+  in :func:`build_where_clause` supplies the dimension-specific
+  predicate).
+- :data:`OPERATOR_REGISTRY` maps each dimension to its allowed
+  operator-set as ``frozenset[str]``. :func:`build_where_clause`
+  reads this registry rather than re-stating per-dim ``if/elif``
+  branches — adding a 15th dimension in v2 is a one-entry edit.
+- :data:`ALLOWED_FILTER_KEYS` is the 14-key whitelist exposed for
+  the route layer's 422 message.
+
+The translator (:func:`build_where_clause`) emits SQLAlchemy
+``ColumnElement[bool]`` predicates for each set field on the spec,
+combined with ``sa.and_(...)`` at the top level (REQ-2's "AND between
+dimensions"). FK-keyed dimensions (``apskritis_code``,
+``dae_statusas_code``, ``kategorija_klase_code``, ``vald_tipas_code``)
+emit an ``EXISTS`` scalar subquery against the lookup table joined on
+the FK equality — chosen over an explicit JOIN so the helper stays
+composable: any caller can plug the resulting expression into a
+``select(...).where(...)`` without thinking about FROM-list pollution
+or join ordering. The aggregations in T03 do their own GROUP BY
+joins; the row query in T04 does its own column-projection joins;
+filtering predicates are independent of both. See
+``docs/specs/fleet-database/notes.md`` § "T02 notes" for the full
+decision rationale.
+"""
+
+from __future__ import annotations
+
+from datetime import (
+    date,  # noqa: TC003 — runtime-resolved via pydantic field annotation
+)
+from typing import TYPE_CHECKING
+
+import sqlalchemy as sa
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from app.modules.vehicles.models import (
+    Apskritis,
+    DaeStatusas,
+    KategorijaKlase,
+    ValdTipas,
+    VehicleSnapshot,
+)
+
+if TYPE_CHECKING:
+    from sqlalchemy.orm import InstrumentedAttribute
+    from sqlalchemy.sql.elements import ColumnElement
+
+    from app.modules.vehicles.models import _LookupBase
+
+# ---------------------------------------------------------------------------
+# Sub-models — one per operator family
+# ---------------------------------------------------------------------------
+
+
+class InFilter(BaseModel):
+    """Operator ``in`` — array membership predicate.
+
+    JSON shape: ``{"in": ["BMW", "AUDI"]}``. The Pythonic attribute is
+    ``in_`` (since ``in`` is a Python keyword) but the wire alias is
+    the literal ``"in"`` so the JSON contract matches the spec verbatim.
+    """
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=False)
+
+    # Field alias is "in" so JSON keys remain ``"in"`` (NOT ``"in_"``).
+    # ``populate_by_name=False`` (default) keeps the alias the only
+    # accepted key — sending ``{"in_": [...]}`` raises ValidationError.
+    in_: list[str] = Field(alias="in", min_length=1)
+
+
+class EqFilter(BaseModel):
+    """Operator ``eq`` — single-value equality predicate."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    eq: str
+
+
+class ContainsFilter(BaseModel):
+    """Operator ``contains`` — case-insensitive substring predicate.
+
+    The SQL mirror in T02 uses Postgres ``ILIKE '%X%'``; this model
+    only validates the input shape (a non-empty string).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    contains: str = Field(min_length=1)
+
+
+class RangeFilter(BaseModel):
+    """Operator pair ``gte`` / ``lte`` — numeric or ISO-date range.
+
+    Open-bound version: either or both bounds may be ``None`` and no
+    cross-field validation is applied here (T02 handles the SQL
+    BETWEEN-equivalent). For dimension-specific bound validation
+    (e.g. ``gamybos_metai`` constrained to 1900..2100) see
+    :class:`GamybosMetaiRangeFilter`.
+
+    The ``int | str | None`` union accommodates date dimensions
+    (``pirm_reg_data_lt``) which serialize as ISO-date strings on the
+    wire; T02's ``build_where_clause`` casts back to ``date`` via the
+    SQLAlchemy column type.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    gte: int | date | None = None
+    lte: int | date | None = None
+
+
+class GamybosMetaiRangeFilter(RangeFilter):
+    """Year-bound range — enforces ``1900 ≤ v ≤ 2100`` per REQ-1
+    acceptance.
+
+    Both ``gte`` and ``lte`` are int-only here (no ``date`` accepted
+    on the production-year axis). Out-of-bound values raise
+    ``ValidationError`` which the route layer translates to HTTP 422.
+    """
+
+    gte: int | None = None
+    lte: int | None = None
+
+    @field_validator("gte", "lte")
+    @classmethod
+    def _check_year_bounds(cls, value: int | None) -> int | None:
+        if value is None:
+            return value
+        if value < 1900 or value > 2100:
+            msg = f"gamybos_metai bound must satisfy 1900 ≤ v ≤ 2100, got {value}"
+            raise ValueError(msg)
+        return value
+
+
+# ---------------------------------------------------------------------------
+# FilterSpec — the 14-dimension whitelist
+# ---------------------------------------------------------------------------
+
+
+class FilterSpec(BaseModel):
+    """Whitelist of supported filter dimensions for ``POST /vehicles/query``.
+
+    Each field is ``Optional[<sub-model>]``; only the dimensions present
+    in the request are applied. ``model_config = ConfigDict(extra=
+    "forbid")`` rejects any unknown filter key with a Pydantic
+    ValidationError that the route layer translates to HTTP 422.
+
+    The 14-key set is frozen by the spec; growing the set is by
+    follow-on specs that add a Pydantic field here, an entry in
+    :data:`OPERATOR_REGISTRY`, and a frontend codec edit
+    (``lib/fleetSearchParams.ts``).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    # Vehicle Identity
+    marke: InFilter | None = None
+    komercinis_pav: ContainsFilter | None = None
+    kategorija_klase_code: InFilter | None = None
+    spalva: InFilter | None = None
+
+    # Geography
+    apskritis_code: InFilter | None = None
+    savivaldybe: InFilter | None = None
+    kilmes_salis: InFilter | None = None
+
+    # Engine + Fuel
+    fuel_category: InFilter | None = None
+
+    # Owner / status
+    vald_tipas_code: InFilter | EqFilter | None = None
+    dae_statusas_code: EqFilter | None = None
+
+    # Numeric / date ranges
+    gamybos_metai: GamybosMetaiRangeFilter | None = None
+    rida: RangeFilter | None = None
+    galia: RangeFilter | None = None
+    pirm_reg_data_lt: RangeFilter | None = None
+
+
+# ---------------------------------------------------------------------------
+# Module-level constants — single source of truth for the 14 dimensions
+# ---------------------------------------------------------------------------
+
+#: The 14-dimension v1 whitelist. Exposed for the route's 422-message
+#: builder + cross-checked in tests against :class:`FilterSpec`'s field
+#: set.
+ALLOWED_FILTER_KEYS: frozenset[str] = frozenset(
+    {
+        "marke",
+        "komercinis_pav",
+        "kategorija_klase_code",
+        "apskritis_code",
+        "savivaldybe",
+        "fuel_category",
+        "vald_tipas_code",
+        "dae_statusas_code",
+        "kilmes_salis",
+        "spalva",
+        "gamybos_metai",
+        "rida",
+        "galia",
+        "pirm_reg_data_lt",
+    }
+)
+
+
+#: Per-dimension operator whitelist. The keys mirror
+#: :data:`ALLOWED_FILTER_KEYS` exactly; the values are the operator
+#: token-sets each dimension accepts.
+#:
+#: T02's ``build_where_clause`` reads this registry to drive its
+#: per-dim SQL emission. The route layer reads it to render a
+#: human-readable 422 body when an unsupported operator is posted.
+OPERATOR_REGISTRY: dict[str, frozenset[str]] = {
+    "marke": frozenset({"in"}),
+    "komercinis_pav": frozenset({"contains"}),
+    "kategorija_klase_code": frozenset({"in"}),
+    "apskritis_code": frozenset({"in"}),
+    "savivaldybe": frozenset({"in"}),
+    "fuel_category": frozenset({"in"}),
+    "vald_tipas_code": frozenset({"in", "eq"}),
+    "dae_statusas_code": frozenset({"eq"}),
+    "kilmes_salis": frozenset({"in"}),
+    "spalva": frozenset({"in"}),
+    "gamybos_metai": frozenset({"gte", "lte"}),
+    "rida": frozenset({"gte", "lte"}),
+    "galia": frozenset({"gte", "lte"}),
+    "pirm_reg_data_lt": frozenset({"gte", "lte"}),
+}
+
+
+# ---------------------------------------------------------------------------
+# Where-clause translator (REQ-2)
+# ---------------------------------------------------------------------------
+
+
+# Direct-column dimensions: the column lives on ``VehicleSnapshot`` as a
+# String / Integer / Date / Text and the predicate runs against it
+# verbatim. NO lookup-table EXISTS subquery for these.
+_DIRECT_COLUMNS: dict[
+    str, InstrumentedAttribute[object] | InstrumentedAttribute[None]
+] = {
+    "marke": VehicleSnapshot.marke,
+    "komercinis_pav": VehicleSnapshot.komercinis_pav,
+    "spalva": VehicleSnapshot.spalva,
+    "kilmes_salis": VehicleSnapshot.kilmes_salis,
+    "savivaldybe": VehicleSnapshot.savivaldybe,
+    "fuel_category": VehicleSnapshot.fuel_category,
+    "gamybos_metai": VehicleSnapshot.gamybos_metai,
+    "rida": VehicleSnapshot.rida,
+    "galia": VehicleSnapshot.galia,
+    "pirm_reg_data_lt": VehicleSnapshot.pirm_reg_data_lt,
+}
+
+
+# FK-keyed dimensions: the spec carries the lookup-table ``code`` value
+# (e.g. ``"VIL"``, ``"T"``, ``"M1"``, ``"Fizinis"``) but
+# ``vehicle_snapshots`` stores only the integer FK. Each entry maps the
+# spec dimension to a ``(lookup_model, fk_column)`` tuple — the
+# translator emits an ``EXISTS`` scalar subquery
+# ``WHERE lookup.id = vehicle_snapshots.<fk> AND lookup.code <op> <value>``
+# so the predicate is composable with the outer query (no join in the
+# FROM list of the parent ``select(...)``).
+_FK_DIMENSIONS: dict[
+    str,
+    tuple[
+        type[_LookupBase],
+        InstrumentedAttribute[int | None],
+    ],
+] = {
+    "apskritis_code": (Apskritis, VehicleSnapshot.apskritis_id),
+    "dae_statusas_code": (DaeStatusas, VehicleSnapshot.dae_statusas_id),
+    "kategorija_klase_code": (
+        KategorijaKlase,
+        VehicleSnapshot.kategorija_klase_id,
+    ),
+    "vald_tipas_code": (ValdTipas, VehicleSnapshot.vald_tipas_id),
+}
+
+
+def _direct_column_predicate(
+    column: InstrumentedAttribute[object],
+    sub_model: BaseModel,
+) -> ColumnElement[bool]:
+    """Emit the operator-specific predicate for a direct-column dimension.
+
+    Dispatches by the sub-model's runtime type (``InFilter`` /
+    ``EqFilter`` / ``ContainsFilter`` / ``RangeFilter`` and its
+    bound-validating sub-classes). Range filters are special-cased to
+    drop the missing bound — a one-sided range emits only the present
+    operator's predicate (no implicit sentinel for the other side).
+    """
+
+    if isinstance(sub_model, InFilter):
+        return column.in_(sub_model.in_)
+    if isinstance(sub_model, EqFilter):
+        return column == sub_model.eq
+    if isinstance(sub_model, ContainsFilter):
+        # ``ColumnOperators.ilike`` renders Postgres ``ILIKE`` —
+        # the case-insensitive substring match REQ-2 mandates.
+        return column.ilike(f"%{sub_model.contains}%")
+    if isinstance(sub_model, RangeFilter):
+        bounds: list[ColumnElement[bool]] = []
+        if sub_model.gte is not None:
+            bounds.append(column >= sub_model.gte)
+        if sub_model.lte is not None:
+            bounds.append(column <= sub_model.lte)
+        # A range filter with neither bound set is rejected by Pydantic
+        # at the route-layer (the v1 frontend never emits it), but the
+        # translator stays conservative: if both are None the dimension
+        # contributes ``true``, NOT a degenerate predicate.
+        if not bounds:
+            return sa.true()
+        return sa.and_(*bounds)
+    # Defensive — every spec field is one of the four sub-model types
+    # above; reaching here means a new sub-model was added without
+    # extending this dispatch. The route layer's 422 catches unknown
+    # keys; this catches unknown TYPES.
+    type_name = type(sub_model).__name__  # pragma: no cover
+    msg = f"unsupported filter sub-model type: {type_name}"  # pragma: no cover
+    raise TypeError(msg)  # pragma: no cover
+
+
+def _fk_dimension_predicate(
+    lookup_model: type[_LookupBase],
+    fk_column: InstrumentedAttribute[int | None],
+    sub_model: BaseModel,
+) -> ColumnElement[bool]:
+    """Emit an ``EXISTS`` scalar subquery for a lookup-FK dimension.
+
+    Renders SQL of the shape::
+
+        EXISTS (SELECT 1 FROM <lookup>
+                 WHERE <lookup>.id = vehicle_snapshots.<fk>
+                   AND <lookup>.code <op> <value>)
+
+    The ``EXISTS`` form is preferred over an explicit JOIN because:
+
+    1. The translator stays composable — a caller's outer
+       ``select(...).where(...)`` doesn't need to add the lookup table
+       to its FROM list.
+    2. The aggregations in T03 do their own GROUP BY joins (against a
+       subset of lookup tables); mixing filter-driven joins with
+       aggregation joins risks duplicate rows for vehicles with NULL
+       FKs (LEFT JOIN preserves them; INNER JOIN drops them).
+       ``EXISTS`` decouples the filter from the aggregation join's
+       outer/inner choice.
+    3. Postgres planner handles ``EXISTS`` against a small lookup table
+       efficiently — the small relation is pre-loaded and the parent's
+       FK column is index-scanned.
+    """
+
+    code_predicate: ColumnElement[bool]
+    if isinstance(sub_model, InFilter):
+        code_predicate = lookup_model.code.in_(sub_model.in_)
+    elif isinstance(sub_model, EqFilter):
+        code_predicate = lookup_model.code == sub_model.eq
+    else:  # pragma: no cover — defensive; FK dims accept only InFilter / EqFilter.
+        msg = f"unsupported FK sub-model type: {type(sub_model).__name__}"
+        raise TypeError(msg)
+
+    return sa.exists(
+        sa.select(sa.literal(1))
+        .select_from(lookup_model)
+        .where(lookup_model.id == fk_column)
+        .where(code_predicate)
+    )
+
+
+def build_where_clause(spec: FilterSpec) -> ColumnElement[bool]:
+    """Translate a validated ``FilterSpec`` into a SQLAlchemy ``WHERE``
+    clause (REQ-2).
+
+    Behavior:
+
+    * Iterates the spec's set fields (those with a non-``None`` value)
+      and emits one predicate per dimension.
+    * Direct-column dimensions (``marke``, ``komercinis_pav``,
+      ``spalva``, ``kilmes_salis``, ``savivaldybe``, ``fuel_category``,
+      ``gamybos_metai``, ``rida``, ``galia``, ``pirm_reg_data_lt``)
+      run the operator predicate directly against the
+      ``VehicleSnapshot`` column.
+    * FK-keyed dimensions (``apskritis_code``, ``dae_statusas_code``,
+      ``kategorija_klase_code``, ``vald_tipas_code``) emit an
+      ``EXISTS`` scalar subquery against the corresponding lookup
+      table — the spec carries the human-readable ``code`` (e.g.
+      ``"VIL"``, ``"T"``) but the snapshot table stores the integer
+      FK, so we resolve the predicate via the lookup.
+    * The per-dimension predicates are combined with ``sa.and_(...)``
+      at the top level — REQ-2's "AND between dimensions" semantics.
+    * An empty spec (no dimensions set) returns ``sa.true()``, which
+      Postgres folds away at plan time — equivalent to "match every
+      row".
+
+    The function is intentionally pure (no DB I/O, no module-level
+    state mutation) so a future Redis-caching decorator can wrap it
+    without re-architecting (per the spec's "no Redis caching in v1"
+    decision).
+    """
+
+    predicates: list[ColumnElement[bool]] = []
+
+    for dim_name in ALLOWED_FILTER_KEYS:
+        sub_model: BaseModel | None = getattr(spec, dim_name)
+        if sub_model is None:
+            continue
+
+        if dim_name in _DIRECT_COLUMNS:
+            column = _DIRECT_COLUMNS[dim_name]
+            predicates.append(_direct_column_predicate(column, sub_model))
+        elif dim_name in _FK_DIMENSIONS:
+            lookup_model, fk_column = _FK_DIMENSIONS[dim_name]
+            predicates.append(_fk_dimension_predicate(lookup_model, fk_column, sub_model))
+        else:  # pragma: no cover — defensive; ALLOWED_FILTER_KEYS is
+            #                       partitioned across the two dicts above.
+            msg = f"dimension {dim_name!r} has no SQL mapping"
+            raise KeyError(msg)
+
+    if not predicates:
+        return sa.true()
+    return sa.and_(*predicates)
+
+
+__all__ = [
+    "ALLOWED_FILTER_KEYS",
+    "OPERATOR_REGISTRY",
+    "ContainsFilter",
+    "EqFilter",
+    "FilterSpec",
+    "GamybosMetaiRangeFilter",
+    "InFilter",
+    "RangeFilter",
+    "build_where_clause",
+]

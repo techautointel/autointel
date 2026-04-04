@@ -1,0 +1,208 @@
+- generic [active] [ref=e1]:
+  - generic [ref=e2]:
+    - generic [ref=e188]:
+      - navigation "Primary" [ref=e189]:
+        - generic [ref=e190]:
+          - img "AutoIntel.lt" [ref=e192]
+          - generic [ref=e193]:
+            - link "Fleet Overview" [ref=e194] [cursor=pointer]:
+              - /url: /
+              - generic [ref=e195]:
+                - img [ref=e196]
+                - paragraph [ref=e199]: Fleet Overview
+            - link "Brands & Models" [ref=e200] [cursor=pointer]:
+              - /url: /brands
+              - generic [ref=e201]:
+                - img [ref=e202]
+                - paragraph [ref=e207]: Brands & Models
+            - link "Regions" [ref=e208] [cursor=pointer]:
+              - /url: /regions
+              - generic [ref=e209]:
+                - img [ref=e210]
+                - paragraph [ref=e212]: Regions
+            - link "Fuel & Emissions" [ref=e213] [cursor=pointer]:
+              - /url: /fuel
+              - generic [ref=e214]:
+                - img [ref=e215]
+                - paragraph [ref=e217]: Fuel & Emissions
+            - link "Age & Mileage" [ref=e218] [cursor=pointer]:
+              - /url: /age
+              - generic [ref=e219]:
+                - img [ref=e220]
+                - paragraph [ref=e223]: Age & Mileage
+            - link "Import Origins" [ref=e224] [cursor=pointer]:
+              - /url: /origins
+              - generic [ref=e225]:
+                - img [ref=e226]
+                - paragraph [ref=e229]: Import Origins
+            - link "Analytics" [ref=e230] [cursor=pointer]:
+              - /url: /analytics
+              - generic [ref=e231]:
+                - img [ref=e232]
+                - paragraph [ref=e233]: Analytics
+            - link "Settings" [ref=e234] [cursor=pointer]:
+              - /url: /settings
+              - generic [ref=e235]:
+                - img [ref=e236]
+                - paragraph [ref=e239]: Settings
+      - generic [ref=e240]:
+        - banner [ref=e241]:
+          - paragraph [ref=e242]: Lithuanian Vehicle Fleet Analytics
+          - generic [ref=e243]:
+            - paragraph [ref=e244]: admin@example.com
+            - button "Log out" [ref=e245] [cursor=pointer]
+        - main [ref=e247]:
+          - generic [ref=e248]:
+            - paragraph [ref=e249]: Welcome, admin@example.com
+            - generic [ref=e251]:
+              - heading "Lithuanian vehicle fleet — data as of 2026-01-01" [level=1] [ref=e252]
+              - generic [ref=e253]:
+                - generic [ref=e256]:
+                  - generic [ref=e257]:
+                    - paragraph [ref=e258]: Active vehicles
+                    - paragraph [ref=e259]: 1,744,675
+                  - img [ref=e261]
+                - generic [ref=e266]:
+                  - generic [ref=e267]:
+                    - paragraph [ref=e268]: Deregistered
+                    - paragraph [ref=e269]: 588,990
+                  - img [ref=e271]
+                - generic [ref=e276]:
+                  - generic [ref=e277]:
+                    - paragraph [ref=e278]: Total ever registered
+                    - paragraph [ref=e279]: 2,333,665
+                  - img [ref=e281]
+              - generic [ref=e285]:
+                - region "Top vehicle categories" [ref=e286]:
+                  - heading "Top categories" [level=2] [ref=e288]
+                  - application [ref=e292]:
+                    - generic [ref=e337]:
+                      - generic [ref=e338]:
+                        - generic [ref=e340]: M1
+                        - generic [ref=e342]: O1
+                        - generic [ref=e344]: N3
+                        - generic [ref=e346]: N1
+                        - generic [ref=e348]: L3
+                        - generic [ref=e350]: O4
+                        - generic [ref=e352]: O2
+                        - generic [ref=e354]: L1
+                        - generic [ref=e356]: N2
+                        - generic [ref=e358]: M3
+                      - generic [ref=e359]:
+                        - generic [ref=e361]: "0"
+                        - generic [ref=e363]: 500k
+                        - generic [ref=e365]: 1.0M
+                        - generic [ref=e367]: 1.5M
+                        - generic [ref=e369]: 2.0M
+                - generic [ref=e370]:
+                  - region "Vehicle distribution by county" [ref=e371]:
+                    - heading "Counties" [level=2] [ref=e373]
+                    - application [ref=e377]:
+                      - generic [ref=e425]:
+                        - generic [ref=e426]:
+                          - generic [ref=e428]: VIL
+                          - generic [ref=e430]: KLA
+                          - generic [ref=e432]: ŠIA
+                          - generic [ref=e434]: PAN
+                          - generic [ref=e436]: ALY
+                          - generic [ref=e438]: TEL
+                          - generic [ref=e440]: UTE
+                          - generic [ref=e442]: Unknown
+                        - generic [ref=e443]:
+                          - generic [ref=e445]: "0"
+                          - generic [ref=e447]: 200k
+                          - generic [ref=e449]: 400k
+                          - generic [ref=e451]: 600k
+                          - generic [ref=e453]: 800k
+                  - region "Fuel type distribution" [ref=e454]:
+                    - heading "Fuel types" [level=2] [ref=e456]
+                    - application [ref=e460]:
+                      - generic [ref=e526]:
+                        - generic [ref=e527]:
+                          - generic [ref=e529]: "--"
+                          - generic [ref=e531]: Benzinas / Suskystintos_dujos
+                          - generic [ref=e533]: Dujos
+                          - generic [ref=e535]: Unknown
+                        - generic [ref=e536]:
+                          - generic [ref=e538]: "0"
+                          - generic [ref=e540]: 400k
+                          - generic [ref=e542]: 800k
+                          - generic [ref=e544]: 1.2M
+                          - generic [ref=e546]: 1.6M
+                  - region "Vehicle age distribution" [ref=e547]:
+                    - heading "Vehicle age" [level=2] [ref=e549]
+                    - application [ref=e553]:
+                      - generic [ref=e589]:
+                        - generic [ref=e590]:
+                          - generic [ref=e592]: <3 yrs
+                          - generic [ref=e594]: 3-5
+                          - generic [ref=e596]: 6-10
+                          - generic [ref=e598]: 11-15
+                          - generic [ref=e600]: 16-20
+                          - generic [ref=e602]: ">20"
+                          - generic [ref=e604]: unknown
+                        - generic [ref=e605]:
+                          - generic [ref=e607]: "0"
+                          - generic [ref=e609]: 200k
+                          - generic [ref=e611]: 400k
+                          - generic [ref=e613]: 600k
+                          - generic [ref=e615]: 800k
+                  - region "Vehicle distribution by owner type" [ref=e616]:
+                    - heading "Owner type" [level=2] [ref=e618]
+                    - generic [ref=e621]:
+                      - list [ref=e623]:
+                        - listitem [ref=e624]:
+                          - img "Fizinis legend icon" [ref=e625]
+                          - text: Fizinis
+                        - listitem [ref=e627]:
+                          - img "Juridinis legend icon" [ref=e628]
+                          - text: Juridinis
+                      - application [ref=e630]
+                  - region "Vehicle powertrain mix" [ref=e640]:
+                    - heading "Powertrain mix" [level=2] [ref=e642]
+                    - generic [ref=e645]:
+                      - list [ref=e647]:
+                        - listitem [ref=e648]:
+                          - img "BEV legend icon" [ref=e649]
+                          - text: BEV
+                        - listitem [ref=e651]:
+                          - img "Hybrid legend icon" [ref=e652]
+                          - text: Hybrid
+                        - listitem [ref=e654]:
+                          - img "ICE legend icon" [ref=e655]
+                          - text: ICE
+                        - listitem [ref=e657]:
+                          - img "Unknown legend icon" [ref=e658]
+                          - text: Unknown
+                      - application [ref=e660]
+                  - region "Vehicle emission-standard distribution" [ref=e676]:
+                    - heading "Emission standards" [level=2] [ref=e678]
+                    - application [ref=e682]:
+                      - generic [ref=e721]:
+                        - generic [ref=e722]:
+                          - generic [ref=e724]: Euro 1
+                          - generic [ref=e726]: Euro 2
+                          - generic [ref=e728]: Euro 3
+                          - generic [ref=e730]: Euro 4
+                          - generic [ref=e732]: Euro 5
+                          - generic [ref=e734]: Euro 6
+                          - generic [ref=e736]: Other
+                          - generic [ref=e738]: Unknown
+                        - generic [ref=e739]:
+                          - generic [ref=e741]: "0"
+                          - generic [ref=e743]: 550k
+                          - generic [ref=e745]: 1.1M
+                          - generic [ref=e747]: 1.6M
+                          - generic [ref=e749]: 2.2M
+    - contentinfo:
+      - button "Open TanStack Router Devtools" [ref=e15] [cursor=pointer]:
+        - generic [ref=e16]:
+          - img [ref=e18]
+          - img [ref=e53]
+        - generic [ref=e87]: "-"
+        - generic [ref=e88]: TanStack Router
+    - generic [ref=e89]:
+      - img [ref=e91]
+      - button "Open Tanstack query devtools" [ref=e139] [cursor=pointer]:
+        - img [ref=e140]
+  - generic [ref=e750]: 550k
