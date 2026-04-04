@@ -31,9 +31,9 @@ matching :mod:`stats` helper.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
-from sqlalchemy import case, desc, func, select
+from sqlalchemy import Select, case, desc, func, select
 
 from app.modules.vehicles.models import (
     Apskritis,
@@ -52,6 +52,7 @@ if TYPE_CHECKING:
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from app.modules.vehicles.filters import BrandModelFilters
     from app.modules.vehicles.services import FuelCategory
 
 
@@ -197,9 +198,11 @@ _FUEL_CATEGORY_BUCKETS_ORDER: tuple[FuelCategory, ...] = (
 async def stats_by_fuel(
     session: AsyncSession,
     snapshot_date: date,
+    filters: BrandModelFilters | None = None,
 ) -> list[dict[str, Any]]:
     """Per-``fuel_category`` counts for ``snapshot_date``
-    (fuel-category-derivation REQ-5).
+    (fuel-category-derivation REQ-5; extended by ``dashboard-brand-model``
+    T03 for REQ-7 filter-aware support).
 
     Reshaped at fuel-category-derivation T06: the endpoint now groups by
     the 8-bucket derived ``fuel_category`` column populated by
@@ -228,6 +231,15 @@ async def stats_by_fuel(
     from the frozen ``_FUEL_CATEGORY_DESCRIPTIONS`` map) / ``count``;
     missing buckets are post-padded with ``count=0``.
 
+    ``filters`` (``dashboard-brand-model`` REQ-7): when supplied, the
+    statement is decorated by
+    :func:`app.modules.vehicles.filters._apply_brand_model_filters` so
+    every populated axis on the filter object narrows the underlying
+    fact-table SELECT BEFORE ``GROUP BY fuel_category`` runs. ``None``
+    (the legacy Fleet Overview path) skips the helper entirely and the
+    SQL emitted is byte-identical to the pre-T03 query — preserves
+    backward compatibility per spec REQ-7.
+
     Defensive: any NULL ``fuel_category`` value (theoretically
     impossible after T04's backfill since ``'unknown'`` is itself a
     bucket, not NULL) collapses into the ``'unknown'`` bucket so the
@@ -242,14 +254,37 @@ async def stats_by_fuel(
     from app.modules.vehicles.services import _FUEL_CATEGORY_DESCRIPTIONS
 
     row_count_col = func.count().label("row_count")
-    stmt = (
-        select(
-            VehicleSnapshot.fuel_category.label("fuel_category"),
-            row_count_col,
+    stmt = select(
+        VehicleSnapshot.fuel_category.label("fuel_category"),
+        row_count_col,
+    ).where(VehicleSnapshot.snapshot_date == snapshot_date)
+
+    # ``dashboard-brand-model`` REQ-7: filter-aware narrowing. The helper
+    # is a pure ``Select`` -> ``Select`` decorator (no DB I/O at import
+    # time, no module-level state mutation) — pinned by the unit test
+    # ``test_apply_filters_no_dbio_at_import`` from T01.
+    if filters is not None:
+        # Local import: keeps stats.py importable without pulling
+        # filters.py (which depends on models.py) into every consumer's
+        # import graph until a filter is actually applied.
+        from app.modules.vehicles.filters import _apply_brand_model_filters
+
+        # ``_apply_brand_model_filters`` is annotated with a tighter
+        # ``Select[tuple[VehicleSnapshot]]`` type (the canonical T01
+        # caller shape). At runtime the helper only invokes
+        # ``stmt.where(...)``, so any ``Select`` shape is acceptable —
+        # we cast through the helper's annotation to silence mypy's
+        # generic-param mismatch without weakening the helper's
+        # documented contract for other callers (T04..T07).
+        stmt = cast(
+            "Select[tuple[Any, int]]",
+            _apply_brand_model_filters(
+                cast("Select[tuple[VehicleSnapshot]]", stmt),
+                filters,
+            ),
         )
-        .where(VehicleSnapshot.snapshot_date == snapshot_date)
-        .group_by(VehicleSnapshot.fuel_category)
-    )
+
+    stmt = stmt.group_by(VehicleSnapshot.fuel_category)
 
     result = await session.execute(stmt)
     counts: dict[str, int] = dict.fromkeys(_FUEL_CATEGORY_BUCKETS_ORDER, 0)
@@ -1451,6 +1486,495 @@ async def stats_euro_by_fuel(
     return items
 
 
+# ---------------------------------------------------------------------------
+# dashboard-brand-model T04 — top-brands / top-models filter-aware
+# aggregates (REQ-3 / REQ-4). Both helpers share the same SQL shape:
+#
+#   1) GROUP BY <key columns> ORDER BY count DESC LIMIT N+1
+#       — narrowed first by ``_apply_brand_model_filters`` when ``filters``
+#       carries any populated axis (mirrors the T03 ``stats_by_fuel``
+#       precedent that locks the helper-decorator pattern in place).
+#   2) When the first query returned exactly N+1 rows we KNOW there are
+#       >N distinct keys; emit ONE additional ``SELECT SUM(c) FROM
+#       (SELECT COUNT(*) AS c ... GROUP BY <keys> ORDER BY c DESC OFFSET N)``
+#       round-trip to compute the ``Other`` bucket count. Two-round-trip
+#       approach chosen over a single-query window function for
+#       readability — both meet the spec's <500ms p95 single-filter
+#       budget at 2.4M rows because the GROUP BY result-set is small
+#       (~140 distinct brands, ~3000 distinct models). Documented as
+#       the canonical approach in
+#       ``docs/specs/dashboard-brand-model/notes.md`` § T04 notes.
+#
+# Cap constants: top-brands keeps top-20 + 1 ``Other`` (REQ-3) → query
+# LIMIT is 21. top-models keeps top-15 + 1 ``Other`` (REQ-4) → LIMIT is
+# 16. NULL-MARKE / NULL-KOMERCINIS_PAV rows are excluded (mirrors
+# ``services.list_brands`` / ``list_models`` behaviour at T02 — these
+# autocomplete-paired aggregates would surface ghost ``None`` bars
+# otherwise).
+
+_TOP_BRANDS_LIMIT: int = 20
+_TOP_MODELS_LIMIT: int = 15
+
+
+async def stats_top_brands(
+    session: AsyncSession,
+    snapshot_date: date,
+    filters: BrandModelFilters | None = None,
+) -> list[dict[str, Any]]:
+    """Per-``MARKE`` counts (top-20 + ``Other``) for ``snapshot_date``
+    (REQ-3, filter-aware).
+
+    Returns a list of dicts ``{"brand": str, "count": int}`` sorted by
+    ``count`` desc. The list contains AT MOST 21 entries (top-20 + a
+    single ``"Other"`` roll-up). When ≤20 distinct brands match the
+    optional filter, the ``"Other"`` bucket is OMITTED — the rolled-up
+    sum would be zero by construction.
+
+    NULL ``MARKE`` rows are excluded (mirrors :func:`services.list_brands`
+    at T02 — autocomplete-paired aggregate; phantom ``None`` bar is
+    confusing and not a meaningful chart category).
+
+    Round-trip count: 1 query when ≤20 distinct brands match; 2 queries
+    when >20 (the second query computes the ``Other`` bucket count).
+
+    ``filters`` (REQ-3): when supplied, the SELECT is decorated by
+    :func:`app.modules.vehicles.filters._apply_brand_model_filters` so
+    every populated axis on the filter object narrows the underlying
+    fact-table SELECT BEFORE ``GROUP BY marke`` runs. ``None`` (no
+    filter) skips the helper entirely — mirrors the T03 ``stats_by_fuel``
+    backward-compat path.
+    """
+
+    return await _top_n_with_other_bucket(
+        session,
+        snapshot_date,
+        filters,
+        keys=(VehicleSnapshot.marke,),
+        not_null_columns=(VehicleSnapshot.marke,),
+        limit=_TOP_BRANDS_LIMIT,
+        item_factory=lambda values, count: {"brand": values[0], "count": count},
+        other_factory=lambda count: {"brand": "Other", "count": count},
+    )
+
+
+async def stats_top_models(
+    session: AsyncSession,
+    snapshot_date: date,
+    filters: BrandModelFilters | None = None,
+) -> list[dict[str, Any]]:
+    """Per-``(MARKE, KOMERCINIS_PAV)`` counts (top-15 + ``Other``) for
+    ``snapshot_date`` (REQ-4, filter-aware).
+
+    Returns a list of dicts ``{"brand": str, "model": str, "count": int}``
+    sorted by ``count`` desc. The list contains AT MOST 16 entries
+    (top-15 + a single ``"Other"`` roll-up where BOTH ``brand`` and
+    ``model`` carry the literal ``"Other"``). When ≤15 distinct
+    ``(brand, model)`` pairs match the optional filter, the ``"Other"``
+    bucket is OMITTED.
+
+    Rows with NULL ``MARKE`` or ``KOMERCINIS_PAV`` are excluded (mirrors
+    :func:`services.list_models`).
+
+    Round-trip count: 1 when ≤15 distinct pairs match; 2 when >15.
+
+    ``filters`` follows the same backward-compat rule as
+    :func:`stats_top_brands`.
+    """
+
+    return await _top_n_with_other_bucket(
+        session,
+        snapshot_date,
+        filters,
+        keys=(VehicleSnapshot.marke, VehicleSnapshot.komercinis_pav),
+        not_null_columns=(VehicleSnapshot.marke, VehicleSnapshot.komercinis_pav),
+        limit=_TOP_MODELS_LIMIT,
+        item_factory=lambda values, count: {
+            "brand": values[0],
+            "model": values[1],
+            "count": count,
+        },
+        other_factory=lambda count: {
+            "brand": "Other",
+            "model": "Other",
+            "count": count,
+        },
+    )
+
+
+async def _top_n_with_other_bucket(
+    session: AsyncSession,
+    snapshot_date: date,
+    filters: BrandModelFilters | None,
+    *,
+    keys: tuple[Any, ...],
+    not_null_columns: tuple[Any, ...],
+    limit: int,
+    item_factory: Any,
+    other_factory: Any,
+) -> list[dict[str, Any]]:
+    """Shared top-N + ``Other``-bucket roll-up engine for
+    :func:`stats_top_brands` / :func:`stats_top_models`.
+
+    Two-round-trip strategy (chosen over a single-query window function
+    for readability and mypy ergonomics — see module-level T04 banner):
+
+    * Round-trip 1: ``SELECT <keys>, COUNT(*) FROM ... GROUP BY <keys>
+      ORDER BY count DESC LIMIT (limit + 1)``.
+    * Round-trip 2 (only if RT1 returned ``limit + 1`` rows): compute the
+      sum of all counts beyond rank ``limit`` for the ``Other`` bucket.
+
+    The function is intentionally module-private — it's a thin generic
+    over the two public helpers and is NOT part of the module's public
+    API. Tests cover it transitively via the two public callers.
+    """
+
+    row_count_col = func.count().label("row_count")
+    base_stmt = select(*keys, row_count_col).where(
+        VehicleSnapshot.snapshot_date == snapshot_date
+    )
+    for col in not_null_columns:
+        base_stmt = base_stmt.where(col.isnot(None))
+
+    if filters is not None:
+        from app.modules.vehicles.filters import _apply_brand_model_filters
+
+        # Same cast pattern as ``stats_by_fuel`` (T03) — the helper is
+        # annotated with the canonical ``Select[tuple[VehicleSnapshot]]``
+        # caller shape; our SELECT projects different columns. The
+        # runtime contract (``stmt.where(...)``) is generic, so the cast
+        # is documentation-only; it does not weaken the helper for other
+        # callers.
+        base_stmt = cast(
+            "Select[tuple[Any, ...]]",
+            _apply_brand_model_filters(
+                cast("Select[tuple[VehicleSnapshot]]", base_stmt),
+                filters,
+            ),
+        )
+
+    top_stmt = base_stmt.group_by(*keys).order_by(desc(row_count_col)).limit(limit + 1)
+
+    result = await session.execute(top_stmt)
+    rows = result.all()
+
+    items: list[dict[str, Any]] = []
+    if len(rows) <= limit:
+        # ≤ limit distinct keys → no ``Other`` roll-up. Return all rows
+        # in count-desc order verbatim.
+        for row in rows:
+            values = tuple(getattr(row, key.key) for key in keys)
+            items.append(item_factory(values, int(row.row_count or 0)))
+        return items
+
+    # > limit distinct keys → keep top-``limit`` rows verbatim, then
+    # compute the ``Other`` bucket via a second round-trip that sums
+    # every count beyond rank ``limit``.
+    for row in rows[:limit]:
+        values = tuple(getattr(row, key.key) for key in keys)
+        items.append(item_factory(values, int(row.row_count or 0)))
+
+    # Round-trip 2: sum of counts for keys beyond rank ``limit``.
+    # Subquery: same GROUP BY / ORDER BY shape as RT1 with OFFSET ``limit``
+    # so we only count the rolled-up brands. Filtering predicates are
+    # re-applied by re-running the helper (no shared statement reuse —
+    # ``select(...)`` instances are tied to a single ``GROUP BY`` /
+    # ``LIMIT`` configuration).
+    rest_stmt = select(*keys, row_count_col).where(
+        VehicleSnapshot.snapshot_date == snapshot_date
+    )
+    for col in not_null_columns:
+        rest_stmt = rest_stmt.where(col.isnot(None))
+    if filters is not None:
+        from app.modules.vehicles.filters import _apply_brand_model_filters
+
+        rest_stmt = cast(
+            "Select[tuple[Any, ...]]",
+            _apply_brand_model_filters(
+                cast("Select[tuple[VehicleSnapshot]]", rest_stmt),
+                filters,
+            ),
+        )
+    rest_stmt = rest_stmt.group_by(*keys).order_by(desc(row_count_col)).offset(limit)
+    rest_subq = rest_stmt.subquery()
+    sum_stmt = select(func.sum(rest_subq.c.row_count))
+    other_count = (await session.execute(sum_stmt)).scalar() or 0
+    items.append(other_factory(int(other_count)))
+
+    return items
+
+
+# ---------------------------------------------------------------------------
+# dashboard-brand-model T05 — /stats/by-year (REQ-5).
+# ---------------------------------------------------------------------------
+#
+# Per-``GAMYBOS_METAI`` counts for the resolved snapshot, projected onto
+# a FIXED 31-bucket layout:
+#
+#   * 30 individual-year labels: the strings ``str(year)`` for ``year`` in
+#     ``[snapshot_year .. snapshot_year - 29]`` (most-recent first when
+#     iterated in the response). Year-equality buckets capture every
+#     row whose ``gamybos_metai`` matches the bucket's year.
+#   * 1 ``">30 yrs"`` catch-all bucket aggregating BOTH:
+#       - NULL ``gamybos_metai`` rows (per spec: "we don't know its age,
+#         treat as old"),
+#       - rows whose ``gamybos_metai < snapshot_year - 29``.
+#
+# Single round-trip: one ``SELECT bucket_label, COUNT(*) ... GROUP BY
+# bucket_label`` query against ``vehicle_snapshots``. The bucket label is
+# projected via a SQL ``CASE`` expression mirroring the Python-side
+# 31-bucket order so the returned bucket strings are byte-identical to
+# the labels post-padding routes through. Missing-from-the-DB buckets are
+# post-padded with ``count=0`` in Python — same stable-bucket pattern as
+# :func:`stats_by_age` (7 buckets).
+#
+# Filter wiring (REQ-5 acceptance — ``brand=BMW`` narrows counts but
+# preserves the 31 buckets): when ``filters`` is non-None, the SELECT is
+# decorated by :func:`_apply_brand_model_filters` BEFORE ``GROUP BY``;
+# the post-pad step still runs, so zero-count buckets stay in the
+# response.
+#
+# Snapshot year is derived from the ``snapshot_date.year`` attribute the
+# caller already resolved. Helper does NOT call ``resolve_snapshot_date``
+# itself — that's the route layer's job (mirrors every other ``stats_*``
+# helper in this module).
+
+
+def _build_year_bucket_labels(snapshot_year: int) -> tuple[str, ...]:
+    """Return the 31-bucket label list in the response's response order
+    (most-recent year first → ``">30 yrs"`` last).
+
+    Module-private; kept testable by virtue of being importable from the
+    test module if drift surfaces. The route handler + response schema
+    do NOT call this directly — only the helper below does — so the
+    label ordering invariant lives in exactly one place.
+    """
+
+    return tuple(
+        [str(year) for year in range(snapshot_year, snapshot_year - 30, -1)] + [">30 yrs"]
+    )
+
+
+async def stats_by_year(
+    session: AsyncSession,
+    snapshot_date: date,
+    filters: BrandModelFilters | None = None,
+) -> list[dict[str, Any]]:
+    """Per-``GAMYBOS_METAI`` counts (fixed 31-bucket) for ``snapshot_date``
+    (REQ-5, filter-aware).
+
+    Returns a list of dicts ``{"year_bucket": str, "count": int}`` in the
+    FIXED 31-bucket order — 30 individual years (most-recent first) plus
+    a final ``">30 yrs"`` catch-all. Buckets with ``count == 0`` ARE
+    INCLUDED so the chart renders 31 stable slots regardless of the
+    snapshot's distribution.
+
+    NULL ``GAMYBOS_METAI`` rows AND rows with ``GAMYBOS_METAI <
+    snapshot_year - 29`` BOTH bucket into ``">30 yrs"`` per spec REQ-5.
+
+    Single round-trip: one ``SELECT bucket_label, COUNT(*) ... GROUP BY
+    bucket_label`` query against ``vehicle_snapshots``. The bucket label
+    is projected via a SQL ``CASE`` expression with one WHEN per
+    individual year (30 WHENs) plus the ``else_=">30 yrs"`` catch-all.
+
+    ``filters`` (REQ-5): when supplied, the SELECT is decorated by
+    :func:`app.modules.vehicles.filters._apply_brand_model_filters` so
+    every populated axis on the filter object narrows the underlying
+    fact-table SELECT BEFORE ``GROUP BY`` runs. The post-pad step still
+    runs, so zero-count buckets stay in the response under any filter
+    (acceptance: ``brand=BMW`` narrows counts but preserves 31 buckets).
+    """
+
+    snapshot_year = snapshot_date.year
+    labels = _build_year_bucket_labels(snapshot_year)
+
+    # Build the CASE expression: one ``WHEN gamybos_metai = <year> THEN
+    # str(<year>)`` per individual year in the 30-yr window. NULL +
+    # out-of-window rows fall through to ``else_=">30 yrs"`` because no
+    # WHEN matches NULL (SQL three-valued logic) and no WHEN matches a
+    # year < snapshot_year - 29.
+    bucket_expr = case(
+        *[
+            (VehicleSnapshot.gamybos_metai == year, str(year))
+            for year in range(snapshot_year, snapshot_year - 30, -1)
+        ],
+        else_=">30 yrs",
+    ).label("year_bucket")
+
+    row_count_col = func.count().label("row_count")
+    stmt = select(bucket_expr, row_count_col).where(
+        VehicleSnapshot.snapshot_date == snapshot_date
+    )
+
+    if filters is not None:
+        # Same cast pattern as ``stats_by_fuel`` (T03) / ``stats_top_brands``
+        # (T04) — the helper is annotated with the canonical
+        # ``Select[tuple[VehicleSnapshot]]`` caller shape; our SELECT
+        # projects different columns. The runtime contract
+        # (``stmt.where(...)``) is generic, so the cast is documentation-
+        # only; it does not weaken the helper for other callers.
+        from app.modules.vehicles.filters import _apply_brand_model_filters
+
+        stmt = cast(
+            "Select[tuple[str, int]]",
+            _apply_brand_model_filters(
+                cast("Select[tuple[VehicleSnapshot]]", stmt),
+                filters,
+            ),
+        )
+
+    stmt = stmt.group_by(bucket_expr)
+
+    result = await session.execute(stmt)
+    counts: dict[str, int] = dict.fromkeys(labels, 0)
+    for row in result.all():
+        # Defensive: only populate keys that match the spec's fixed labels.
+        # If the CASE expression ever drifts out of sync with ``labels``
+        # we'd silently lose rows; surface that as a missing-label drop
+        # here (NOT silent KeyError-style discard) by ignoring unknown
+        # labels.
+        if row.year_bucket in counts:
+            counts[row.year_bucket] = int(row.row_count or 0)
+
+    return [{"year_bucket": label, "count": counts[label]} for label in labels]
+
+
+# ---------------------------------------------------------------------------
+# dashboard-brand-model T06 — /stats/by-region (REQ-6, filter-aware).
+# ---------------------------------------------------------------------------
+#
+# Per-``APSKRITIS`` counts for the resolved snapshot. Mirrors
+# :func:`stats_by_county`'s lookup-FK shape (``LEFT JOIN`` through
+# ``apskritis``, NULL-FK rows collapse into a single ``"Unknown"`` bucket,
+# ORDER BY count desc) but layers the brand-model 7-axis
+# :class:`BrandModelFilters` narrowing on top via
+# :func:`_apply_brand_model_filters` BEFORE ``GROUP BY`` runs.
+#
+# Cannot delegate to the shared :func:`_grouped_stats_with_lookup` helper
+# directly: that helper is filter-unaware (the legacy fleet-overview
+# `/stats/by-county` does not consume `BrandModelFilters`). We open-code
+# the same SELECT shape here with the filter-decoration step inserted
+# between the base SELECT and the GROUP BY — same single-round-trip
+# property holds.
+#
+# When ``filters`` is None the SQL emitted is byte-identical to the
+# fleet-overview path's `_grouped_stats_with_lookup` query (LEFT JOIN +
+# GROUP BY + ORDER BY count desc). When ``filters`` is non-None the
+# helper decorates the SELECT before GROUP BY runs (same cast-pattern as
+# T03/T04/T05 — the canonical ``Select[tuple[VehicleSnapshot]]`` caller
+# annotation differs from the projected select shape, so we cast through
+# at the call site).
+
+
+async def stats_by_region(
+    session: AsyncSession,
+    snapshot_date: date,
+    filters: BrandModelFilters | None = None,
+) -> list[dict[str, Any]]:
+    """Per-``APSKRITIS`` counts for ``snapshot_date`` (REQ-6, filter-aware).
+
+    Returns a list of dicts ``{"apskritis_code": str,
+    "apskritis_description_en": str | None, "count": int}`` sorted by
+    ``count`` desc. Rows with NULL ``apskritis_id`` aggregate into a
+    single ``{"apskritis_code": "Unknown", "apskritis_description_en":
+    None, "count": N}`` entry — only included when N > 0.
+
+    Counties present in the ``apskritis`` lookup table but with zero
+    rows in this snapshot (after filtering) are OMITTED from the
+    response (the LEFT JOIN is rooted at ``vehicle_snapshots``, so empty
+    counties never produce a row in the GROUP BY result). This mirrors
+    :func:`stats_by_county`'s shape verbatim.
+
+    ``filters`` (REQ-6): when supplied, the SELECT is decorated by
+    :func:`app.modules.vehicles.filters._apply_brand_model_filters` so
+    every populated axis on the filter object narrows the underlying
+    fact-table SELECT BEFORE ``GROUP BY`` runs. When the ``region`` axis
+    is populated, the response collapses to the matching counties; when
+    ``None`` (no filter), the SQL emitted is byte-identical to the
+    legacy fleet-overview ``/stats/by-county`` query.
+
+    Single round-trip: one ``SELECT apskritis.code, apskritis.description_en,
+    COUNT(*) ... GROUP BY ... ORDER BY count DESC`` query against
+    ``vehicle_snapshots`` LEFT-joined to ``apskritis``.
+    """
+
+    # ALIAS ``apskritis`` for the outer LEFT JOIN so the
+    # ``_apply_brand_model_filters`` helper's EXISTS subquery (which
+    # references the unaliased ``Apskritis`` table when narrowing the
+    # ``region`` axis) does NOT auto-correlate against our outer JOIN.
+    # Without the alias, SQLAlchemy strips the inner subquery's FROM
+    # clause (auto-correlation) and emits ``InvalidRequestError: Select
+    # statement returned no FROM clauses``. Aliasing decouples the two
+    # references so the EXISTS subquery joins to its own unaliased
+    # ``apskritis`` table while our outer projection / GROUP BY uses the
+    # alias.
+    from sqlalchemy.orm import aliased
+
+    apskritis_outer = aliased(Apskritis)
+
+    # Label as ``row_count`` (NOT ``count``) so the named-tuple attribute
+    # access doesn't collide with the row's built-in ``.count()`` method
+    # — same precedent as :func:`_grouped_stats_with_lookup`.
+    row_count_col = func.count().label("row_count")
+    stmt = (
+        select(
+            apskritis_outer.code.label("code"),
+            apskritis_outer.description_en.label("description_en"),
+            row_count_col,
+        )
+        .select_from(VehicleSnapshot)
+        .outerjoin(apskritis_outer, VehicleSnapshot.apskritis_id == apskritis_outer.id)
+        .where(VehicleSnapshot.snapshot_date == snapshot_date)
+    )
+
+    if filters is not None:
+        # Same cast pattern as ``stats_by_fuel`` (T03) / ``stats_top_brands``
+        # (T04) / ``stats_by_year`` (T05) — the helper is annotated with
+        # the canonical ``Select[tuple[VehicleSnapshot]]`` caller shape;
+        # our SELECT projects different columns. The runtime contract
+        # (``stmt.where(...)``) is generic, so the cast is documentation-
+        # only; it does not weaken the helper for other callers.
+        from app.modules.vehicles.filters import _apply_brand_model_filters
+
+        stmt = cast(
+            "Select[tuple[Any, Any, int]]",
+            _apply_brand_model_filters(
+                cast("Select[tuple[VehicleSnapshot]]", stmt),
+                filters,
+            ),
+        )
+
+    stmt = stmt.group_by(apskritis_outer.code, apskritis_outer.description_en).order_by(
+        desc(row_count_col)
+    )
+
+    result = await session.execute(stmt)
+    items: list[dict[str, Any]] = []
+    for row in result.all():
+        # NULL ``code`` (i.e. the LEFT-JOIN-preserved NULL-FK rows) →
+        # collapse into the ``"Unknown"`` bucket. The GROUP BY produces
+        # at most one such row (NULL groups together in SQL), so we can
+        # rewrite it in place without further aggregation. Mirrors
+        # :func:`_grouped_stats_with_lookup`'s NULL-bucket rule verbatim.
+        bucket_count = int(row.row_count or 0)
+        if row.code is None:
+            items.append(
+                {
+                    "apskritis_code": "Unknown",
+                    "apskritis_description_en": None,
+                    "count": bucket_count,
+                }
+            )
+        else:
+            items.append(
+                {
+                    "apskritis_code": row.code,
+                    "apskritis_description_en": row.description_en,
+                    "count": bucket_count,
+                }
+            )
+    return items
+
+
 __all__ = [
     "CO2_BIN_LABELS",
     "stats_by_age",
@@ -1461,10 +1985,14 @@ __all__ = [
     "stats_by_fuel_detail",
     "stats_by_owner_type",
     "stats_by_powertrain",
+    "stats_by_region",
+    "stats_by_year",
     "stats_co2_by_county",
     "stats_co2_distribution",
     "stats_co2_total",
     "stats_euro_by_fuel",
     "stats_ev_adoption_by_year",
+    "stats_top_brands",
+    "stats_top_models",
     "stats_total",
 ]

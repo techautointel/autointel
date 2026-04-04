@@ -48,19 +48,18 @@ function buildRouter({ initialPath }: { initialPath: string }) {
     path: "/",
     component: () => null,
   })
-  const brandsRoute = createRoute({
+  // dashboard-brand-model T12 — the legacy `/brands` placeholder entry was
+  // renamed + relinked to `/brand-model` (the actual route shipped by T11
+  // of dashboard-brand-model). Mirror the new path here so `<Link
+  // to="/brand-model">` resolves in this synthetic router.
+  const brandModelRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "/brands",
+    path: "/brand-model",
     component: () => null,
   })
   const regionsRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: "/regions",
-    component: () => null,
-  })
-  const fuelRoute = createRoute({
-    getParentRoute: () => rootRoute,
-    path: "/fuel",
     component: () => null,
   })
   const fuelEmissionsRoute = createRoute({
@@ -88,17 +87,26 @@ function buildRouter({ initialPath }: { initialPath: string }) {
     path: "/settings",
     component: () => null,
   })
+  // fleet-database T11 — register the new route so `<Link to="/fleet/explore">`
+  // can resolve in this synthetic router. Mirrors `routeTree.gen.ts`'s
+  // registration of `/_layout/fleet/explore` (route file
+  // `frontend/src/routes/_layout/fleet.explore.tsx`, created in T10).
+  const fleetExploreRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/fleet/explore",
+    component: () => null,
+  })
 
   const routeTree = rootRoute.addChildren([
     indexRoute,
-    brandsRoute,
+    brandModelRoute,
     regionsRoute,
-    fuelRoute,
     fuelEmissionsRoute,
     ageRoute,
     originsRoute,
     analyticsRoute,
     settingsRoute,
+    fleetExploreRoute,
   ])
 
   const queryClient = new QueryClient({
@@ -158,30 +166,32 @@ describe("Sidebar — Fuel & Emissions dashboard entry (dashboard-fuel-emissions
 
     renderWithProviders(<RouterProvider router={router} />, { queryClient })
 
-    // There may be ≥1 link labeled "Fuel & Emissions" (a legacy placeholder
-    // pointing to /fuel may still exist). The contract for this task is that
-    // at least one of them targets the new dashboard at /fuel-emissions.
+    // After Tcleanup-1 there is exactly ONE entry labeled "Fuel & Emissions"
+    // and its href targets the new dashboard at /fuel-emissions. The legacy
+    // placeholder route has been deleted along with its route file.
     await screen.findByRole("link", { name: "Fleet Overview", ...ROLE_OPTS })
     const links = screen.getAllByRole("link", { name: "Fuel & Emissions", ...ROLE_OPTS })
-    const dashboardLink = links.find((l) => l.getAttribute("href") === "/fuel-emissions")
-    expect(dashboardLink).toBeDefined()
-    expect(dashboardLink).toBeInTheDocument()
+    expect(links).toHaveLength(1)
+    expect(links[0].getAttribute("href")).toBe("/fuel-emissions")
   })
 
-  it("places the /fuel-emissions entry directly below the 'Fleet Overview' entry", async () => {
+  it("places the /fuel-emissions entry below the 'Fleet Overview' + 'Fleet Database' entries", async () => {
     const { router, queryClient } = buildRouter({ initialPath: "/" })
 
     renderWithProviders(<RouterProvider router={router} />, { queryClient })
 
     await screen.findByRole("link", { name: "Fleet Overview", ...ROLE_OPTS })
 
-    // Walk the rendered nav in DOM order and assert the entry immediately
-    // following the Fleet Overview link is the one targeting /fuel-emissions.
+    // After fleet-database T11 the order at the top of the sidebar is:
+    //   Fleet Overview (/) → Fleet Database (/fleet/explore) → Fuel & Emissions
+    // The two "Fleet …" entries stay grouped at the top with the dashboard
+    // leading. Assert the relative DOM order of the three entries.
     const allLinks = screen.getAllByRole("link", ROLE_OPTS)
     const hrefs = allLinks.map((l) => l.getAttribute("href"))
     const fleetIdx = hrefs.indexOf("/")
     expect(fleetIdx).toBeGreaterThanOrEqual(0)
-    expect(hrefs[fleetIdx + 1]).toBe("/fuel-emissions")
+    expect(hrefs[fleetIdx + 1]).toBe("/fleet/explore")
+    expect(hrefs[fleetIdx + 2]).toBe("/fuel-emissions")
   })
 
   it("preserves the existing nav entries' labels, targets, and order around the new entry", async () => {
@@ -191,14 +201,20 @@ describe("Sidebar — Fuel & Emissions dashboard entry (dashboard-fuel-emissions
 
     await screen.findByRole("link", { name: "Fleet Overview", ...ROLE_OPTS })
 
-    // Build the expected (label, href) sequence: the pre-T10 list with the
-    // new entry spliced in directly below Fleet Overview.
+    // Build the expected (label, href) sequence: the post-Tcleanup-1 list
+    // with the new T10 entry below Fleet Overview, the legacy placeholder
+    // row removed, AND the fleet-database T11 "Fleet Database" entry
+    // inserted at index 1 (between "Fleet Overview" and "Fuel & Emissions").
+    // 9 rows total — 8 pre-T11 + 1 new entry.
     const expected: ReadonlyArray<readonly [string, string]> = [
       ["Fleet Overview", "/"],
+      ["Fleet Database", "/fleet/explore"],
       ["Fuel & Emissions", "/fuel-emissions"],
-      ["Brands & Models", "/brands"],
+      // dashboard-brand-model T12 — relabel + relink the prior placeholder
+      // `["Brands & Models", "/brands"]` to `["Brand & Model", "/brand-model"]`
+      // so it points at the dashboard-brand-model T11 route.
+      ["Brand & Model", "/brand-model"],
       ["Regions", "/regions"],
-      ["Fuel & Emissions", "/fuel"],
       ["Age & Mileage", "/age"],
       ["Import Origins", "/origins"],
       ["Analytics", "/analytics"],
@@ -256,5 +272,140 @@ describe("Sidebar — Settings entry (REQ-9)", () => {
     expect(innerFlex).not.toHaveStyle({
       fontWeight: "var(--chakra-font-weights-semibold)",
     })
+  })
+})
+
+describe("Sidebar — Fleet Database entry (fleet-database REQ-11)", () => {
+  it("renders a 'Fleet Database' link whose href resolves to /fleet/explore", async () => {
+    const { router, queryClient } = buildRouter({ initialPath: "/" })
+
+    renderWithProviders(<RouterProvider router={router} />, { queryClient })
+
+    const link = await screen.findByRole("link", {
+      name: "Fleet Database",
+      ...ROLE_OPTS,
+    })
+    expect(link).toBeInTheDocument()
+    expect(link.getAttribute("href")).toBe("/fleet/explore")
+  })
+
+  it("places the 'Fleet Database' entry immediately after 'Fleet Overview' (top of sidebar)", async () => {
+    // Decision: place "Fleet Database" at index 1 (between "Fleet Overview"
+    // and "Fuel & Emissions") so the two "Fleet …" entries sit adjacent at
+    // the top with the dashboard leading. tasks.md says "alphabetically
+    // below Fleet Overview"; literal alphabetical order would put Database
+    // ABOVE Overview ('D' < 'O'), but the visual intent is to keep the
+    // related entries grouped with the dashboard first. Documented in
+    // notes.md § "T11 notes".
+    const { router, queryClient } = buildRouter({ initialPath: "/" })
+
+    renderWithProviders(<RouterProvider router={router} />, { queryClient })
+
+    await screen.findByRole("link", { name: "Fleet Database", ...ROLE_OPTS })
+
+    const allLinks = screen.getAllByRole("link", ROLE_OPTS)
+    const hrefs = allLinks.map((l) => l.getAttribute("href"))
+    const overviewIdx = hrefs.indexOf("/")
+    expect(overviewIdx).toBeGreaterThanOrEqual(0)
+    expect(hrefs[overviewIdx + 1]).toBe("/fleet/explore")
+  })
+
+  it("renders the Fleet Database entry with active-state styling when the current route is /fleet/explore", async () => {
+    const { router, queryClient } = buildRouter({ initialPath: "/fleet/explore" })
+
+    renderWithProviders(<RouterProvider router={router} />, { queryClient })
+
+    // Same active-state convention as the Settings test: the inner Flex
+    // (the link's only direct child) carries the semibold font-weight when
+    // `currentPath === item.to`.
+    const link = await screen.findByRole("link", {
+      name: "Fleet Database",
+      ...ROLE_OPTS,
+    })
+    const innerFlex = link.firstElementChild as HTMLElement | null
+    expect(innerFlex).not.toBeNull()
+    expect(innerFlex).toHaveStyle({
+      fontWeight: "var(--chakra-font-weights-semibold)",
+    })
+  })
+
+  it("does NOT render the Fleet Database entry with active-state styling when the current route is /", async () => {
+    const { router, queryClient } = buildRouter({ initialPath: "/" })
+
+    renderWithProviders(<RouterProvider router={router} />, { queryClient })
+
+    const link = await screen.findByRole("link", {
+      name: "Fleet Database",
+      ...ROLE_OPTS,
+    })
+    const innerFlex = link.firstElementChild as HTMLElement | null
+    expect(innerFlex).not.toBeNull()
+    expect(innerFlex).not.toHaveStyle({
+      fontWeight: "var(--chakra-font-weights-semibold)",
+    })
+  })
+
+  it("uses theme tokens (no raw hex literals) for the Fleet Database entry styling — source-level grep", async () => {
+    // Source-level discipline: the Sidebar.tsx file must not introduce any
+    // hardcoded hex colors when the new entry is added. Theme tokens only.
+    // This mirrors the token-discipline checks in
+    // ActiveFilterChips.test.tsx and AggregatePanel.test.tsx (T08, T09).
+    const fs = await import("node:fs/promises")
+    const path = await import("node:path")
+    const url = await import("node:url")
+    const here = path.dirname(url.fileURLToPath(import.meta.url))
+    const src = await fs.readFile(path.join(here, "Sidebar.tsx"), "utf8")
+    expect(src).not.toMatch(/#[0-9a-fA-F]{3,8}\b/)
+  })
+})
+
+describe("Sidebar — Brand & Model entry (dashboard-brand-model T12)", () => {
+  // T12 audits the legacy `{ label: "Brands & Models", to: "/brands" }`
+  // placeholder entry and renames + relinks it to the new dashboard route
+  // shipped by dashboard-brand-model T11. Position below "Fleet Overview"
+  // (already #2 in the array — actually #4 after fleet-database T11
+  // inserted "Fleet Database" at index 1) is preserved.
+
+  it("renders a 'Brand & Model' link whose href resolves to /brand-model (byte-exact label)", async () => {
+    const { router, queryClient } = buildRouter({ initialPath: "/" })
+
+    renderWithProviders(<RouterProvider router={router} />, { queryClient })
+
+    // Byte-exact label assertion: getByRole's `name` matcher does
+    // string-equality on the accessible name (which here equals the link's
+    // visible text content). The legacy "Brands & Models" plural label
+    // would NOT match this exact-string query.
+    const link = await screen.findByRole("link", {
+      name: "Brand & Model",
+      ...ROLE_OPTS,
+    })
+    expect(link).toBeInTheDocument()
+    expect(link.getAttribute("href")).toBe("/brand-model")
+  })
+
+  it("does NOT render a link labeled 'Brands & Models' (renamed in T12)", async () => {
+    const { router, queryClient } = buildRouter({ initialPath: "/" })
+
+    renderWithProviders(<RouterProvider router={router} />, { queryClient })
+
+    // Wait for the sidebar to render before asserting absence.
+    await screen.findByRole("link", { name: "Brand & Model", ...ROLE_OPTS })
+
+    expect(screen.queryByRole("link", { name: "Brands & Models", ...ROLE_OPTS })).toBeNull()
+  })
+
+  it("regression guard: '/' link still shows 'Fleet Overview' (fleet-overview T11)", async () => {
+    // Defensive byte-exact assertion guarding fleet-overview's own T11
+    // contract — the Sidebar entry for the index route MUST stay byte-equal
+    // to "Fleet Overview". T12 must not collaterally touch any other entry.
+    const { router, queryClient } = buildRouter({ initialPath: "/" })
+
+    renderWithProviders(<RouterProvider router={router} />, { queryClient })
+
+    const link = await screen.findByRole("link", {
+      name: "Fleet Overview",
+      ...ROLE_OPTS,
+    })
+    expect(link.getAttribute("href")).toBe("/")
   })
 })

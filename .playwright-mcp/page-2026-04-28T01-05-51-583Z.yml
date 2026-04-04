@@ -1,0 +1,10 @@
+- generic [ref=e4]:
+  - heading "Sign in" [level=2] [ref=e5]
+  - generic [ref=e7]:
+    - group [ref=e8]:
+      - generic [ref=e9]: Email
+      - textbox "Email" [ref=e10]
+    - group [ref=e11]:
+      - generic [ref=e12]: Password
+      - textbox "Password" [ref=e13]
+    - button "Sign in" [ref=e14] [cursor=pointer]

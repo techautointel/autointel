@@ -1,0 +1,242 @@
+- generic [active] [ref=e1]:
+  - generic [ref=e2]:
+    - generic [ref=e3]:
+      - navigation "Primary" [ref=e4]:
+        - generic [ref=e5]:
+          - img "AutoIntel.lt" [ref=e7]
+          - generic [ref=e8]:
+            - link "Fleet Overview" [ref=e9] [cursor=pointer]:
+              - /url: /
+              - generic [ref=e10]:
+                - img [ref=e11]
+                - paragraph [ref=e14]: Fleet Overview
+            - link "Fuel & Emissions" [ref=e15] [cursor=pointer]:
+              - /url: /fuel-emissions
+              - generic [ref=e16]:
+                - img [ref=e17]
+                - paragraph [ref=e19]: Fuel & Emissions
+            - link "Brands & Models" [ref=e20] [cursor=pointer]:
+              - /url: /brands
+              - generic [ref=e21]:
+                - img [ref=e22]
+                - paragraph [ref=e27]: Brands & Models
+            - link "Regions" [ref=e28] [cursor=pointer]:
+              - /url: /regions
+              - generic [ref=e29]:
+                - img [ref=e30]
+                - paragraph [ref=e32]: Regions
+            - link "Age & Mileage" [ref=e33] [cursor=pointer]:
+              - /url: /age
+              - generic [ref=e34]:
+                - img [ref=e35]
+                - paragraph [ref=e38]: Age & Mileage
+            - link "Import Origins" [ref=e39] [cursor=pointer]:
+              - /url: /origins
+              - generic [ref=e40]:
+                - img [ref=e41]
+                - paragraph [ref=e44]: Import Origins
+            - link "Analytics" [ref=e45] [cursor=pointer]:
+              - /url: /analytics
+              - generic [ref=e46]:
+                - img [ref=e47]
+                - paragraph [ref=e48]: Analytics
+            - link "Settings" [ref=e49] [cursor=pointer]:
+              - /url: /settings
+              - generic [ref=e50]:
+                - img [ref=e51]
+                - paragraph [ref=e54]: Settings
+      - generic [ref=e55]:
+        - banner [ref=e56]:
+          - paragraph [ref=e57]: Lithuanian Vehicle Fleet Analytics
+          - generic [ref=e58]:
+            - paragraph [ref=e59]: admin@example.com
+            - button "Log out" [ref=e60] [cursor=pointer]
+        - main [ref=e62]:
+          - generic [ref=e63]:
+            - paragraph [ref=e64]: Welcome, admin@example.com
+            - generic [ref=e140]:
+              - heading "Fuel & emissions — data as of 2026-01-01" [level=1] [ref=e141]
+              - region "Total fleet CO₂ proxy" [ref=e142]:
+                - generic [ref=e143]:
+                  - heading "Total fleet CO₂ proxy" [level=2] [ref=e144]
+                  - generic [ref=e145]: 168.67 t/km
+                  - paragraph [ref=e146]: Per-km proxy only — sum of catalogue CO₂ across active vehicles. Not actual emitted CO₂; we do not have annual mileage data.
+                  - paragraph [ref=e147]: Based on 1,076,963 of 1,744,675 active vehicles with catalogue CO₂.
+              - generic [ref=e149]:
+                - region "Fuel type distribution" [ref=e150]:
+                  - heading "Fuel type distribution" [level=2] [ref=e152]
+                  - application [ref=e156]:
+                    - generic [ref=e222]:
+                      - generic [ref=e223]:
+                        - generic [ref=e225]: "--"
+                        - generic [ref=e227]: Dyzelinas
+                        - generic [ref=e229]: Benzinas
+                        - generic [ref=e231]: Benzinas / Dujos
+                        - generic [ref=e233]: Benzinas / Elektra
+                        - generic [ref=e235]: Elektra
+                        - generic [ref=e237]: Benzinas /Suskystintos_dujos
+                        - generic [ref=e239]: Benzinas / Elektra / Dujos
+                        - generic [ref=e241]: Dyzelinas / Elektra
+                        - generic [ref=e243]: Benzinas / Etanolis
+                        - generic [ref=e245]: Benzinas / Gamtinės_dujos
+                        - generic [ref=e247]: Gamtinės_dujos
+                        - generic [ref=e249]: Dujos
+                        - generic [ref=e251]: Benzinas / Etanolis / Dujos
+                        - generic [ref=e253]: Dyzelinas / Dujos
+                        - generic [ref=e255]: Gamtinės_dujos / Elektra
+                        - generic [ref=e257]: Unknown
+                      - generic [ref=e258]:
+                        - generic [ref=e260]: "0"
+                        - generic [ref=e262]: "400000"
+                        - generic [ref=e264]: "800000"
+                        - generic [ref=e266]: "1200000"
+                        - generic [ref=e268]: "1600000"
+                - region "EV and hybrid adoption by year" [ref=e269]:
+                  - heading "EV and hybrid adoption by year" [level=2] [ref=e271]
+                  - generic [ref=e272]:
+                    - application [ref=e275]:
+                      - generic [ref=e293]:
+                        - generic [ref=e294]:
+                          - generic [ref=e296]: "2012"
+                          - generic [ref=e298]: "2013"
+                          - generic [ref=e300]: "2014"
+                          - generic [ref=e302]: "2015"
+                          - generic [ref=e304]: "2016"
+                          - generic [ref=e306]: "2017"
+                          - generic [ref=e308]: "2018"
+                          - generic [ref=e310]: "2019"
+                          - generic [ref=e312]: "2020"
+                          - generic [ref=e314]: "2021"
+                          - generic [ref=e316]: "2022"
+                          - generic [ref=e318]: "2023"
+                          - generic [ref=e320]: "2024"
+                          - generic [ref=e322]: "2025"
+                          - generic [ref=e324]: "2026"
+                        - generic [ref=e325]:
+                          - generic [ref=e327]: "0"
+                          - generic [ref=e329]: "8500"
+                          - generic [ref=e331]: "17000"
+                          - generic [ref=e333]: "25500"
+                          - generic [ref=e335]: "34000"
+                    - generic [ref=e336]:
+                      - paragraph [ref=e339]: BEV
+                      - paragraph [ref=e342]: Hybrid
+                - region "Emission standard distribution" [ref=e343]:
+                  - heading "Emission standard distribution" [level=2] [ref=e345]
+                  - application [ref=e349]:
+                    - generic [ref=e388]:
+                      - generic [ref=e389]:
+                        - generic [ref=e391]: Euro 1
+                        - generic [ref=e393]: Euro 2
+                        - generic [ref=e395]: Euro 3
+                        - generic [ref=e397]: Euro 4
+                        - generic [ref=e399]: Euro 5
+                        - generic [ref=e401]: Euro 6
+                        - generic [ref=e403]: Other
+                        - generic [ref=e405]: Unknown
+                      - generic [ref=e406]:
+                        - generic [ref=e408]: "0"
+                        - generic [ref=e410]: "550000"
+                        - generic [ref=e412]: "1100000"
+                        - generic [ref=e414]: "1650000"
+                        - generic [ref=e416]: "2200000"
+                - region "CO₂ distribution" [ref=e417]:
+                  - heading "CO₂ distribution" [level=2] [ref=e419]
+                  - application [ref=e423]:
+                    - generic [ref=e504]:
+                      - generic [ref=e505]:
+                        - generic [ref=e507]: 0–19
+                        - generic [ref=e509]: 20–39
+                        - generic [ref=e511]: 40–59
+                        - generic [ref=e513]: 60–79
+                        - generic [ref=e515]: 80–99
+                        - generic [ref=e517]: 100–119
+                        - generic [ref=e519]: 120–139
+                        - generic [ref=e521]: 140–159
+                        - generic [ref=e523]: 160–179
+                        - generic [ref=e525]: 180–199
+                        - generic [ref=e527]: 200–219
+                        - generic [ref=e529]: 220–239
+                        - generic [ref=e531]: 240–259
+                        - generic [ref=e533]: 260–279
+                        - generic [ref=e535]: 280–299
+                        - generic [ref=e537]: 300–319
+                        - generic [ref=e539]: 320–339
+                        - generic [ref=e541]: 340–359
+                        - generic [ref=e543]: 360–379
+                        - generic [ref=e545]: 380–399
+                        - generic [ref=e547]: 400+
+                        - generic [ref=e549]: Unknown
+                      - generic [ref=e550]:
+                        - generic [ref=e552]: "0"
+                        - generic [ref=e554]: "300000"
+                        - generic [ref=e556]: "600000"
+                        - generic [ref=e558]: "900000"
+                        - generic [ref=e560]: "1200000"
+                - region "Average CO₂ by county" [ref=e561]:
+                  - heading "Average CO₂ by county" [level=2] [ref=e563]
+                  - application [ref=e567]:
+                    - generic [ref=e621]:
+                      - generic [ref=e622]:
+                        - generic [ref=e624]: "0"
+                        - generic [ref=e626]: "50"
+                        - generic [ref=e628]: "100"
+                        - generic [ref=e630]: "200"
+                      - generic [ref=e631]:
+                        - generic [ref=e633]: "- Č"
+                        - generic [ref=e635]: Unknown
+                        - generic [ref=e637]: TEL
+                        - generic [ref=e639]: MAR
+                        - generic [ref=e641]: TAU
+                        - generic [ref=e643]: KLA
+                        - generic [ref=e645]: VIL
+                - region "Euro standard by fuel type" [ref=e646]:
+                  - heading "Euro standard by fuel type" [level=2] [ref=e648]
+                  - generic [ref=e649]:
+                    - application [ref=e652]:
+                      - generic [ref=e802]:
+                        - generic [ref=e803]:
+                          - generic [ref=e805]: "--"
+                          - generic [ref=e807]: Benzinas
+                          - generic [ref=e809]: Benzinas / Dujos
+                          - generic [ref=e811]: Benzinas / Elektra
+                          - generic [ref=e813]: Benzinas / Elektra / Dujos
+                          - generic [ref=e815]: Benzinas / Etanolis
+                          - generic [ref=e817]: Benzinas / Etanolis / Dujos
+                          - generic [ref=e819]: Benzinas / Gamtinės_dujos
+                          - generic [ref=e821]: Benzinas /Suskystintos_dujos
+                          - generic [ref=e823]: Dujos
+                          - generic [ref=e825]: Dyzelinas
+                          - generic [ref=e827]: Dyzelinas / Dujos
+                          - generic [ref=e829]: Dyzelinas / Elektra
+                          - generic [ref=e831]: Elektra
+                          - generic [ref=e833]: Gamtinės_dujos
+                          - generic [ref=e835]: Gamtinės_dujos / Elektra
+                          - generic [ref=e837]: Unknown
+                        - generic [ref=e838]:
+                          - generic [ref=e840]: "0"
+                          - generic [ref=e842]: "400000"
+                          - generic [ref=e844]: "800000"
+                          - generic [ref=e846]: "1200000"
+                          - generic [ref=e848]: "1600000"
+                    - generic [ref=e849]:
+                      - paragraph [ref=e852]: Euro 1
+                      - paragraph [ref=e855]: Euro 2
+                      - paragraph [ref=e858]: Euro 3
+                      - paragraph [ref=e861]: Euro 4
+                      - paragraph [ref=e864]: Euro 5
+                      - paragraph [ref=e867]: Euro 6
+                      - paragraph [ref=e870]: Other
+                      - paragraph [ref=e873]: Unknown
+    - contentinfo:
+      - button "Open TanStack Router Devtools" [ref=e66] [cursor=pointer]:
+        - generic [ref=e67]:
+          - img [ref=e69]
+          - img [ref=e104]
+        - generic [ref=e138]: "-"
+        - generic [ref=e139]: TanStack Router
+    - generic [ref=e874]:
+      - img [ref=e876]
+      - button "Open Tanstack query devtools" [ref=e924] [cursor=pointer]:
+        - img [ref=e925]
+  - generic [ref=e973]: "- Č"

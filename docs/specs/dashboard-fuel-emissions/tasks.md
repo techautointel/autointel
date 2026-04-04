@@ -471,7 +471,7 @@
 
 ## T11 — Frontend: integration flow test (populated + empty paths)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/routes/_layout/-fuel-emissions-flow.test.tsx` (new — `-` prefix mandatory)
 - **Depends**: T10
@@ -511,6 +511,21 @@
     `/snapshots/latest` 404 → assert empty-state copy in DOM AND
     no `/stats/*` request was issued (`vi.spyOn(global, "fetch")`),
     **including** the sibling-owned `/by-emission-standard`.
+
+## Tcleanup-1 — Frontend: delete legacy `/fuel` placeholder route + sidebar entry
+
+- **Status**: ✅ done
+- **Boundary**:
+  - `frontend/src/components/Common/Sidebar.tsx`
+  - `frontend/src/components/Common/Sidebar.test.tsx`
+  - `frontend/src/routes/_layout/fuel.tsx` (DELETE)
+- **Depends**: T10
+- **Accept**:
+  - `cd frontend && npx vitest run src/components/Common/Sidebar.test.tsx` green
+  - `cd frontend && grep -r "/fuel\b" src/ --include="*.tsx" --include="*.ts" | grep -v "/fuel-emissions" | grep -v routeTree.gen.ts` returns no matches
+  - `make check-frontend` green
+  - Sidebar renders only ONE entry labeled "Fuel & Emissions", pointing to `/fuel-emissions`
+- **Description**: T10 surfaced a duplicate-label issue: the sidebar has TWO entries labeled "Fuel & Emissions" (new dashboard at `/fuel-emissions`, legacy stub at `/fuel`). Remove the legacy entry from `Sidebar.tsx`, drop the `FiZap` import (now unused), delete `frontend/src/routes/_layout/fuel.tsx`, and update `Sidebar.test.tsx` to drop the `/fuel` route stub from `buildRouter()` and the legacy row from the byte-exact 9-row sequence assertion (now 8 rows). `routeTree.gen.ts` regenerates automatically on the next vite/vitest run.
 
 ## T12 — qa-engineer browser-probe (two-pass: populated + empty) per REQ-15
 
@@ -619,6 +634,39 @@ Appended by implementer/debugger/qa-engineer. One section per task.
 ### T12 notes
 
 - (empty)
+
+---
+
+### Tdesign-1 — Apply design-review fixes (iteration 1)
+
+- **Status**: ✅ done
+- **Boundary**:
+  - `frontend/src/components/FuelEmissions/FuelDetailChart.tsx`
+  - `frontend/src/components/FuelEmissions/FuelDetailChart.test.tsx`
+  - `frontend/src/components/FuelEmissions/EvAdoptionChart.tsx`
+  - `frontend/src/components/FuelEmissions/EvAdoptionChart.test.tsx`
+  - `frontend/src/components/FuelEmissions/EmissionStandardChart.tsx`
+  - `frontend/src/components/FuelEmissions/EmissionStandardChart.test.tsx`
+  - `frontend/src/components/FuelEmissions/Co2DistributionChart.tsx`
+  - `frontend/src/components/FuelEmissions/Co2DistributionChart.test.tsx`
+  - `frontend/src/components/FuelEmissions/Co2ByCountyChart.tsx`
+  - `frontend/src/components/FuelEmissions/Co2ByCountyChart.test.tsx`
+  - `frontend/src/components/FuelEmissions/EuroByFuelChart.tsx`
+  - `frontend/src/components/FuelEmissions/EuroByFuelChart.test.tsx`
+  - `frontend/src/routes/_layout/fuel-emissions.tsx`
+- **Depends**: T11
+- **Accept**: `make check-frontend` green AND a re-run of design-reviewer no longer flags the same items.
+- **Description**: Apply the 7 fixes from `docs/specs/dashboard-fuel-emissions/design-review.md` (iteration 1). Do NOT refactor beyond them.
+
+  1. **Y-axis tick clipping** (5 charts: FuelDetail, EvAdoption, Co2Distribution, Co2ByCounty, EuroByFuel) — Y-axis labels cut off at left card edge at production data scales (`1,200,000` reads as `200000`). Bump `<BarChart margin={{...left: 12, ...}}>`, set `<YAxis width={64}>`, add a compact-number tickFormatter outputting `1.2M / 550k / 0` (e.g. `Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 })`).
+  2. **X-axis label overlap on FuelDetail + EuroByFuel** — at lg-3 column width labels collide. Apply 30° rotation matching the sibling EmissionStandardChart pattern: `<XAxis angle={-30} textAnchor="end" height={50}>` + `margin.bottom={8}`.
+  3. **Co2ByCountyChart silently dropping 6/13 Y-labels** — add `<YAxis interval={0}>`, filter out dirty `apskritis_code` sentinel rows starting with `"- "`, bump `<ResponsiveContainer height={420}>`.
+  4. **EuroByFuel ui.warning palette regrade** — currently `ui.warning` orange dominates; re-grade to a gray ladder with `ui.primary` reserved for the focal Euro 6 bucket. Use existing theme tokens (no hex literals).
+  5. **Hero/full-width pattern** in route — restructure `fuel-emissions.tsx` grid into 1-row hero (TotalCo2Card full width) + 2-row charts, halving X-axis collision pressure. Use Chakra `Grid` with `templateAreas` or `SimpleGrid columns={{base:1, md:2, lg:2}}` with the hero spanning all columns.
+  6. **Recharts axis ticks at #666 instead of theme token** — hoist `const AXIS_TICK_FILL = system.token.var("colors.ui.text.secondary")` (or equivalent) and pass `tick={{ fill: AXIS_TICK_FILL }}` to every `<XAxis>` and `<YAxis>` across the 5 affected charts.
+  7. **EvAdoptionChart Hybrid cyan competes with BEV blue** — demote Hybrid line color to gray (e.g. `gray.500` via theme token). BEV stays on `ui.primary`.
+
+  Update tests where they assert visual contracts (e.g. tickFormatter outputs, axis-tick fill colors, the gray Hybrid stroke). Keep all existing byte-exact label/title/testid assertions intact.
 
 ---
 

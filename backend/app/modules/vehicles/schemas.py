@@ -35,9 +35,9 @@ from datetime import (
     date,  # noqa: TC003 — runtime-resolved via pydantic field annotation
     datetime,  # noqa: TC003 — runtime-resolved via pydantic field annotation
 )
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class SnapshotSummary(BaseModel):
@@ -208,7 +208,8 @@ class FuelStatItem(BaseModel):
 
 class StatsByFuel(BaseModel):
     """Response body of ``GET /vehicles/stats/by-fuel``
-    (fuel-category-derivation REQ-5).
+    (fuel-category-derivation REQ-5; extended by ``dashboard-brand-model``
+    T03 for REQ-7 filter-aware support).
 
     Per-``fuel_category`` counts for the resolved snapshot. The items
     list is ALWAYS 8 entries long in the FIXED bucket order
@@ -217,12 +218,25 @@ class StatsByFuel(BaseModel):
     ARE INCLUDED so the client renders a stable 8-slot chart without
     padding the response on the frontend (mirrors the ``StatsByAge`` /
     ``StatsByPowertrain`` / ``StatsByEmissionStandard`` precedents).
+
+    ``applied_filters`` (``dashboard-brand-model`` REQ-7): an OPTIONAL
+    echo of the resolved 7-axis ``BrandModelFilters`` envelope plus the
+    resolved ``snapshot_date``. Defaults to ``{}`` so the no-filter
+    Fleet Overview path remains backward-compatible — the route handler
+    ships ``response_model_exclude_defaults=True`` so the empty default
+    is OMITTED from the JSON envelope (preserves the ``set(body.keys())
+    == {"snapshot_date", "items"}`` invariant the Fleet Overview test
+    asserts byte-exact). When filters are populated, the route writes
+    the populated ``filters.model_dump(exclude_none=True)`` plus the
+    resolved ``snapshot_date`` into this field so the frontend can
+    render filter chips without a second round-trip.
     """
 
     model_config = ConfigDict(from_attributes=True)
 
     snapshot_date: date
     items: list[FuelStatItem]
+    applied_filters: dict[str, Any] = Field(default_factory=dict)
 
 
 class OwnerTypeStatItem(BaseModel):
@@ -805,8 +819,6 @@ class StatsEuroByFuel(BaseModel):
 # exclude_none=True)`` at the route layer.
 # ---------------------------------------------------------------------------
 
-from pydantic import Field  # noqa: E402
-
 from app.modules.vehicles.filters import FilterSpec  # noqa: E402
 
 
@@ -989,9 +1001,399 @@ class VehiclesQueryResponse(BaseModel):
     total_pages: int
 
 
+# ---------------------------------------------------------------------------
+# dashboard-brand-model T02 — /brands + /models lookup-endpoint schemas
+# (REQ-1 / REQ-2). Both endpoints return ``{snapshot_date, items: [...]}``
+# envelopes; ``BrandLookupRow`` carries ``(brand, count)`` and
+# ``ModelLookupRow`` carries ``(brand, model, count)`` so the autocomplete
+# UX can surface "BMW (84,231)" / "BMW · X5 (1,203)" without a second
+# round-trip. Distinct from :class:`MarkeAggregateRow` (the fleet-database
+# aggregate row) — the lookup endpoints don't share that envelope because
+# they don't carry the cross-aggregate ``Optional[...]`` shape.
+#
+# Cross-dashboard contract (per spec REQ-1 / REQ-2 acceptance):
+#
+# * ``/brands`` is sorted ASC by ``brand`` (case-insensitive) — the route
+#   handler in T02 applies ``ORDER BY LOWER(marke)`` so the JSON ordering
+#   matches the autocomplete's display order verbatim.
+# * ``/models`` is sorted ASC by ``(brand, model)`` (case-insensitive) so
+#   multi-brand autocompletes group by brand.
+# * Empty-result lists (``items: []``) are valid; the route never returns
+#   404 for "filter narrowed to zero" — 404 is reserved for the empty-DB
+#   signal (REQ-9, mirrors the rest of the ``/vehicles/*`` surface).
+# ---------------------------------------------------------------------------
+
+
+class BrandLookupRow(BaseModel):
+    """One row in :class:`BrandLookupResponse.items`
+    (``dashboard-brand-model`` REQ-1).
+
+    Fields:
+
+    * ``brand`` — ``MARKE`` value (publisher's raw make string,
+      case-preserved).
+    * ``count`` — number of rows in the resolved snapshot whose ``MARKE``
+      equals this brand (used by the autocomplete to surface
+      "BMW (84,231)").
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    brand: str
+    count: int
+
+
+class BrandLookupResponse(BaseModel):
+    """Response body of ``GET /api/v1/vehicles/brands``
+    (``dashboard-brand-model`` REQ-1).
+
+    Distinct list of ``MARKE`` values for the resolved snapshot, sorted
+    ASC by ``brand`` (case-insensitive). The list is the FULL distinct
+    set up to the ``limit`` cap (default 50, max 500 — typical
+    publisher emits ~140 brands so a single ``limit=500`` round-trip
+    is sufficient for autocomplete prefetch).
+
+    Empty-result lists (``items: []``) are valid; 404 is reserved for
+    the empty-DB signal (REQ-9, mirrors the rest of the ``/vehicles/*``
+    surface).
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    items: list[BrandLookupRow]
+
+
+class ModelLookupRow(BaseModel):
+    """One row in :class:`ModelLookupResponse.items`
+    (``dashboard-brand-model`` REQ-2).
+
+    Fields:
+
+    * ``brand`` — the ``MARKE`` value the model belongs to (echoed for
+      multi-brand autocompletes that need the full ``(brand, model)``
+      pair on each row).
+    * ``model`` — the ``KOMERCINIS_PAV`` value.
+    * ``count`` — number of rows in the resolved snapshot matching this
+      ``(brand, model)`` pair.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    brand: str
+    model: str
+    count: int
+
+
+class ModelLookupResponse(BaseModel):
+    """Response body of ``GET /api/v1/vehicles/models``
+    (``dashboard-brand-model`` REQ-2).
+
+    Distinct ``(brand, model)`` pairs for the supplied ``brand`` filter
+    (REQUIRED, repeatable), sorted ASC by ``(brand, model)``
+    (case-insensitive). ``limit`` defaults to 50, max 1000 (per-brand
+    autocomplete is well-bounded — publisher emits ~3000 distinct models
+    in total but ~30 per brand).
+
+    Empty-result lists (``items: []``) are valid; 404 is reserved for
+    the empty-DB signal.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    items: list[ModelLookupRow]
+
+
+# ---------------------------------------------------------------------------
+# dashboard-brand-model T04 — /stats/top-brands + /stats/top-models
+# (REQ-3 / REQ-4). Both schemas share the ``StatsByFuel``-style envelope
+# (filter-aware ``applied_filters`` echo with default ``{}`` so the
+# no-filter path is byte-equivalent to the legacy fleet-overview shape
+# under ``response_model_exclude_defaults=True``).
+# ---------------------------------------------------------------------------
+
+
+class TopBrandItem(BaseModel):
+    """One row in :class:`StatsTopBrands.items`
+    (``dashboard-brand-model`` REQ-3).
+
+    Fields:
+
+    * ``brand`` — the ``MARKE`` value, OR the literal ``"Other"`` for the
+      roll-up bucket emitted as the 21st row when ≥21 distinct brands
+      match the filter (the bucket aggregates counts of every brand
+      beyond rank 20 by ``count`` desc).
+    * ``count`` — number of rows in the resolved snapshot whose
+      ``MARKE`` equals this brand (or, for the ``"Other"`` row, the sum
+      of all rolled-up brand counts).
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    brand: str
+    count: int
+
+
+class StatsTopBrands(BaseModel):
+    """Response body of ``GET /api/v1/vehicles/stats/top-brands``
+    (``dashboard-brand-model`` REQ-3).
+
+    Top-N brands by row count for the resolved snapshot, optionally
+    narrowed by the 7-axis :class:`BrandModelFilters` envelope. Items
+    are sorted by ``count`` desc; the list contains AT MOST 21 entries
+    (top-20 + a single ``"Other"`` roll-up). When ≤20 distinct brands
+    match, ``"Other"`` is OMITTED (no roll-up needed).
+
+    ``applied_filters`` (REQ-3): an OPTIONAL echo of the resolved 7-axis
+    :class:`BrandModelFilters` envelope plus the resolved ``snapshot_date``.
+    Defaults to ``{}`` so the no-filter path remains backward-compatible
+    — the route handler ships ``response_model_exclude_defaults=True`` so
+    the empty default is OMITTED from the JSON envelope (preserves the
+    ``set(body.keys()) == {"snapshot_date", "items"}`` invariant). When
+    filters are populated, the route writes the populated
+    ``filters.model_dump(exclude_none=True)`` plus the resolved
+    ``snapshot_date`` so the frontend can render filter chips without a
+    second round-trip.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    items: list[TopBrandItem]
+    applied_filters: dict[str, Any] = Field(default_factory=dict)
+
+
+class TopModelItem(BaseModel):
+    """One row in :class:`StatsTopModels.items`
+    (``dashboard-brand-model`` REQ-4).
+
+    Fields:
+
+    * ``brand`` — the ``MARKE`` value, OR the literal ``"Other"`` for the
+      roll-up bucket emitted as the 16th row when ≥16 distinct
+      ``(brand, model)`` pairs match the filter.
+    * ``model`` — the ``KOMERCINIS_PAV`` value, OR the literal
+      ``"Other"`` paired with ``brand="Other"`` on the roll-up row.
+    * ``count`` — number of rows matching the ``(brand, model)`` pair
+      (or the sum of rolled-up counts for the ``"Other"`` row).
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    brand: str
+    model: str
+    count: int
+
+
+class StatsTopModels(BaseModel):
+    """Response body of ``GET /api/v1/vehicles/stats/top-models``
+    (``dashboard-brand-model`` REQ-4).
+
+    Top-N ``(brand, model)`` pairs by row count for the resolved snapshot,
+    optionally narrowed by the 7-axis :class:`BrandModelFilters`
+    envelope. Items are sorted by ``count`` desc; the list contains AT
+    MOST 16 entries (top-15 + a single ``"Other"`` roll-up where both
+    ``brand`` and ``model`` carry the literal ``"Other"``). When ≤15
+    distinct pairs match, ``"Other"`` is OMITTED.
+
+    ``applied_filters`` follows the same backward-compat rule as
+    :class:`StatsTopBrands` — default ``{}`` is excluded from the JSON
+    envelope by the route's ``response_model_exclude_defaults=True``
+    decorator argument.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    items: list[TopModelItem]
+    applied_filters: dict[str, Any] = Field(default_factory=dict)
+
+
+# ---------------------------------------------------------------------------
+# dashboard-brand-model T05 — /stats/by-year (REQ-5). Fixed 31-bucket
+# layout: 30 individual years from ``[snapshot_year - 29 .. snapshot_year]``
+# (most-recent first) plus a final ``">30 yrs"`` catch-all that aggregates
+# both NULL ``GAMYBOS_METAI`` rows AND rows with year < ``snapshot_year - 29``.
+# Mirrors the ``StatsByFuel`` envelope: ``applied_filters`` defaults to
+# ``{}`` so the no-filter path stays byte-equivalent under
+# ``response_model_exclude_defaults=True``.
+# ---------------------------------------------------------------------------
+
+
+class YearBucketItem(BaseModel):
+    """One row in :class:`StatsByYear.items`
+    (``dashboard-brand-model`` REQ-5).
+
+    Fields:
+
+    * ``year_bucket`` — the 4-digit ISO year (e.g. ``"2024"``) for one of
+      the 30 individual-year buckets, OR the literal ``">30 yrs"`` for
+      the catch-all bucket aggregating both NULL ``GAMYBOS_METAI`` rows
+      AND rows with ``GAMYBOS_METAI < snapshot_year - 29``.
+    * ``count`` — number of rows in the resolved snapshot whose
+      ``GAMYBOS_METAI`` falls into this bucket (zero-count buckets ARE
+      INCLUDED so the chart renders all 31 slots).
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    year_bucket: str
+    count: int
+
+
+class StatsByYear(BaseModel):
+    """Response body of ``GET /api/v1/vehicles/stats/by-year``
+    (``dashboard-brand-model`` REQ-5).
+
+    Per-``GAMYBOS_METAI`` counts for the resolved snapshot, grouped into
+    a fixed 31-bucket layout. Items list is ALWAYS exactly 31 entries in
+    fixed order: 30 individual years from
+    ``[snapshot_year - 29 .. snapshot_year]`` (most-recent first — so the
+    first item is the snapshot year, the 30th is ``snapshot_year - 29``)
+    plus a final ``">30 yrs"`` bucket aggregating BOTH:
+
+    * NULL ``GAMYBOS_METAI`` rows (consistent with "we don't know its
+      age, treat as old"),
+    * rows with year < ``snapshot_year - 29`` (rows older than 30 years).
+
+    Buckets with ``count == 0`` ARE INCLUDED so the bar chart renders all
+    31 slots regardless of the snapshot's distribution. This mirrors the
+    stable-bucket pattern from :class:`StatsByAge`'s 7-bucket layout (the
+    helper post-pads zero-count buckets in Python).
+
+    ``applied_filters`` follows the same backward-compat rule as
+    :class:`StatsByFuel` / :class:`StatsTopBrands` — default ``{}`` is
+    excluded from the JSON envelope by the route's
+    ``response_model_exclude_defaults=True`` decorator argument.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    items: list[YearBucketItem]
+    applied_filters: dict[str, Any] = Field(default_factory=dict)
+
+
+# ---------------------------------------------------------------------------
+# dashboard-brand-model T06 — /stats/by-region (REQ-6, filter-aware).
+# ---------------------------------------------------------------------------
+#
+# Mirrors :class:`CountyStatItem` / :class:`StatsByCounty` envelope verbatim
+# (lookup-FK shape: ``apskritis_code`` + ``apskritis_description_en`` +
+# ``count``) — but adds the ``BrandModelFilters`` ``applied_filters`` echo
+# on top so the brand-model dashboard can render filter chips without a
+# second round-trip. Default ``{}`` is excluded from the JSON envelope by
+# the route's ``response_model_exclude_defaults=True`` decorator argument
+# (mirrors :class:`StatsByFuel` / :class:`StatsByYear`).
+#
+# The cosmetic differences vs :class:`StatsByCounty`:
+#   * ``RegionStatItem`` is a separate class so docstrings carry the
+#     ``BrandModelFilters`` REQ-6 reference (vs the legacy fleet-overview
+#     REQ-5 reference). Field shapes are identical so the row payload is
+#     byte-equivalent at the wire level.
+#   * ``StatsByRegion`` declares ``applied_filters`` (StatsByCounty does
+#     not — the legacy /stats/by-county route is filter-unaware).
+
+
+class RegionStatItem(BaseModel):
+    """One row in :class:`StatsByRegion.items`
+    (``dashboard-brand-model`` REQ-6).
+
+    Lookup-FK shape mirrors :class:`CountyStatItem` exactly — same field
+    names + types so the payload is byte-equivalent at the wire level.
+    The class exists as a separate type so the docstring carries the
+    REQ-6 / brand-model dashboard context (vs the legacy fleet-overview
+    REQ-5 reference on :class:`CountyStatItem`).
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    apskritis_code: str
+    apskritis_description_en: str | None
+    count: int
+
+
+class StatsByRegion(BaseModel):
+    """Response body of ``GET /api/v1/vehicles/stats/by-region``
+    (``dashboard-brand-model`` REQ-6).
+
+    Per-``APSKRITIS`` counts for the resolved snapshot, sorted desc by
+    ``count``. Filter-aware via the 7-axis :class:`BrandModelFilters`
+    envelope (``region`` axis narrows to a single county; AND-combines
+    with other axes). NULL FK rows collapse into a single ``"Unknown"``
+    bucket only when its count > 0.
+
+    ``applied_filters`` follows the same backward-compat rule as
+    :class:`StatsByFuel` / :class:`StatsByYear` — default ``{}`` is
+    excluded from the JSON envelope by the route's
+    ``response_model_exclude_defaults=True`` decorator argument.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    items: list[RegionStatItem]
+    applied_filters: dict[str, Any] = Field(default_factory=dict)
+
+
+# ---------------------------------------------------------------------------
+# dashboard-brand-model T07 — VehicleSearchRow (REQ-8).
+#
+# Element of ``Page[VehicleSearchRow]`` returned by
+# ``GET /api/v1/vehicles/search``. The 7 result-table columns specified in
+# spec REQ-8 (``MARKE``, ``KOMERCINIS_PAV``, ``GAMYBOS_METAI``,
+# ``DEGALAI``, ``APSKRITIS``, ``RIDA``, ``DAE_STATUSAS``) are projected
+# alongside the resolved ``snapshot_date`` so the frontend's results
+# table renders without additional round-trips. Lookup-table FKs are
+# joined and projected as ``*_code`` strings (consistent with the Top-N
+# aggregates).
+# ---------------------------------------------------------------------------
+
+
+class VehicleSearchRow(BaseModel):
+    """One row in ``Page[VehicleSearchRow]`` for ``GET /vehicles/search``
+    (``dashboard-brand-model`` REQ-8).
+
+    Fields map 1:1 to the dashboard's 7 result-table columns plus the
+    resolved ``snapshot_date`` (constant per request, kept on the row so
+    the frontend's table renderer doesn't need to thread it separately):
+
+    * ``snapshot_date`` — the resolved snapshot date.
+    * ``marke`` — the row's ``MARKE`` (publisher's brand). Always
+      populated (``MARKE`` is never NULL in practice; spec keeps it
+      ``str`` not ``str | None``).
+    * ``komercinis_pav`` — the row's commercial model name. Nullable
+      (publisher allows missing model names).
+    * ``gamybos_metai`` — production year (nullable per source schema).
+    * ``degalai_code`` — joined ``degalai.code`` for the row's
+      ``degalai_id`` FK; ``None`` when the FK is NULL.
+    * ``apskritis_code`` — joined ``apskritis.code`` for the row's
+      ``apskritis_id`` FK; ``None`` when the FK is NULL.
+    * ``rida`` — odometer reading (BIGINT, nullable per source schema).
+    * ``dae_statusas_code`` — joined ``dae_statusas.code`` for the row's
+      ``dae_statusas_id`` FK; ``None`` when the FK is NULL.
+
+    All fields are read-only — this schema has NO companion write-model.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    marke: str
+    komercinis_pav: str | None
+    gamybos_metai: int | None
+    degalai_code: str | None
+    apskritis_code: str | None
+    rida: int | None
+    dae_statusas_code: str | None
+
+
 __all__ = [
     "AgeStatItem",
     "ApskritisAggregateRow",
+    "BrandLookupResponse",
+    "BrandLookupRow",
     "CategoryStatItem",
     "Co2BinItem",
     "Co2ByCountyItem",
@@ -1007,8 +1409,11 @@ __all__ = [
     "LatestSnapshotPointer",
     "LookupRow",
     "MarkeAggregateRow",
+    "ModelLookupResponse",
+    "ModelLookupRow",
     "OwnerTypeStatItem",
     "PowertrainStatItem",
+    "RegionStatItem",
     "SnapshotSummary",
     "StatsByAge",
     "StatsByCategory",
@@ -1018,13 +1423,21 @@ __all__ = [
     "StatsByFuelDetail",
     "StatsByOwnerType",
     "StatsByPowertrain",
+    "StatsByRegion",
+    "StatsByYear",
     "StatsCo2ByCounty",
     "StatsCo2Distribution",
     "StatsCo2Total",
     "StatsEuroByFuel",
     "StatsEvAdoptionByYear",
+    "StatsTopBrands",
+    "StatsTopModels",
     "StatsTotal",
+    "TopBrandItem",
+    "TopModelItem",
     "VehicleRow",
+    "VehicleSearchRow",
     "VehiclesQueryRequest",
     "VehiclesQueryResponse",
+    "YearBucketItem",
 ]

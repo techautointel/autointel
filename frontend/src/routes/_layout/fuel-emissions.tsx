@@ -204,15 +204,25 @@ export function FuelEmissionsPage() {
         <TotalCo2Card data={co2Total} />
 
         <Box>
-          <SimpleGrid columns={{ base: 1, md: 2, lg: 3 }} gap={4}>
-            {/* REQ-10 fixed widget order */}
-            <FuelDetailChart data={statsByFuelDetailQuery.data?.items ?? []} />
-            <EvAdoptionChart data={statsEvAdoptionQuery.data?.items ?? []} />
-            <EmissionStandardChart />
+          {/*
+            Hero/full-width layout (design-review iter 1, fix #5 / rubric §11 #2).
+            The two most data-dense charts (`Co2DistributionChart` with 22 bins,
+            `EuroByFuelChart` with 17×8 = 136 cells) get full-width hero slots
+            so they have ~870px instead of ~426px to render their X-axis labels
+            and bar widths cleanly. The remaining four charts tile in a 2-col
+            grid below the hero.
+          */}
+          <VStack align="stretch" gap={4}>
+            {/* Hero: most data-dense — full width */}
             <Co2DistributionChart data={statsCo2DistributionQuery.data?.items ?? []} />
-            <Co2ByCountyChart data={statsCo2ByCountyQuery.data?.items ?? []} />
+            <SimpleGrid columns={{ base: 1, lg: 2 }} gap={4}>
+              <FuelDetailChart data={statsByFuelDetailQuery.data?.items ?? []} />
+              <EvAdoptionChart data={statsEvAdoptionQuery.data?.items ?? []} />
+              <EmissionStandardChart />
+              <Co2ByCountyChart data={statsCo2ByCountyQuery.data?.items ?? []} />
+            </SimpleGrid>
             <EuroByFuelChart data={statsEuroByFuelQuery.data?.items ?? []} />
-          </SimpleGrid>
+          </VStack>
         </Box>
       </VStack>
     )

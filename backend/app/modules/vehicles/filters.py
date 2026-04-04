@@ -55,14 +55,15 @@ from __future__ import annotations
 from datetime import (
     date,  # noqa: TC003 — runtime-resolved via pydantic field annotation
 )
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import sqlalchemy as sa
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.modules.vehicles.models import (
     Apskritis,
     DaeStatusas,
+    Degalai,
     KategorijaKlase,
     ValdTipas,
     VehicleSnapshot,
@@ -449,14 +450,203 @@ def build_where_clause(spec: FilterSpec) -> ColumnElement[bool]:
     return sa.and_(*predicates)
 
 
+# ---------------------------------------------------------------------------
+# dashboard-brand-model T01 — BrandModelFilters + _apply_brand_model_filters
+# ---------------------------------------------------------------------------
+#
+# Realizes ``dashboard-brand-model`` REQ-1 happy-path + REQ-9 422 boundary
+# (year inversion / list >200 / bad status). The model owns the 7 filter
+# dimensions shared by 6 endpoints (5 filter-aware aggregates +
+# ``/search``). The helper :func:`_apply_brand_model_filters` is the
+# single source of truth for filter-clause SQL emission — every
+# brand-model endpoint imports it so SQL drift between aggregates and
+# the results table is structurally impossible.
+#
+# Design (per ``docs/specs/dashboard-brand-model/design.md``
+# § "Data model" + § "Risks"):
+#
+# * Pydantic v2 BaseModel; the 7 axes match the spec's standard filter
+#   query string verbatim (key names, types, list caps).
+# * Each multi-value list is ``list[str]`` with ``Field(max_length=200)``
+#   so >200 entries raises ValidationError → FastAPI 422.
+# * ``status`` is ``Literal["T", "N"] | None`` — the 3rd 422 case.
+# * A ``@model_validator(mode="after")`` enforces year-range invertion
+#   (``year_from > year_to`` → ValueError → 422) — the lone cross-field
+#   check.
+# * The helper :func:`_apply_brand_model_filters` decorates a
+#   ``select(VehicleSnapshot)`` with one predicate per populated axis:
+#     - ``brand`` / ``model`` → direct ``MARKE`` / ``KOMERCINIS_PAV``
+#       ``IN (...)`` (text columns on the fact table).
+#     - ``year_from`` / ``year_to`` → inclusive ``GAMYBOS_METAI`` range.
+#     - ``region`` / ``fuel`` / ``owner_type`` / ``status`` → FK-keyed
+#       ``EXISTS`` subqueries against the 4 lookup tables (apskritis /
+#       degalai / vald_tipas / dae_statusas) keyed on ``code``.
+# * The ``EXISTS`` form (mirrors the existing :func:`build_where_clause`
+#   FK-dimension pattern) keeps the helper composable: callers do NOT
+#   need to add the lookup tables to their FROM list, so aggregate
+#   GROUP BY joins and ``/search`` column-projection joins are
+#   independent of filter SQL. See the design.md § "Risks" for the
+#   filter-clause-builder-drift mitigation.
+# * The helper is pure — no DB I/O, no module-level state mutation. The
+#   unit test ``test_apply_filters_no_dbio_at_import`` pins this.
+
+
+class BrandModelFilters(BaseModel):
+    """7-dimension filter-input shape for the brand-model dashboard
+    endpoints (``dashboard-brand-model`` REQ-1, REQ-9).
+
+    Used as a FastAPI ``Depends(BrandModelFilters)`` on each of the 6
+    filter-aware endpoints (5 aggregates + ``/search``). The Pydantic
+    validators are the lone 422 boundary — once a request reaches the
+    service layer the filter object is trusted.
+
+    Field-key parity with the spec's standard filter query string is
+    load-bearing; the frontend's ``lib/brand-model.ts`` queryKey
+    serialiser (T08) produces these exact key names.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    snapshot_date: date | None = None
+    brand: list[str] = Field(default_factory=list, max_length=200)
+    model: list[str] = Field(default_factory=list, max_length=200)
+    year_from: int | None = None
+    year_to: int | None = None
+    region: list[str] = Field(default_factory=list, max_length=200)
+    fuel: list[str] = Field(default_factory=list, max_length=200)
+    owner_type: list[str] = Field(default_factory=list, max_length=200)
+    status: Literal["T", "N"] | None = None
+
+    @model_validator(mode="after")
+    def _validate_year_range(self) -> BrandModelFilters:
+        """Reject inverted ``year_from > year_to`` ranges (REQ-9 #1).
+
+        Equal bounds are accepted (the single-year case). Single-sided
+        ranges (only ``year_from`` or only ``year_to`` set) skip the
+        check entirely.
+        """
+
+        if (
+            self.year_from is not None
+            and self.year_to is not None
+            and self.year_from > self.year_to
+        ):
+            msg = (
+                "year_from must be <= year_to "
+                f"(got year_from={self.year_from}, year_to={self.year_to})"
+            )
+            raise ValueError(msg)
+        return self
+
+
+# FK-keyed dimensions for ``BrandModelFilters`` — each entry pairs the
+# filter axis with its lookup model + ``vehicle_snapshots`` FK column.
+# Mirrors the shape of :data:`_FK_DIMENSIONS` (the FilterSpec analogue)
+# but covers the 4 axes ``BrandModelFilters`` actually exposes; the
+# remaining ``BrandModelFilters`` axes (``brand`` / ``model`` /
+# ``year_from`` / ``year_to``) hit direct columns on
+# ``VehicleSnapshot`` and don't need the EXISTS pattern.
+_BRAND_MODEL_FK_DIMENSIONS: dict[
+    str,
+    tuple[
+        type[_LookupBase],
+        InstrumentedAttribute[int | None],
+    ],
+] = {
+    "region": (Apskritis, VehicleSnapshot.apskritis_id),
+    "fuel": (Degalai, VehicleSnapshot.degalai_id),
+    "owner_type": (ValdTipas, VehicleSnapshot.vald_tipas_id),
+    "status": (DaeStatusas, VehicleSnapshot.dae_statusas_id),
+}
+
+
+def _apply_brand_model_filters(
+    stmt: sa.Select[tuple[VehicleSnapshot]],
+    filters: BrandModelFilters,
+) -> sa.Select[tuple[VehicleSnapshot]]:
+    """Decorate a ``select(VehicleSnapshot)`` with WHERE clauses for
+    every populated dimension on ``filters`` (REQ-1 backbone for
+    REQ-3..REQ-8).
+
+    Behaviour:
+
+    * ``brand`` (non-empty) → ``WHERE marke IN (filters.brand)``.
+    * ``model`` (non-empty) → ``WHERE komercinis_pav IN (filters.model)``.
+    * ``year_from`` / ``year_to`` (set) → inclusive
+      ``gamybos_metai`` bounds (one or both predicates emitted).
+    * ``region`` / ``fuel`` / ``owner_type`` (non-empty) → ``EXISTS``
+      scalar subquery against the corresponding lookup table joined on
+      ``vehicle_snapshots.<fk>`` and filtered by ``lookup.code IN (...)``.
+    * ``status`` (set, single-valued) → ``EXISTS`` against
+      ``dae_statusas`` joined on ``dae_statusas_id`` filtered by
+      ``code = filters.status``.
+    * Empty filter (no axis populated) → statement returned unchanged
+      (no WHERE clause added). Critical for the Fleet Overview no-filter
+      backward-compat path on ``/stats/by-fuel`` (spec REQ-7).
+
+    The function is pure — it does NOT touch a session, an engine, or
+    network. Importing this module does NOT trigger SQL emission.
+
+    The ``snapshot_date`` axis is NOT applied here — every endpoint
+    pins ``snapshot_date`` itself (via ``services.resolve_snapshot_date``)
+    BEFORE delegating to this helper. Keeping snapshot resolution out
+    of the helper means the same ``BrandModelFilters`` instance can be
+    reused across multiple snapshots if a future feature ever needs it
+    (none planned in v1).
+    """
+
+    predicates: list[ColumnElement[bool]] = []
+
+    if filters.brand:
+        predicates.append(VehicleSnapshot.marke.in_(filters.brand))
+
+    if filters.model:
+        predicates.append(VehicleSnapshot.komercinis_pav.in_(filters.model))
+
+    if filters.year_from is not None:
+        predicates.append(VehicleSnapshot.gamybos_metai >= filters.year_from)
+
+    if filters.year_to is not None:
+        predicates.append(VehicleSnapshot.gamybos_metai <= filters.year_to)
+
+    # FK-keyed dimensions: emit one EXISTS subquery per populated axis.
+    # Single-valued ``status`` is normalised to a 1-element list so the
+    # IN (...) form is uniform across all 4 axes.
+    fk_values: dict[str, list[str]] = {
+        "region": filters.region,
+        "fuel": filters.fuel,
+        "owner_type": filters.owner_type,
+        "status": [filters.status] if filters.status is not None else [],
+    }
+
+    for axis_name, values in fk_values.items():
+        if not values:
+            continue
+        lookup_model, fk_column = _BRAND_MODEL_FK_DIMENSIONS[axis_name]
+        predicates.append(
+            sa.exists(
+                sa.select(sa.literal(1))
+                .select_from(lookup_model)
+                .where(lookup_model.id == fk_column)
+                .where(lookup_model.code.in_(values))
+            )
+        )
+
+    if not predicates:
+        return stmt
+    return stmt.where(*predicates)
+
+
 __all__ = [
     "ALLOWED_FILTER_KEYS",
     "OPERATOR_REGISTRY",
+    "BrandModelFilters",
     "ContainsFilter",
     "EqFilter",
     "FilterSpec",
     "GamybosMetaiRangeFilter",
     "InFilter",
     "RangeFilter",
+    "_apply_brand_model_filters",
     "build_where_clause",
 ]

@@ -4,9 +4,9 @@
 
 ## Summary
 
-- **Features in flight**: 2 (fleet-database — plan done, impl pending; chakra-token-sweep — spec phase, obsolete)
-- **Features done**: 18 (17 prior + fuel-category-derivation)
-- **Last activity**: 2026-04-27 14:50 — `fleet-database` PLAN created 14 tasks (12 mandatory + 2 optional); single page at `/fleet/explore` with modal filter + 4-card aggregate panel + DataTable row table; single endpoint `POST /api/v1/vehicles/query` with FilterSpec + named-aggregations registry; Postgres-only (Redis deferred); risks flagged: parallel-session diff hygiene on routes/schemas/Sidebar (T01/T04/T11), `extra="forbid"` deploy-ordering, worst-case `by_marke_top_20` perf unverified (T13 optional), `contains` on `komercinis_pav` is seq-scan.
+- **Features in flight**: 1 (chakra-token-sweep — spec phase, obsolete)
+- **Features done**: 19 (18 prior + fleet-database)
+- **Last activity**: 2026-04-27 — `fleet-database` SPEC COMPLETE: all 14 tasks ✅, all 12 REQs verified by passing tests, both gates green (backend 1017/1, frontend 414/41). Worst-case query perf verified < 100ms cold / < 5ms warm against 2.33M rows. Route at `/fleet/explore`; single endpoint `POST /api/v1/vehicles/query`. No commits per memory `feedback_no_auto_commits` — user owns commit step.
 
 **Overnight summary**: two major specs shipped between 22:30 (2026-04-26) and 02:30 (2026-04-27): fleet-overview-dashboard delivered the M3 contractual milestone (Fleet Overview dashboard with 5 Recharts visualizations, browser-probe PASS); data-ingestion-tp-perf rewrote the CSV ingest pipeline using psycopg async COPY + collision-count via GROUP BY on staging + drop-and-recreate indexes pattern — confirmed by REQ-EQ to be byte-identical to the legacy loader. 22 commits total this session.
 
@@ -14,7 +14,6 @@
 
 | Feature | Phase | Task | Last update | Status |
 |---|---|---|---|---|
-| fleet-database | plan done, impl pending | — | 2026-04-27T14:50Z | 14 tasks ready (12 mandatory + 2 optional) |
 
 ## Done
 
@@ -38,11 +37,22 @@
 | data-ingestion-tp-perf | 13/13 | 2026-04-27 |
 | vehicle-age-fallback | 6/6 | 2026-04-27 |
 | fuel-category-derivation | 7/7 | 2026-04-27 |
+| fleet-database | 14/14 | 2026-04-27 |
 
 ## Log (append-only, newest first, last 50)
 
 <!-- Format: `- YYYY-MM-DDTHH:MMZ  <slug>  <task|phase>  <transition>  <note>` -->
 
+- 2026-04-27T23:55Z  fleet-database  FEATURE  DONE  14/14 tasks ✅; backend gate 1017/1, frontend gate 414/41; T13 EXPLAIN ANALYZE PASS (95.7ms cold / <5ms warm against 2.33M rows, no Seq Scan on vehicle_snapshots); per-REQ matrix verified; T14 final-gate green; no commits per memory `feedback_no_auto_commits`
+- 2026-04-27T23:30Z  fleet-database  T12  IMPL→REVIEW  reviewer ACCEPT (backend 1010/1 + frontend 414/41; per-REQ matrix appended; T10 flake didn't recur)
+- 2026-04-27T22:50Z  fleet-database  T11  IMPL→REVIEW  reviewer ACCEPT (Sidebar entry index 1, FiDatabase, /fleet/explore; 13 sidebar tests)
+- 2026-04-27T22:20Z  fleet-database  T10  IMPL→REVIEW  reviewer ACCEPT (route at /fleet/explore via dotted file convention; DataTable bypass via useQuery + Chakra Table; 6 integration tests)
+- 2026-04-27T21:30Z  fleet-database  T09  IMPL→REVIEW  reviewer ACCEPT (AggregatePanel 4-card panel, mirrors CategoryChart pattern; 15 tests)
+- 2026-04-27T20:40Z  fleet-database  T08  IMPL→REVIEW  reviewer ACCEPT (ActiveFilterChips, range-suppression at full bounds, CHIP_ORDER mirrors backend OPERATOR_REGISTRY; 22 tests)
+- 2026-04-27T19:30Z  fleet-database  T07  IMPL→REVIEW  reviewer ACCEPT (FilterModal 5 sections + every spec-locked control, Chakra v3 + tokens, key-based remount; 12 tests)
+- 2026-04-27T18:10Z  fleet-database  T06  IMPL→REVIEW  reviewer ACCEPT (URL ↔ FilterSpec codec, all 14 dimensions match OPERATOR_REGISTRY, encodeURIComponent for CSV-with-commas; 64 tests)
+- 2026-04-27T17:30Z  fleet-database  T05  IMPL→REVIEW  reviewer ACCEPT (lib/fleet.ts typed query-options client; 24 tests; FleetUnauthorizedError = AuthUnauthorizedError reuse)
+- 2026-04-27T16:50Z  fleet-database  T04  REVIEW  reviewer ACCEPT (POST /vehicles/query route; 10 tests; byte-exact 404 body matches /stats/* precedent; sort-axis whitelist deferred per option-3)
 - 2026-04-27T14:50Z  fleet-database  PLAN  created  14 tasks (12 mandatory + 2 optional T13 perf-check + T14 final-gate); single page /fleet/explore + single endpoint POST /api/v1/vehicles/query w/ FilterSpec + named-aggregations registry; Postgres-only (Redis-ready interface, no wiring); modal popup UI; risks=parallel-session diff hygiene on T01/T04/T11
 - 2026-04-27T14:39Z  fleet-database  SPEC  created  12 REQs, 0 open questions; canonical "Fleet Database" page realizing roadmap QB-1; reuses <DataTable> primitive + fuel_category column
 - 2026-04-27T13:30Z  fuel-category-derivation  FEATURE  DONE  7/7 tasks ✅; 8-bucket fuel_category derivation (no_engine/electric/hybrid/diesel/petrol/petrol_gas/ice_unspecified/unknown) with companion fuel_category_source column; Alembic migration f4f825345ec7 applied + backfilled 2.33M rows in 10m 34s; /stats/by-fuel reshaped to use fuel_category instead of degalai_id; distribution=ice_unspecified 1.03M / diesel 627k / no_engine 236k / petrol 222k / hybrid 121k / petrol_gas 54k / electric 26k / unknown 17.5k
@@ -163,3 +173,90 @@
 - 2026-04-27T13:13Z  dashboard-fuel-emissions  T09  IMPL  invoking implementer (route shell + frozen UI strings + state-machine)
 - 2026-04-27T13:25Z  dashboard-fuel-emissions  T09  IMPL→REVIEW  reviewer ACCEPT (6 state-machine tests, 255 frontend gate)
 - 2026-04-27T13:25Z  dashboard-fuel-emissions  T10  IMPL  invoking implementer (sidebar entry)
+- 2026-04-27T13:35Z  dashboard-fuel-emissions  T10  IMPL→REVIEW  reviewer ACCEPT (8 sidebar tests, 258 frontend gate; duplicate Fuel & Emissions label flagged)
+- 2026-04-27T13:35Z  dashboard-fuel-emissions  Tcleanup-1  IMPL  invoking implementer (delete legacy /fuel placeholder)
+- 2026-04-27T13:41Z  dashboard-fuel-emissions  Tcleanup-1  IMPL  legacy /fuel removed; 8 sidebar tests, 258 frontend gate
+- 2026-04-27T13:41Z  dashboard-fuel-emissions  T11  IMPL  invoking implementer (integration flow test)
+- 2026-04-27T13:55Z  dashboard-fuel-emissions  T11  IMPL→REVIEW  reviewer ACCEPT (2 integration tests, 260 frontend, 941 backend gates green)
+- 2026-04-27T13:55Z  dashboard-fuel-emissions  T12+QA  QA  invoking qa-engineer (Pass 1 populated only; Pass 2 deferred to T11 integration coverage to preserve dev DB)
+- 2026-04-27T13:59Z  dashboard-fuel-emissions  T12+QA  QA  PASS — Pass 1 populated (8 fetches all 200, byte-exact strings); Pass 2 deferred (T11 covers, dev DB preserved)
+- 2026-04-27T13:59Z  dashboard-fuel-emissions  ALL  DESIGN-REVIEW  invoking design-reviewer iter=1
+- 2026-04-27T14:07Z  dashboard-fuel-emissions  ALL  DESIGN-REVIEW  NEEDS-WORK 7 fixes (iter 1)
+- 2026-04-27T14:07Z  dashboard-fuel-emissions  Tdesign-1  IMPL  invoking implementer (7 design fixes)
+- 2026-04-27T14:09Z  dashboard-fuel-emissions  Tdesign-1  PAUSED  user halted implementer invocation; restart pending; tasks.md has Tdesign-1 ⬜ pending with 7 design fixes
+- 2026-04-27T14:09Z  CHAIN  PAUSED  1/6 specs DONE (fleet-overview-emissions-widgets); 1/6 in-flight (dashboard-fuel-emissions Tdesign-1 ⬜); 4/6 plan-ready not-started (DB-2 brand-model · DB-3 regional · DB-5 age-mileage · DB-6 import-origins)
+- 2026-04-27T14:25Z  dashboard-fuel-emissions  Tdesign-1  IMPL  RESUMING — implementer re-invoked; boundary expanded by 2 files (EmissionStandardChart.tsx + .test.tsx for fixes 1 & 6); 7 design fixes scoped
+- 2026-04-27T15:10Z  dashboard-fuel-emissions  Tdesign-1  IMPL  done — 7 fixes across 13 files; 5 new tests; make check-frontend green (353 tests); EvAdoptionChart partial from rate-limited attempt 1 verified intact
+- 2026-04-27T15:25Z  dashboard-fuel-emissions  Tdesign-1  IMPL→REVIEW  reviewer ACCEPT (7/7 fixes verified, 353 tests, fuel-emissions-flow 2/2)
+- 2026-04-27T15:25Z  dashboard-fuel-emissions  ALL  DESIGN-REVIEW  invoking design-reviewer iter=2 (cap)
+- 2026-04-27T15:50Z  dashboard-fuel-emissions  ALL  DESIGN-REVIEW CAPPED  NEEDS-WORK iter 2 — 6/7 fixes ✅ resolved, 1 partial (Fix 2 still has FuelDetail/EuroByFuel overlap at lg-2 width); 5 human-follow-up findings; axe=0, console=0, all HTTP=200
+- 2026-04-27T15:50Z  dashboard-fuel-emissions  LOOP  DONE  12 tasks + Tcleanup-1 + Tdesign-1; design-review CAPPED iter 2 with 5 human follow-ups
+- 2026-04-27T15:50Z  CHAIN  PROGRESS  2/6 specs DONE (fleet-overview-emissions-widgets, dashboard-fuel-emissions); 4/6 plan-ready not-started (DB-2 brand-model · DB-3 regional · DB-5 age-mileage · DB-6 import-origins)
+- 2026-04-27T16:00Z  CHAIN  RESUMED  user authorized "proceed with all next tasks until finished"; starting dashboard-brand-model
+- 2026-04-27T16:00Z  dashboard-brand-model  LOOP  STARTED  15 tasks (T01–T15); shares /stats/by-fuel hot-spot with sibling specs
+- 2026-04-27T16:00Z  dashboard-brand-model  T01  IMPL  invoking implementer (filter input model + fixture)
+- 2026-04-27T16:10Z  dashboard-brand-model  T01  IMPL  done — 37 tests, 749 backend pass; BrandModelFilters Pydantic v2 + _apply_brand_model_filters helper; 15-row fixture
+- 2026-04-27T16:10Z  dashboard-brand-model  T01  REVIEW  invoking reviewer
+- 2026-04-27T16:18Z  dashboard-brand-model  T01  IMPL→REVIEW  reviewer ACCEPT (978 backend pass, additive diff verified)
+- 2026-04-27T16:18Z  dashboard-brand-model  T02  IMPL  invoking implementer (/brands + /models lookup endpoints)
+- 2026-04-27T16:30Z  dashboard-brand-model  T02  IMPL  done — 14 tests, 992 backend pass; 4 schemas + 2 services + 2 routes; append-only on hot-spot files
+- 2026-04-27T16:30Z  dashboard-brand-model  T02  REVIEW  invoking reviewer
+- 2026-04-27T16:42Z  dashboard-brand-model  T02  IMPL→REVIEW  reviewer ACCEPT (zero deletions on hot-spot files, 992 pass)
+- 2026-04-27T16:42Z  dashboard-brand-model  T03  IMPL  invoking implementer (filter-aware /stats/by-fuel + backward-compat regression)
+- 2026-04-27T17:00Z  dashboard-brand-model  T03  IMPL  done — 7 new tests, 16 fleet-overview regression unchanged, 999 backend pass; uses Annotated[BrandModelFilters, Query()] (not Depends), response_model_exclude_defaults=True for backward-compat
+- 2026-04-27T17:00Z  dashboard-brand-model  T03  REVIEW  invoking reviewer
+- 2026-04-27T17:18Z  dashboard-brand-model  T03  IMPL→REVIEW  reviewer ACCEPT (REQ-7 backward-compat intact, F811 fix justified)
+- 2026-04-27T17:18Z  dashboard-brand-model  T04  IMPL  invoking implementer (/stats/top-brands + /stats/top-models with Other bucket)
+- 2026-04-27T17:35Z  dashboard-brand-model  T04  IMPL  done — 10 new tests, 1010 backend pass; _top_n_with_other_bucket shared helper (2 round-trips); Other bucket inline-generated for >20 brands test
+- 2026-04-27T17:35Z  dashboard-brand-model  T04  REVIEW  invoking reviewer
+- 2026-04-27T17:50Z  dashboard-brand-model  T04  IMPL→REVIEW  reviewer ACCEPT (NULL-key handling sound, 1010 backend pass)
+- 2026-04-27T17:50Z  dashboard-brand-model  T05  IMPL  invoking implementer (/stats/by-year fixed 31-bucket)
+- 2026-04-27T18:00Z  dashboard-brand-model  T05  IMPL  done — 7 new tests, 1017 backend pass; case-when 31-bucket with else_=">30 yrs" covering NULL + out-of-window
+- 2026-04-27T18:00Z  dashboard-brand-model  T05  REVIEW  invoking reviewer
+- 2026-04-27T18:08Z  dashboard-brand-model  T05  IMPL→REVIEW  reviewer ACCEPT (NULL collapses via SQL 3VL, 1017 backend pass)
+- 2026-04-27T18:08Z  dashboard-brand-model  T06  IMPL  invoking implementer (/stats/by-region filter-aware)
+- 2026-04-27T18:20Z  dashboard-brand-model  T06  IMPL  done — 6 new tests, 1023 backend pass; aliased(Apskritis) avoids EXISTS auto-correlation strip with region filter
+- 2026-04-27T18:20Z  dashboard-brand-model  T06  REVIEW  invoking reviewer
+- 2026-04-27T18:33Z  dashboard-brand-model  T06  IMPL→REVIEW  reviewer ACCEPT (aliased Apskritis decouples auto-correlation, 1023 pass)
+- 2026-04-27T18:33Z  dashboard-brand-model  T07  IMPL  invoking implementer (/search cursor-paginated)
+- 2026-04-27T18:50Z  dashboard-brand-model  T07  IMPL  done — 12 new tests, 1035 backend pass; offset-keyed Page[T] (interpreted spec "cursor" as page 1→2 no-overlap); 3 aliased lookup joins (degalai+apskritis+dae_statusas); BrandModelSearchQuery subclass with page_size cap=50
+- 2026-04-27T18:50Z  dashboard-brand-model  T07  REVIEW  invoking reviewer
+- 2026-04-27T19:05Z  dashboard-brand-model  T07  IMPL→REVIEW  reviewer ACCEPT (offset-keyed Page is REQ-8 compatible; flagged spec/REQ-13 cursor-drift for T09 reviewer)
+- 2026-04-27T19:05Z  dashboard-brand-model  BACKEND  COMPLETE  T01–T07 ✅; 1035 backend pass; moving to frontend track T08
+- 2026-04-27T19:05Z  dashboard-brand-model  T08  IMPL  invoking implementer (frontend lib/brand-model.ts API client)
+- 2026-04-27T19:25Z  dashboard-brand-model  T08  IMPL  done — 64 tests (478 frontend total), 96.25% stmt coverage; dashboardStatsByFuelFilteredQueryOptions name disambiguation; FuelStatItem row reused from lib/dashboard
+- 2026-04-27T19:25Z  dashboard-brand-model  T08  REVIEW  invoking reviewer
+- 2026-04-27T19:35Z  dashboard-brand-model  T08  IMPL→REVIEW  reviewer ACCEPT (lib/dashboard byte-stable, multi-value URL byte-exact)
+- 2026-04-27T19:35Z  dashboard-brand-model  T09  IMPL  invoking implementer (useBrandModelFilters hook + URL search schema)
+- 2026-04-27T19:50Z  dashboard-brand-model  T09  IMPL  done — 6 tests, 484 frontend total, 89.87% stmt; flagged: T11 must wire stringifySearch: qss.encode in main.tsx or arrays JSON-encode
+- 2026-04-27T19:50Z  dashboard-brand-model  T09  REVIEW  invoking reviewer
+- 2026-04-27T20:02Z  dashboard-brand-model  T09  IMPL→REVIEW  reviewer ACCEPT (qss.encode learning captured for T11)
+- 2026-04-27T20:02Z  dashboard-brand-model  T10  IMPL  invoking implementer (6 widget components: 5 charts + ResultsTable)
+- 2026-04-27T20:25Z  dashboard-brand-model  T10  IMPL  done — 12 new files, 23 tests, 507 frontend total; ResultsTable bypasses self-fetching DataTable per fleet.explore pattern; YearChart minPointSize=1 for sparse-narrowing
+- 2026-04-27T20:25Z  dashboard-brand-model  T10  REVIEW  invoking reviewer
+- 2026-04-27T20:35Z  dashboard-brand-model  T10  IMPL→REVIEW  reviewer ACCEPT (no hex, all testids byte-exact, ResultsTable bypass justified)
+- 2026-04-27T20:35Z  dashboard-brand-model  T11  IMPL  invoking implementer (route shell + filter panel + qss.encode wiring)
+- 2026-04-27T20:55Z  dashboard-brand-model  T11  IMPL  done — 4 new files, 13 tests, 520 frontend total; 9 frozen strings hoisted; FilterPanel with debounced brand input + model-disabled-until-brand; T11 surfaced main.tsx qss.encode boundary conflict — T13/T14 will fail in prod without it
+- 2026-04-27T20:55Z  dashboard-brand-model  T11  REVIEW  invoking reviewer
+- 2026-04-27T21:10Z  dashboard-brand-model  T11  IMPL→REVIEW  reviewer ACCEPT (test-only qss.encode justified; main.tsx wiring deferred to Tcleanup-1)
+- 2026-04-27T21:10Z  dashboard-brand-model  T12  IMPL  invoking implementer (sidebar entry — relink existing /brands stub to /brand-model)
+- 2026-04-27T21:30Z  dashboard-brand-model  T12  IMPL  done — Sidebar relinked /brands → /brand-model + label rename; 3 new tests, 523 frontend total
+- 2026-04-27T21:30Z  dashboard-brand-model  T12  REVIEW  invoking reviewer
+- 2026-04-27T22:30Z  dashboard-brand-model  T12  IMPL→REVIEW  reviewer ACCEPT (clean diff; flagged: 9 flaky parallel timeouts in aggregate gate, isolated tests green)
+- 2026-04-27T22:30Z  dashboard-brand-model  Tcleanup-1  IMPL  invoking implementer (main.tsx qss.encode + qss.parse wiring)
+- 2026-04-27T23:00Z  dashboard-brand-model  Tcleanup-1  IMPL  done — main.tsx wired with parseSearchWith + qssEncode (matched test harness APIs); 523/523 tests pass; production router now matches harness contract
+- 2026-04-27T23:00Z  dashboard-brand-model  Tcleanup-1  REVIEW  invoking reviewer
+- 2026-04-27T23:08Z  dashboard-brand-model  Tcleanup-1  IMPL→REVIEW  reviewer ACCEPT (single-file surgical fix, byte-identical to test harness)
+- 2026-04-27T23:08Z  dashboard-brand-model  T13  IMPL  invoking implementer (integration flow test: URL ↔ widgets ↔ filters)
+- 2026-04-27T23:25Z  dashboard-brand-model  T13  IMPL  done — 4 flow tests, 527 frontend / 1035 backend pass; harness mirrors main.tsx qss wiring byte-identically; ALICE fixture primes currentUser to short-circuit layout fetch
+- 2026-04-27T23:25Z  dashboard-brand-model  T13  REVIEW  invoking reviewer
+- 2026-04-27T23:35Z  dashboard-brand-model  T13  IMPL→REVIEW  reviewer ACCEPT (4 flow tests verified, URL contract end-to-end)
+- 2026-04-27T23:35Z  dashboard-brand-model  T14+QA  QA  invoking qa-engineer (Pass 1 populated only; Pass 2 deferred to T13 integration coverage to preserve dev DB)
+- 2026-04-27T23:48Z  dashboard-brand-model  T14+QA  QA  PASS — Pass 1 populated (8 fetches all 200, byte-exact strings, model-disabled-until-brand verified, URL↔filter mirror works); Pass 2 deferred to T13 (dev DB preserved, 2.33M rows)
+- 2026-04-27T23:48Z  dashboard-brand-model  T15  IMPL  invoking implementer (backend e2e integration test covering all REQs)
+- 2026-04-28T00:10Z  dashboard-brand-model  T15  IMPL  done — 32 new e2e tests (1 walkthrough + 8 empty-DB params + 23 422 matrix); 1067 backend pass; FleetDatabase FilterModal flake reproduces in baseline (out of T15 scope)
+- 2026-04-28T00:10Z  dashboard-brand-model  T15  REVIEW  invoking reviewer
+- 2026-04-28T00:25Z  dashboard-brand-model  T15  IMPL→REVIEW  reviewer ACCEPT (32 tests cover all REQ-1..9 + 18 cross-cuttingly; FleetDatabase flake pre-existing)
+- 2026-04-28T00:25Z  dashboard-brand-model  ALL  DESIGN-REVIEW  invoking design-reviewer iter=1 (dev servers up)
+- 2026-04-28T00:50Z  dashboard-brand-model  ALL  DESIGN-REVIEW  NEEDS-WORK 7 fixes (iter 1)
+- 2026-04-28T00:50Z  dashboard-brand-model  Tdesign-1  IMPL  invoking implementer (7 design fixes; pragmatic Fix 6b uses vehicle-count + amends frozen tooltip wording)

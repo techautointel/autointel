@@ -33,14 +33,17 @@ from __future__ import annotations
 from datetime import (
     date,  # noqa: TC003 — runtime-resolved by FastAPI for query-param coercion
 )
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.core.db import get_db
 from app.core.pagination import Page, TableQuery, table_query
 from app.modules.auth.deps import current_active_user
 from app.modules.vehicles import services, stats
+from app.modules.vehicles.filters import (
+    BrandModelFilters,  # noqa: TC001 — runtime-resolved by FastAPI Annotated[Query()] dependency
+)
 from app.modules.vehicles.schemas import (
     AgeStatItem,
     CategoryStatItem,
@@ -302,40 +305,101 @@ async def get_stats_by_category(
     )
 
 
-@router.get("/stats/by-fuel", response_model=StatsByFuel)
+@router.get(
+    "/stats/by-fuel",
+    response_model=StatsByFuel,
+    response_model_exclude_defaults=True,
+)
 async def get_stats_by_fuel(
-    snapshot_date: date | None = None,
+    filters: Annotated[BrandModelFilters, Query()],
     user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
     session: AsyncSession = Depends(get_db),
 ) -> StatsByFuel:
-    """REQ-3: per-fuel counts for the resolved snapshot.
+    """REQ-3 (fleet-overview-dashboard) + REQ-7 (dashboard-brand-model):
+    per-fuel counts for the resolved snapshot, optionally narrowed by the
+    7-axis :class:`BrandModelFilters` envelope.
 
     fuel-category-derivation REQ-5 reshape: this endpoint groups by the
     derived ``fuel_category`` 8-bucket column (populated by
     :func:`app.modules.vehicles.services.compute_fuel_category` and
     backfilled by alembic ``f4f825345ec7``) instead of the raw
     ``degalai_id`` lookup-FK. Items are always 8 entries in fixed order
-    including zero-count buckets — see :class:`StatsByFuel`. Original
-    fleet-overview-dashboard REQ-3 contract preserved at the route
-    boundary (auth + empty-DB-404); response shape changed in lockstep
-    with the schema reshape per fuel-category-derivation REQ-5.
+    including zero-count buckets — see :class:`StatsByFuel`.
 
-    Same envelope shape and empty-DB-404 contract as
-    :func:`get_stats_by_category` — see its docstring for the contract
-    details.
+    ``dashboard-brand-model`` T03: a FastAPI ``Depends(BrandModelFilters)``
+    pulls the 7-axis filter envelope off the query string. When ANY axis
+    is populated the helper :func:`stats.stats_by_fuel` decorates the
+    underlying SELECT via
+    :func:`app.modules.vehicles.filters._apply_brand_model_filters` so
+    the GROUP BY runs over the narrowed row set. The ``applied_filters``
+    response key echoes ``filters.model_dump(exclude_none=True)`` plus
+    the resolved ``snapshot_date`` — the frontend uses this to render
+    filter chips without a second round-trip.
+
+    Backward compatibility (REQ-7): the ``response_model_exclude_defaults
+    =True`` decorator argument OMITS the ``applied_filters`` key from the
+    JSON envelope when it equals its default factory output (``{}``) —
+    i.e. when the caller supplies no filters. This preserves the
+    pre-T03 ``set(body.keys()) == {"snapshot_date", "items"}`` invariant
+    asserted by the Fleet Overview test suite. The 422 cases on the
+    filter envelope (year inversion / list >200 / bad status) are
+    enforced by ``BrandModelFilters`` validators BEFORE this handler
+    runs, so the SQL never executes for an invalid request.
+
+    Same empty-DB-404 contract as every other ``/vehicles/*`` endpoint:
+    404 with body ``{"detail": "no snapshots ingested yet"}`` only when
+    no successful import exists yet AND no explicit ``snapshot_date``
+    was supplied. An explicit pin to a non-existent date returns 200
+    with all 8 buckets at ``count=0``.
     """
 
-    resolved = await services.resolve_snapshot_date(session, snapshot_date)
+    # Snapshot date resolution: explicit ``snapshot_date=...`` from the
+    # filter object takes precedence; ``None`` falls back to the latest
+    # successfully-ingested snapshot via ``services.resolve_snapshot_date``.
+    resolved = await services.resolve_snapshot_date(session, filters.snapshot_date)
     if resolved is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="no snapshots ingested yet",
         )
 
-    rows = await stats.stats_by_fuel(session, resolved)
+    # Detect "any filter axis populated" — when none are set we run the
+    # legacy no-filter SQL path and OMIT the ``applied_filters`` echo so
+    # the response is byte-equivalent to the pre-T03 envelope (REQ-7
+    # backward-compat).
+    has_filters = (
+        bool(filters.brand)
+        or bool(filters.model)
+        or filters.year_from is not None
+        or filters.year_to is not None
+        or bool(filters.region)
+        or bool(filters.fuel)
+        or bool(filters.owner_type)
+        or filters.status is not None
+    )
+
+    rows = await stats.stats_by_fuel(
+        session,
+        resolved,
+        filters=filters if has_filters else None,
+    )
+
+    # ``applied_filters`` echo — populated only when at least one axis
+    # was supplied. ``model_dump(exclude_none=True, exclude_defaults=True)``
+    # drops the ``snapshot_date`` axis when the caller didn't pin one
+    # (default ``None``) and skips empty-list axes that were never
+    # populated (defaults). The resolved ``snapshot_date`` is then
+    # written explicitly so the frontend always gets the date echoed
+    # back regardless of pin source.
+    applied: dict[str, Any] = {}
+    if has_filters:
+        applied = filters.model_dump(exclude_none=True, exclude_defaults=True)
+        applied["snapshot_date"] = resolved.isoformat()
+
     return StatsByFuel(
         snapshot_date=resolved,
         items=[FuelStatItem(**row) for row in rows],
+        applied_filters=applied,
     )
 
 
@@ -1132,6 +1196,652 @@ async def vehicles_query(
     result = {**result, "items": items}
 
     return VehiclesQueryResponse.model_validate(result)
+
+
+# ---------------------------------------------------------------------------
+# dashboard-brand-model T02 — /brands + /models lookup endpoints
+# (REQ-1 / REQ-2). Two append-only routes mounted at the END of this
+# module so prior specs' route ordering and import groups stay stable.
+#
+# Both routes follow the standard ``/vehicles/*`` pattern established by
+# T01..T03 of fleet-overview-dashboard:
+#
+# * ``current_active_user`` auth guard (401 without session cookie).
+# * Optional ``snapshot_date`` query param defaulting via
+#   ``services.resolve_snapshot_date``.
+# * Empty-DB-404 with byte-exact body
+#   ``{"detail": "no snapshots ingested yet"}`` only when no successful
+#   imports exist AND no explicit ``snapshot_date`` was supplied.
+# * Explicit pin to a non-existent date returns 200 with ``items: []``
+#   (the explicit pin shifts the burden of existence-checking to the
+#   caller — same rule as every other ``/stats/*`` endpoint).
+#
+# 422 boundaries (REQ-9 acceptance #4 / #5):
+#
+# * ``prefix`` >40 chars on either route → 422 (FastAPI's
+#   ``Query(..., max_length=40)`` validator).
+# * ``limit`` >500 on ``/brands`` → 422 (``Query(..., le=500)``).
+# * ``limit`` >1000 on ``/models`` → 422 (``Query(..., le=1000)``).
+# * ``brand`` query param missing on ``/models`` → 422
+#   (``Query(...)`` with no default makes it required).
+#
+# Lookup endpoints DO NOT consume :class:`BrandModelFilters` — they
+# accept only ``prefix`` / ``limit`` / ``snapshot_date`` plus (for
+# ``/models``) the repeatable ``brand`` param. The 7-axis filter shape
+# is reserved for the 5 filter-aware aggregates + ``/search`` (T03..T07).
+#
+# Append-only diff hygiene (mirrors the T01 banner above): both routes
+# are declared at the END of the file so prior specs' route ordering +
+# import groups stay stable. The schema imports for the response models
+# live in a colocated ``# noqa: E402`` block immediately below this
+# banner so the top-of-file import group is untouched.
+
+
+from app.modules.vehicles.schemas import (  # noqa: E402
+    BrandLookupResponse,
+    BrandLookupRow,
+    ModelLookupResponse,
+    ModelLookupRow,
+)
+
+
+@router.get("/brands", response_model=BrandLookupResponse)
+async def get_brands(
+    prefix: str | None = Query(default=None, max_length=40),
+    limit: int = Query(default=50, ge=1, le=500),
+    snapshot_date: date | None = None,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> BrandLookupResponse:
+    """REQ-1: distinct ``MARKE`` values + counts for the resolved snapshot.
+
+    Returns ``{snapshot_date, items: [{brand, count}, ...]}`` sorted ASC
+    by ``brand`` (case-insensitive ``LOWER(marke)``). NULL ``MARKE``
+    rows are excluded.
+
+    Query params:
+
+    * ``prefix`` — optional, 0..40 chars. ``ILIKE prefix || '%'``
+      case-insensitive match. >40 chars → 422.
+    * ``limit`` — default 50, max 500. >500 → 422.
+    * ``snapshot_date`` — optional ISO date. When omitted, defaults to
+      the latest successfully-ingested snapshot via
+      :func:`services.resolve_snapshot_date`.
+
+    Empty-DB-404 contract: returns 404 with body ``{"detail": "no
+    snapshots ingested yet"}`` only when no successful import exists yet
+    AND no explicit ``snapshot_date`` was supplied (mirrors every other
+    ``/vehicles/*`` endpoint). An explicit pin to a non-existent date
+    returns 200 with ``items: []``.
+    """
+
+    resolved = await services.resolve_snapshot_date(session, snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+
+    rows = await services.list_brands(
+        session,
+        resolved,
+        prefix=prefix,
+        limit=limit,
+    )
+    return BrandLookupResponse(
+        snapshot_date=resolved,
+        items=[BrandLookupRow(**row) for row in rows],
+    )
+
+
+@router.get("/models", response_model=ModelLookupResponse)
+async def get_models(
+    brand: list[str] = Query(...),
+    prefix: str | None = Query(default=None, max_length=40),
+    limit: int = Query(default=50, ge=1, le=1000),
+    snapshot_date: date | None = None,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> ModelLookupResponse:
+    """REQ-2: distinct ``(MARKE, KOMERCINIS_PAV)`` pairs + counts for the
+    given brand(s).
+
+    Returns ``{snapshot_date, items: [{brand, model, count}, ...]}``
+    sorted ASC by ``(brand, model)`` (case-insensitive). NULL ``MARKE``
+    or ``KOMERCINIS_PAV`` rows are excluded.
+
+    Query params:
+
+    * ``brand`` — REQUIRED, repeatable (``?brand=BMW&brand=AUDI``);
+      missing → 422.
+    * ``prefix`` — optional, 0..40 chars; matched against
+      ``KOMERCINIS_PAV`` case-insensitively. >40 chars → 422.
+    * ``limit`` — default 50, max 1000 (per-brand autocomplete is
+      well-bounded; publisher emits ~30 models per brand). >1000 → 422.
+    * ``snapshot_date`` — optional; defaults to latest via
+      :func:`services.resolve_snapshot_date`.
+
+    Empty-DB-404 contract: same as :func:`get_brands` — 404 with body
+    ``{"detail": "no snapshots ingested yet"}`` only when no successful
+    import exists yet AND no explicit ``snapshot_date`` was supplied.
+    An explicit pin to a non-existent date returns 200 with ``items: []``.
+    """
+
+    resolved = await services.resolve_snapshot_date(session, snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+
+    rows = await services.list_models(
+        session,
+        resolved,
+        brands=brand,
+        prefix=prefix,
+        limit=limit,
+    )
+    return ModelLookupResponse(
+        snapshot_date=resolved,
+        items=[ModelLookupRow(**row) for row in rows],
+    )
+
+
+# ---------------------------------------------------------------------------
+# dashboard-brand-model T04 — /stats/top-brands + /stats/top-models routes
+# (REQ-3 / REQ-4). Both routes follow the T03 ``/stats/by-fuel`` envelope
+# exactly:
+#
+# * ``Annotated[BrandModelFilters, Query()]`` (NOT ``Depends(...)``) —
+#   the ``Annotated[..., Query()]`` form is the FastAPI 0.115 idiom for
+#   using a Pydantic v2 BaseModel as a query-param dependency; the bare
+#   ``Depends(BrandModelFilters)`` form crashes at request time because
+#   default-factory fields ship the ``_HAS_DEFAULT_FACTORY_CLASS``
+#   sentinel into validators (load-bearing learning from T03 — pinned
+#   in notes.md).
+# * ``response_model_exclude_defaults=True`` — drops the empty-default
+#   ``applied_filters: {}`` from the JSON envelope when no filters are
+#   supplied so ``set(body.keys()) == {"snapshot_date", "items"}``
+#   stays byte-stable for the no-filter path.
+# * Empty-DB-404 with byte-exact body ``{"detail": "no snapshots
+#   ingested yet"}`` — same pattern as every other ``/vehicles/*``
+#   endpoint.
+# * ``has_filters`` predicate gates BOTH whether the helper receives the
+#   filter object (so the no-filter SQL stays byte-identical to the
+#   pre-T03 plan) AND whether the ``applied_filters`` echo is built.
+
+from app.modules.vehicles.schemas import (  # noqa: E402
+    StatsTopBrands,
+    StatsTopModels,
+    TopBrandItem,
+    TopModelItem,
+)
+
+
+@router.get(
+    "/stats/top-brands",
+    response_model=StatsTopBrands,
+    response_model_exclude_defaults=True,
+)
+async def get_stats_top_brands(
+    filters: Annotated[BrandModelFilters, Query()],
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsTopBrands:
+    """REQ-3: top-brands aggregate (top-20 + ``Other``), filter-aware.
+
+    Per-``MARKE`` counts for the resolved snapshot, optionally narrowed
+    by the 7-axis :class:`BrandModelFilters` envelope. Items are sorted
+    by ``count`` desc; the response contains AT MOST 21 entries (top-20
+    + a single ``"Other"`` roll-up). When ≤20 distinct brands match,
+    ``"Other"`` is OMITTED.
+
+    ``applied_filters`` echo + 422 boundaries (year inversion / list
+    >200 / bad status) follow the T03 ``/stats/by-fuel`` precedent
+    verbatim. Empty-DB-404 contract mirrors every other
+    ``/vehicles/*`` endpoint: 404 only when no successful import exists
+    AND no explicit ``snapshot_date`` was supplied. An explicit pin to
+    a non-existent date returns 200 with ``items: []``.
+    """
+
+    resolved = await services.resolve_snapshot_date(session, filters.snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+
+    has_filters = (
+        bool(filters.brand)
+        or bool(filters.model)
+        or filters.year_from is not None
+        or filters.year_to is not None
+        or bool(filters.region)
+        or bool(filters.fuel)
+        or bool(filters.owner_type)
+        or filters.status is not None
+    )
+
+    rows = await stats.stats_top_brands(
+        session,
+        resolved,
+        filters=filters if has_filters else None,
+    )
+
+    applied: dict[str, Any] = {}
+    if has_filters:
+        applied = filters.model_dump(exclude_none=True, exclude_defaults=True)
+        applied["snapshot_date"] = resolved.isoformat()
+
+    return StatsTopBrands(
+        snapshot_date=resolved,
+        items=[TopBrandItem(**row) for row in rows],
+        applied_filters=applied,
+    )
+
+
+@router.get(
+    "/stats/top-models",
+    response_model=StatsTopModels,
+    response_model_exclude_defaults=True,
+)
+async def get_stats_top_models(
+    filters: Annotated[BrandModelFilters, Query()],
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsTopModels:
+    """REQ-4: top-models aggregate (top-15 + ``Other``), filter-aware.
+
+    Per-``(MARKE, KOMERCINIS_PAV)`` counts for the resolved snapshot,
+    optionally narrowed by the 7-axis :class:`BrandModelFilters`
+    envelope. Items are sorted by ``count`` desc; the response contains
+    AT MOST 16 entries (top-15 + a single ``"Other"`` roll-up where
+    BOTH ``brand`` and ``model`` carry the literal ``"Other"``). When
+    ≤15 distinct ``(brand, model)`` pairs match, ``"Other"`` is
+    OMITTED.
+
+    Same envelope contract as :func:`get_stats_top_brands` — see that
+    handler's docstring for the ``applied_filters`` echo + 422 boundary
+    + empty-DB-404 rules.
+    """
+
+    resolved = await services.resolve_snapshot_date(session, filters.snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+
+    has_filters = (
+        bool(filters.brand)
+        or bool(filters.model)
+        or filters.year_from is not None
+        or filters.year_to is not None
+        or bool(filters.region)
+        or bool(filters.fuel)
+        or bool(filters.owner_type)
+        or filters.status is not None
+    )
+
+    rows = await stats.stats_top_models(
+        session,
+        resolved,
+        filters=filters if has_filters else None,
+    )
+
+    applied: dict[str, Any] = {}
+    if has_filters:
+        applied = filters.model_dump(exclude_none=True, exclude_defaults=True)
+        applied["snapshot_date"] = resolved.isoformat()
+
+    return StatsTopModels(
+        snapshot_date=resolved,
+        items=[TopModelItem(**row) for row in rows],
+        applied_filters=applied,
+    )
+
+
+# ---------------------------------------------------------------------------
+# dashboard-brand-model T05 — /stats/by-year route (REQ-5).
+#
+# Mounts the fixed-31-bucket year-distribution aggregate on the same
+# envelope contract established by T03/T04:
+#
+# * ``Annotated[BrandModelFilters, Query()]`` (NOT ``Depends(...)``) —
+#   the FastAPI 0.115 idiom for using a Pydantic v2 BaseModel as a
+#   query-param dependency (load-bearing learning from T03 — bare
+#   ``Depends(BrandModelFilters)`` form crashes at request time because
+#   default-factory fields ship the ``_HAS_DEFAULT_FACTORY_CLASS``
+#   sentinel into validators).
+# * ``response_model_exclude_defaults=True`` — drops the empty-default
+#   ``applied_filters: {}`` from the JSON envelope when no filters are
+#   supplied so ``set(body.keys()) == {"snapshot_date", "items"}`` stays
+#   byte-stable for the no-filter path (mirrors T03/T04).
+# * Empty-DB-404 with byte-exact body ``{"detail": "no snapshots
+#   ingested yet"}`` — same pattern as every other ``/vehicles/*``
+#   endpoint.
+# * ``has_filters`` predicate gates BOTH whether the helper receives the
+#   filter object (so the no-filter SQL stays byte-identical to the
+#   plain CASE-only path) AND whether the ``applied_filters`` echo is
+#   built.
+
+from app.modules.vehicles.schemas import (  # noqa: E402
+    StatsByYear,
+    YearBucketItem,
+)
+
+
+@router.get(
+    "/stats/by-year",
+    response_model=StatsByYear,
+    response_model_exclude_defaults=True,
+)
+async def get_stats_by_year(
+    filters: Annotated[BrandModelFilters, Query()],
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsByYear:
+    """REQ-5: per-``GAMYBOS_METAI`` counts in a fixed 31-bucket layout,
+    filter-aware.
+
+    Items list is ALWAYS exactly 31 entries in fixed order: 30 individual
+    years from ``[snapshot_year - 29 .. snapshot_year]`` (most-recent
+    first) plus a final ``">30 yrs"`` catch-all bucket aggregating both
+    NULL ``GAMYBOS_METAI`` rows AND rows with year < ``snapshot_year -
+    29``. Zero-count buckets ARE INCLUDED so the chart renders all 31
+    slots regardless of the snapshot's distribution.
+
+    ``applied_filters`` echo + 422 boundaries (year inversion / list
+    >200 / bad status) follow the T03/T04 envelope verbatim. Empty-DB-404
+    contract mirrors every other ``/vehicles/*`` endpoint: 404 only when
+    no successful import exists AND no explicit ``snapshot_date`` was
+    supplied. An explicit pin to a non-existent date returns 200 with
+    every bucket carrying ``count=0``.
+    """
+
+    resolved = await services.resolve_snapshot_date(session, filters.snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+
+    has_filters = (
+        bool(filters.brand)
+        or bool(filters.model)
+        or filters.year_from is not None
+        or filters.year_to is not None
+        or bool(filters.region)
+        or bool(filters.fuel)
+        or bool(filters.owner_type)
+        or filters.status is not None
+    )
+
+    rows = await stats.stats_by_year(
+        session,
+        resolved,
+        filters=filters if has_filters else None,
+    )
+
+    applied: dict[str, Any] = {}
+    if has_filters:
+        applied = filters.model_dump(exclude_none=True, exclude_defaults=True)
+        applied["snapshot_date"] = resolved.isoformat()
+
+    return StatsByYear(
+        snapshot_date=resolved,
+        items=[YearBucketItem(**row) for row in rows],
+        applied_filters=applied,
+    )
+
+
+# ---------------------------------------------------------------------------
+# dashboard-brand-model T06 — /stats/by-region route (REQ-6, filter-aware).
+#
+# Mounts the lookup-FK aggregate on the same envelope contract established
+# by T03/T04/T05:
+#
+# * ``Annotated[BrandModelFilters, Query()]`` (NOT ``Depends(...)``) —
+#   FastAPI 0.115 idiom for using a Pydantic v2 BaseModel as a
+#   query-param dependency (load-bearing learning from T03 — bare
+#   ``Depends(BrandModelFilters)`` form crashes at request time because
+#   default-factory fields ship the ``_HAS_DEFAULT_FACTORY_CLASS``
+#   sentinel into validators).
+# * ``response_model_exclude_defaults=True`` — drops the empty-default
+#   ``applied_filters: {}`` from the JSON envelope when no filters are
+#   supplied so ``set(body.keys()) == {"snapshot_date", "items"}`` stays
+#   byte-stable for the no-filter path (mirrors T03/T04/T05).
+# * Empty-DB-404 with byte-exact body ``{"detail": "no snapshots
+#   ingested yet"}`` — same pattern as every other ``/vehicles/*``
+#   endpoint.
+# * ``has_filters`` predicate gates BOTH whether the helper receives the
+#   filter object (so the no-filter SQL stays byte-identical to the
+#   legacy ``/stats/by-county`` path) AND whether the
+#   ``applied_filters`` echo is built.
+#
+# Distinct from the legacy ``/stats/by-county`` (fleet-overview REQ-5):
+#   * ``/stats/by-county`` is filter-unaware (no ``BrandModelFilters``).
+#   * ``/stats/by-region`` IS the brand-model dashboard's filter-aware
+#     view of the same dimension. Both endpoints survive side by side —
+#     fleet-overview's existing tests + frontend continue to call
+#     ``/stats/by-county``; brand-model calls ``/stats/by-region``.
+
+from app.modules.vehicles.schemas import (  # noqa: E402
+    RegionStatItem,
+    StatsByRegion,
+)
+
+
+@router.get(
+    "/stats/by-region",
+    response_model=StatsByRegion,
+    response_model_exclude_defaults=True,
+)
+async def get_stats_by_region(
+    filters: Annotated[BrandModelFilters, Query()],
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsByRegion:
+    """REQ-6: per-``APSKRITIS`` counts for the resolved snapshot, filter-aware.
+
+    Returns ``{snapshot_date, items: [{apskritis_code,
+    apskritis_description_en, count}, ...]}`` sorted by ``count`` desc.
+    Rows with NULL ``apskritis_id`` collapse into a single ``"Unknown"``
+    bucket (only included when its count > 0). Counties absent from the
+    snapshot (after filtering) are OMITTED from the response.
+
+    Filter-aware: the 7-axis :class:`BrandModelFilters` envelope narrows
+    the underlying fact-table SELECT BEFORE ``GROUP BY`` runs. The
+    ``region`` axis collapses the response to the matching counties;
+    other axes (``brand`` / ``fuel`` / ``year_from`` / ``year_to`` /
+    ``owner_type`` / ``status``) AND-combine over the same SELECT.
+
+    ``applied_filters`` echo + 422 boundaries (year inversion / list
+    >200 / bad status) follow the T03/T04/T05 envelope verbatim.
+    Empty-DB-404 contract mirrors every other ``/vehicles/*`` endpoint:
+    404 only when no successful import exists AND no explicit
+    ``snapshot_date`` was supplied.
+    """
+
+    resolved = await services.resolve_snapshot_date(session, filters.snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+
+    has_filters = (
+        bool(filters.brand)
+        or bool(filters.model)
+        or filters.year_from is not None
+        or filters.year_to is not None
+        or bool(filters.region)
+        or bool(filters.fuel)
+        or bool(filters.owner_type)
+        or filters.status is not None
+    )
+
+    rows = await stats.stats_by_region(
+        session,
+        resolved,
+        filters=filters if has_filters else None,
+    )
+
+    applied: dict[str, Any] = {}
+    if has_filters:
+        applied = filters.model_dump(exclude_none=True, exclude_defaults=True)
+        applied["snapshot_date"] = resolved.isoformat()
+
+    return StatsByRegion(
+        snapshot_date=resolved,
+        items=[RegionStatItem(**row) for row in rows],
+        applied_filters=applied,
+    )
+
+
+# ---------------------------------------------------------------------------
+# dashboard-brand-model T07 — /search route (REQ-8).
+#
+# Cursor-paginated (offset-keyed via the existing Page[T] envelope) row
+# search over vehicle_snapshots, filtered by the 7-axis BrandModelFilters
+# envelope.
+#
+# Implementer choice (per tasks.md T07 description): subclass
+# :class:`TableQuery` with a tighter ``page_size`` cap of 50 (vs the
+# default 100) so ``app/core/pagination.py`` shape stays stable for
+# every other adopter (snapshots, lookups). The subclass lives below
+# alongside the route to keep the cap localised to the brand-model
+# search surface.
+#
+# Filter whitelist on TableQuery is intentionally EMPTY — filter inputs
+# are explicit query params owned by BrandModelFilters, NOT the generic
+# ``filter[<col>]=<v>`` mechanism. The two filter shapes share the URL
+# query string but never overlap at the parser level.
+#
+# Sort whitelist (per spec REQ-8): ``{marke, komercinis_pav,
+# gamybos_metai, rida}``. Default sort (when ``query.sort`` is unset) is
+# ``marke ASC, komercinis_pav ASC`` — applied in services.search_vehicles
+# BEFORE delegating to ``paginate_query``.
+#
+# Empty-DB-404 contract mirrors every other ``/vehicles/*`` endpoint:
+# 404 only when no successful import exists AND no explicit
+# ``snapshot_date`` was supplied. A populated snapshot whose filter
+# excludes every row returns 200 with ``items: []`` and ``total: 0`` —
+# distinct from the empty-DB state.
+
+from pydantic import Field as _Field  # noqa: E402
+
+from app.modules.vehicles.schemas import VehicleSearchRow  # noqa: E402
+
+
+class BrandModelSearchQuery(TableQuery):
+    """Brand-model ``/search`` page-size cap subclass.
+
+    Tightens :class:`TableQuery.page_size` from the default ``le=100``
+    bound to ``le=50`` per spec REQ-8 — without altering the shared
+    :mod:`app.core.pagination` schema (the cap matters only on this
+    surface; the table-foundation default keeps shipping at 100). The
+    ``Field(default=25, le=50)`` redeclaration overrides the parent
+    field's bounds while preserving every other validator (the
+    single-column-sort invariant on ``sort``, etc.).
+    """
+
+    page_size: int = _Field(default=25, ge=1, le=50)
+
+
+_search_query = table_query(
+    allowed_sort_columns={"marke", "komercinis_pav", "gamybos_metai", "rida"},
+    allowed_filter_columns=set(),
+)
+
+
+def _build_brand_model_search_query(
+    base: TableQuery = Depends(_search_query),
+) -> BrandModelSearchQuery:
+    """Re-validate the parsed :class:`TableQuery` against the tighter
+    ``page_size`` cap of 50 (REQ-8).
+
+    The :func:`table_query` factory ships a parser that emits a base
+    :class:`TableQuery` with the default ``le=100`` cap. We re-wrap the
+    parsed shape in :class:`BrandModelSearchQuery` so its
+    ``page_size`` validator runs against the tighter ``le=50`` bound.
+    Pydantic's ``ValidationError`` propagates through FastAPI as 422.
+    """
+
+    return BrandModelSearchQuery(
+        page=base.page,
+        page_size=base.page_size,
+        sort=base.sort,
+        search=base.search,
+        filters=base.filters,
+    )
+
+
+@router.get("/search", response_model=Page[VehicleSearchRow])
+async def search_vehicles(
+    filters: Annotated[BrandModelFilters, Query()],
+    query: BrandModelSearchQuery = Depends(_build_brand_model_search_query),
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> Page[VehicleSearchRow]:
+    """REQ-8: cursor-paginated search over ``vehicle_snapshots``,
+    filtered by the 7-axis :class:`BrandModelFilters` envelope.
+
+    Returns ``Page[VehicleSearchRow]`` — items, total, page, page_size.
+    The 7 result-table columns specified in the spec
+    (``MARKE``, ``KOMERCINIS_PAV``, ``GAMYBOS_METAI``, ``DEGALAI``,
+    ``APSKRITIS``, ``RIDA``, ``DAE_STATUSAS``) are projected on each row
+    plus the resolved ``snapshot_date``.
+
+    Sort whitelist: ``{marke, komercinis_pav, gamybos_metai, rida}`` —
+    ``?sort=description_en`` (or any other column) surfaces 422 from the
+    ``table_query`` dependency BEFORE SQL runs. Default sort is
+    ``marke ASC, komercinis_pav ASC``.
+
+    Page size: default 25, **max 50** (tighter than the
+    :class:`app.core.pagination.TableQuery` default of 100, per spec
+    REQ-8 — search rows render in a ``<DataTable>`` with rich columns
+    and 50 keeps row height tractable). The cap is enforced by the
+    :class:`BrandModelSearchQuery` subclass declared above.
+
+    Filter whitelist on the ``TableQuery`` shape is intentionally empty:
+    filter inputs are owned by :class:`BrandModelFilters` (multi-value
+    repeating query params), NOT by the generic ``filter[<col>]=<v>``
+    mechanism. Unknown filter keys on the URL are IGNORED (FastAPI
+    default), preserving forward-compatibility with the frontend's
+    typed search-schema serialiser.
+
+    Empty-DB-404 contract: 404 only when no successful import exists
+    AND no explicit ``snapshot_date`` was supplied — same byte-exact
+    body ``{"detail": "no snapshots ingested yet"}`` as every other
+    ``/vehicles/*`` endpoint. A populated snapshot whose filter
+    excludes every row returns 200 with ``items: []`` and ``total: 0``.
+    """
+
+    resolved = await services.resolve_snapshot_date(session, filters.snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+
+    has_filters = (
+        bool(filters.brand)
+        or bool(filters.model)
+        or filters.year_from is not None
+        or filters.year_to is not None
+        or bool(filters.region)
+        or bool(filters.fuel)
+        or bool(filters.owner_type)
+        or filters.status is not None
+    )
+
+    return await services.search_vehicles(
+        session,
+        resolved,
+        filters if has_filters else None,
+        query,
+    )
 
 
 __all__ = ["router"]

@@ -624,3 +624,184 @@ async def test_query_omitted_aggregations_not_in_response(
     assert "by_marke_top_20" not in aggs
     assert "by_fuel_category" not in aggs
     assert "by_apskritis" not in aggs
+
+
+# ===========================================================================
+# T12 — End-to-end integration test covering REQ-1..REQ-4 in one POST
+# (filter + all 4 aggregations + pagination + sort).
+# ===========================================================================
+#
+# Single happy-path POST that exercises every backend layer the spec
+# describes:
+#
+#   * REQ-1: ``FilterSpec`` validates the multi-dimension request body
+#     (``marke.in`` + ``gamybos_metai.{gte,lte}``).
+#   * REQ-2: ``build_where_clause`` translates the spec into a
+#     SQLAlchemy WHERE that filters rows + aggregations identically.
+#   * REQ-3: ``query_vehicles`` orchestrator returns the documented
+#     envelope shape (``snapshot_date``, ``applied_filters``, ``total``,
+#     ``aggregations``, ``items``, ``page``, ``page_size``,
+#     ``total_pages``) with pagination + sort applied.
+#   * REQ-4: all four named aggregations (``total``,
+#     ``by_marke_top_20``, ``by_fuel_category``, ``by_apskritis``) are
+#     computed against the filtered universe in one POST; canonical
+#     fuel-category bucket order is preserved.
+#
+# Filter math against the shared fixture (13 rows seeded by
+# :func:`_seed_fixture`):
+#
+#   * BMW rows (5): years 2025, 2024, 2023, 2022, 2021 — all in [2020,2025].
+#   * AUDI rows (4): years 2020 (A4 / VIL / diesel), 2019 (A6 / KAU / petrol),
+#     2024 (Q4 e-tron / VIL / electric), 2018 (Q5 TFSI e / KAU / hybrid).
+#     Only 2020 + 2024 are in [2020,2025] → 2 AUDI rows pass the filter.
+#   * Total filtered count: 5 + 2 = 7.
+#   * by_apskritis: VIL = 5 (4 BMW + 1 AUDI), KAU = 2 (1 BMW + 1 AUDI) →
+#     2 rows in count-desc order.
+#   * by_fuel_category: diesel = 3 (BMW 320d + BMW 520d + AUDI A4),
+#     petrol = 1 (BMW 330i), electric = 2 (BMW i4 + AUDI Q4 e-tron),
+#     hybrid = 1 (BMW 330e). Padded to 8 canonical buckets: no_engine,
+#     electric, hybrid, diesel, petrol, petrol_gas, ice_unspecified,
+#     unknown.
+#   * Items (page=1, page_size=5, sort=-gamybos_metai): top 5 by year
+#     desc → 2025 (BMW 320d), 2024 (BMW 520d), 2024 (AUDI Q4 e-tron),
+#     2023 (BMW 330i), 2022 (BMW i4).
+
+
+@pytest.mark.asyncio
+async def test_end_to_end_filter_aggregations_pagination(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """End-to-end: filter + 4 aggregations + pagination + sort in one POST.
+
+    Exercises REQ-1 (FilterSpec validation), REQ-2 (where-clause),
+    REQ-3 (envelope shape + pagination + sort) and REQ-4 (all four
+    aggregations against the filtered universe) through the public
+    HTTP boundary.
+    """
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _seed_fixture(async_db_session)
+    await _login(http_client)
+
+    response = await http_client.post(
+        _QUERY,
+        json={
+            "filters": {
+                "marke": {"in": ["BMW", "AUDI"]},
+                "gamybos_metai": {"gte": 2020, "lte": 2025},
+            },
+            "aggregations": [
+                "total",
+                "by_marke_top_20",
+                "by_fuel_category",
+                "by_apskritis",
+            ],
+            "page": 1,
+            "page_size": 5,
+            "sort": "-gamybos_metai",
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    # ---- envelope shape (REQ-3) -------------------------------------------
+    assert set(body.keys()) == {
+        "snapshot_date",
+        "applied_filters",
+        "total",
+        "aggregations",
+        "items",
+        "page",
+        "page_size",
+        "total_pages",
+    }
+    assert body["snapshot_date"] == "2026-01-01"
+    assert body["applied_filters"] == {
+        "marke": {"in": ["BMW", "AUDI"]},
+        "gamybos_metai": {"gte": 2020, "lte": 2025},
+    }
+    assert body["page"] == 1
+    assert body["page_size"] == 5
+
+    # ---- filtered total (REQ-2 wiring through to REQ-3) -------------------
+    # Computed above: 5 BMW + 2 AUDI in [2020,2025] = 7.
+    assert body["total"] == 7
+    # ceil(7 / 5) = 2.
+    assert body["total_pages"] == 2
+
+    # ---- aggregations envelope (REQ-4) ------------------------------------
+    aggs = body["aggregations"]
+    assert set(aggs.keys()) == {
+        "total",
+        "by_marke_top_20",
+        "by_fuel_category",
+        "by_apskritis",
+    }
+    # ``aggregations.total`` mirrors top-level total (single source of truth).
+    assert aggs["total"] == body["total"]
+    assert aggs["total"] == 7
+
+    # ---- by_marke_top_20: 2 rows (BMW=5, AUDI=2) in count-desc order ------
+    by_marke = aggs["by_marke_top_20"]
+    assert len(by_marke) == 2
+    assert by_marke[0] == {"marke": "BMW", "count": 5}
+    assert by_marke[1] == {"marke": "AUDI", "count": 2}
+    # Strict count-desc ordering.
+    counts = [row["count"] for row in by_marke]
+    assert counts == sorted(counts, reverse=True)
+
+    # ---- by_fuel_category: 8 canonical buckets in canonical order ---------
+    # Pads zero-count buckets per REQ-4 acceptance + matches the
+    # ``stats_by_fuel`` convention shared with fuel-category-derivation.
+    by_fuel = aggs["by_fuel_category"]
+    assert len(by_fuel) == 8
+    fuel_categories = [row["fuel_category"] for row in by_fuel]
+    assert fuel_categories == [
+        "no_engine",
+        "electric",
+        "hybrid",
+        "diesel",
+        "petrol",
+        "petrol_gas",
+        "ice_unspecified",
+        "unknown",
+    ]
+    # Per-bucket counts derived from the filtered fixture.
+    fuel_counts = {row["fuel_category"]: row["count"] for row in by_fuel}
+    assert fuel_counts == {
+        "no_engine": 0,
+        "electric": 2,
+        "hybrid": 1,
+        "diesel": 3,
+        "petrol": 1,
+        "petrol_gas": 0,
+        "ice_unspecified": 0,
+        "unknown": 0,
+    }
+    # Every bucket carries a non-empty English description.
+    assert all(row["fuel_category_description_en"] for row in by_fuel)
+
+    # ---- by_apskritis: ≤ 10 rows in count-desc order ----------------------
+    by_apskritis = aggs["by_apskritis"]
+    assert len(by_apskritis) <= 10
+    assert len(by_apskritis) == 2
+    apskritis_counts = {row["apskritis_code"]: row["count"] for row in by_apskritis}
+    assert apskritis_counts == {"VIL": 5, "KAU": 2}
+    # Strict count-desc ordering on the by_apskritis rows.
+    by_apskritis_counts = [row["count"] for row in by_apskritis]
+    assert by_apskritis_counts == sorted(by_apskritis_counts, reverse=True)
+
+    # ---- items: page_size=5 ordered desc by gamybos_metai (REQ-3 + REQ-10)
+    items = body["items"]
+    assert len(items) == 5
+    years = [item["gamybos_metai"] for item in items]
+    assert years == sorted(years, reverse=True)
+    # First row is the 2025 BMW 320d (the only 2025 BMW + no 2025 AUDI).
+    assert years[0] == 2025
+    assert items[0]["marke"] == "BMW"
+    assert items[0]["komercinis_pav"] == "320d"
+    # Every returned item must satisfy both filter dimensions.
+    for item in items:
+        assert item["marke"] in {"BMW", "AUDI"}
+        assert item["gamybos_metai"] is not None
+        assert 2020 <= item["gamybos_metai"] <= 2025

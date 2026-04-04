@@ -1,0 +1,142 @@
+// ModelsChart — vertical bar chart of top (brand, model) pairs (REQ-4
+// widget #2 of the Brand & Model dashboard chart grid).
+//
+// Spec: render the `StatsTopModels` payload as a horizontal `<BarChart>`
+// (Tdesign-1 Fix 3 layout flip — categorical axis on Y, numeric `count` on
+// X — labels stay legible at lg-2 column width). Backend caps the response
+// at 16 entries — top-15 + an optional `Other` rollup row. When present the
+// `Other` bar gets a greyer fill (`ui.text.muted` token per Tdesign-1
+// Fix 4) and the tooltip shows `Other ({n} vehicles combined)` (Tdesign-1
+// Fix 6 wording — backend ships vehicle count, not distinct-value count).
+//
+// Token discipline: same as `BrandsChart` (see that file's banner) —
+// `Card.Root` + theme tokens + per-file hoist of axis fills.
+
+import { Card } from "@chakra-ui/react"
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts"
+
+import type { StatsTopModels } from "@/lib/brand-model"
+import { system } from "@/theme"
+
+const PRIMARY_FILL = system.token.var("colors.ui.primary")
+const OTHER_FILL = system.token.var("colors.ui.text.muted")
+const BORDER_STROKE = system.token.var("colors.ui.border")
+const AXIS_TICK_FILL = system.token.var("colors.ui.text.secondary")
+const AXIS_LINE_STROKE = system.token.var("colors.ui.border")
+
+// Same `Other` tooltip pattern as `BrandsChart` — duplicated by design (the
+// boundary excludes a shared helper file; see user-task instruction). NOT
+// exported (knip flags un-consumed exports; the const is consumed only by
+// this file's tooltip formatter).
+const OTHER_TOOLTIP_PATTERN = (n: number): string => `Other (${n} values combined)`
+const OTHER_LABEL = "Other"
+
+const numberFormatter = new Intl.NumberFormat("en-US")
+
+const formatYAxisTick = (v: number): string => {
+  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1)}M`
+  if (v >= 1_000) return `${Math.round(v / 1_000)}k`
+  return `${v}`
+}
+
+const formatTooltipValue = (
+  value: number | string | ReadonlyArray<number | string> | undefined,
+  _name: unknown,
+  entry: { payload?: { name?: string; value?: number } } | undefined,
+): [string, string] => {
+  const numeric =
+    typeof value === "number"
+      ? numberFormatter.format(value)
+      : typeof value === "string"
+        ? (() => {
+            const n = Number(value)
+            return Number.isFinite(n) ? numberFormatter.format(n) : value
+          })()
+        : String(value ?? "")
+  const rowName = entry?.payload?.name
+  // The synthesised display name for the `Other` row is the literal `Other`
+  // string (see `chartData` mapping below — `marke === "Other"` becomes a
+  // single `name = "Other"` row).
+  if (rowName === OTHER_LABEL) {
+    const rolled = entry?.payload?.value ?? 0
+    return [numeric, OTHER_TOOLTIP_PATTERN(rolled)]
+  }
+  return [numeric, String(rowName ?? "")]
+}
+
+interface ModelsChartProps {
+  data: StatsTopModels
+}
+
+export function ModelsChart({ data }: ModelsChartProps) {
+  // Display-name strategy: the (brand, model) pair is concatenated as
+  // "BRAND MODEL" so each X-axis tick is a unique label. The rolled-up
+  // `Other` row carries `marke="Other"` AND `komercinis_pav="Other"` (per
+  // T04 backend notes); we collapse that to the single literal `Other`.
+  const chartData = data.items.map((item) => {
+    if (item.brand === OTHER_LABEL && item.model === OTHER_LABEL) {
+      return { name: OTHER_LABEL, value: item.count }
+    }
+    return { name: `${item.brand} ${item.model}`, value: item.count }
+  })
+
+  return (
+    <Card.Root
+      bg="ui.surface"
+      borderWidth="1px"
+      borderColor="ui.border"
+      borderRadius="card"
+      cursor="default"
+      data-testid="widget-top-models"
+      role="region"
+      aria-label="Top models"
+    >
+      <Card.Header>
+        <Card.Title as="h2" fontSize="md" color="ui.text.primary">
+          Top models
+        </Card.Title>
+      </Card.Header>
+      <Card.Body p={4}>
+        <ResponsiveContainer width="100%" height={320}>
+          <BarChart data={chartData} margin={{ top: 8, right: 16, left: 12, bottom: 12 }}>
+            <CartesianGrid horizontal vertical={false} stroke={BORDER_STROKE} />
+            <XAxis
+              dataKey="name"
+              interval={0}
+              angle={-30}
+              textAnchor="end"
+              height={90}
+              tick={{ fontSize: 11, fill: AXIS_TICK_FILL }}
+              stroke={AXIS_LINE_STROKE}
+            />
+            <YAxis
+              allowDecimals={false}
+              width={64}
+              tickFormatter={formatYAxisTick}
+              tick={{ fontSize: 12, fill: AXIS_TICK_FILL }}
+              stroke={AXIS_LINE_STROKE}
+            />
+            <Tooltip formatter={formatTooltipValue} />
+            <Bar dataKey="value" isAnimationActive={false}>
+              {chartData.map((row, idx) => (
+                <Cell
+                  key={`cell-${idx}`}
+                  fill={row.name === OTHER_LABEL ? OTHER_FILL : PRIMARY_FILL}
+                />
+              ))}
+            </Bar>
+          </BarChart>
+        </ResponsiveContainer>
+      </Card.Body>
+    </Card.Root>
+  )
+}

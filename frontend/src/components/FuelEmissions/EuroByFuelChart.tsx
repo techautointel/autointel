@@ -22,6 +22,8 @@ import type { EuroByFuelItem } from "@/lib/dashboard"
 import { system } from "@/theme"
 
 const BORDER_STROKE = system.token.var("colors.ui.border")
+const AXIS_TICK_FILL = system.token.var("colors.ui.text.secondary")
+const AXIS_LINE_STROKE = system.token.var("colors.ui.border")
 
 // Fixed sibling-owned 8-bucket Euro order — byte-exact per spec
 // Pre-resolved decision §14 / REQ-5. Insertion order is also the
@@ -38,23 +40,33 @@ const EURO_ORDER = [
   "Unknown",
 ] as const
 
-// Per-Euro stack-layer fills. The brand primary anchors the lowest-class
-// (Euro 1) layer; subsequent layers grade through `gray.{500..200}` so
-// adjacent stacks remain distinguishable. The 8th layer (`Unknown`)
-// resolves to the warning accent. All values come from theme tokens —
-// no hex literals.
+// Per-Euro stack-layer fills. Gray ladder grades dark (Euro 1) -> light
+// (Unknown) so the dominant `Unknown` layer reads as background, NOT a
+// warning. The brand-blue `ui.primary` is reserved for the focal Euro 6
+// bucket — the cleanest emission standard, which is the storyline this
+// chart tells: "what fraction of the fleet has met the modern standard?"
+// (design-review iter 1, fix #4 / rubric §4 #2 + §11 #4).
 const STACK_FILLS: Record<(typeof EURO_ORDER)[number], string> = {
-  "Euro 1": system.token.var("colors.ui.primary"),
-  "Euro 2": system.token.var("colors.ui.secondary"),
-  "Euro 3": system.token.var("colors.gray.700"),
-  "Euro 4": system.token.var("colors.gray.500"),
-  "Euro 5": system.token.var("colors.gray.400"),
-  "Euro 6": system.token.var("colors.gray.300"),
+  "Euro 1": system.token.var("colors.gray.700"),
+  "Euro 2": system.token.var("colors.gray.600"),
+  "Euro 3": system.token.var("colors.gray.500"),
+  "Euro 4": system.token.var("colors.gray.400"),
+  "Euro 5": system.token.var("colors.gray.300"),
+  "Euro 6": system.token.var("colors.ui.primary"), // focal: cleanest standard
   Other: system.token.var("colors.gray.200"),
-  Unknown: system.token.var("colors.ui.warning"),
+  Unknown: system.token.var("colors.gray.100"),
 }
 
 const numberFormatter = new Intl.NumberFormat("en-US")
+
+// Compact-number tickFormatter: `1.2M`, `550k`, `0`. Collapses 7-digit
+// counts so they don't clip the card's left edge at lg-2 column width
+// (rubric §2 / §6 #1).
+const formatYAxisTick = (v: number): string => {
+  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1)}M`
+  if (v >= 1_000) return `${Math.round(v / 1_000)}k`
+  return `${v}`
+}
 
 const formatTooltipValue = (
   value: number | string | ReadonlyArray<number | string> | undefined,
@@ -105,10 +117,24 @@ export function EuroByFuelChart({ data }: EuroByFuelChartProps) {
       </Card.Header>
       <Card.Body p={4}>
         <ResponsiveContainer width="100%" height={320}>
-          <BarChart data={chartData} margin={{ top: 8, right: 16, left: 0, bottom: 8 }}>
+          <BarChart data={chartData} margin={{ top: 8, right: 16, left: 12, bottom: 12 }}>
             <CartesianGrid horizontal vertical={false} stroke={BORDER_STROKE} />
-            <XAxis dataKey="name" interval={0} tick={{ fontSize: 12 }} />
-            <YAxis allowDecimals={false} />
+            <XAxis
+              dataKey="name"
+              interval={0}
+              angle={-30}
+              textAnchor="end"
+              height={90}
+              tick={{ fontSize: 11, fill: AXIS_TICK_FILL }}
+              stroke={AXIS_LINE_STROKE}
+            />
+            <YAxis
+              allowDecimals={false}
+              width={64}
+              tickFormatter={formatYAxisTick}
+              tick={{ fontSize: 12, fill: AXIS_TICK_FILL }}
+              stroke={AXIS_LINE_STROKE}
+            />
             <Tooltip formatter={formatTooltipValue} />
             {EURO_ORDER.map((euro) => (
               <Bar

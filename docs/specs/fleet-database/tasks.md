@@ -303,7 +303,7 @@
 
 ## T05 — Frontend: `lib/fleet.ts` typed query-options client (REQ-5)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/lib/fleet.ts` (create — typed query-options
     factory + types per design.md § File plan / Create)
@@ -352,7 +352,7 @@
 
 ## T06 — Frontend: `lib/fleetSearchParams.ts` URL ↔ FilterSpec codec (REQ-6)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/lib/fleetSearchParams.ts` (create — `validateSearch`
     schema + round-trip codec helpers)
@@ -410,7 +410,7 @@
 
 ## T07 — Frontend: `FilterModal` component with 5 sections (REQ-7)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/components/FleetDatabase/FilterModal.tsx` (create
     — Chakra modal with the 5 locked sections)
@@ -458,7 +458,7 @@
 
 ## T08 — Frontend: `ActiveFilterChips` component (REQ-8)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/components/FleetDatabase/ActiveFilterChips.tsx`
     (create — chip strip rendered between the modal button and the
@@ -498,7 +498,7 @@
 
 ## T09 — Frontend: `AggregatePanel` 4-card panel (REQ-9)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/components/FleetDatabase/AggregatePanel.tsx`
     (create — 4-card panel: Total + 3 Recharts bar charts)
@@ -541,7 +541,7 @@
 
 ## T10 — Frontend: `/fleet/explore` route composing all panels (REQ-6, REQ-10)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/routes/_layout/fleet.explore.tsx` (create —
     file-based route at `/fleet/explore`. If TanStack Router's
@@ -609,7 +609,7 @@
 
 ## T11 — Frontend: Sidebar entry "Fleet Database" (REQ-11)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/components/Common/Sidebar.tsx` (modify — add ONE
     nav entry. Use selective `git add -p` since this file may have
@@ -637,7 +637,7 @@
 
 ## T12 — End-to-end integration test covering all REQs (REQ-12)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/routes/_layout/fleet.explore.test.tsx` (modify —
     add a single end-to-end-flavoured integration test that walks
@@ -692,7 +692,7 @@
 
 ## T13 — (Optional) Performance check: EXPLAIN ANALYZE the worst-case query
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `docs/specs/fleet-database/notes.md` (modify — append the
     EXPLAIN ANALYZE output, plan shape, and wall-time)
@@ -719,7 +719,7 @@
 
 ## T14 — Final-gate review
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `docs/specs/fleet-database/notes.md` (modify — append the
     cross-REQ verification + spec-complete verdict)
@@ -808,35 +808,155 @@ Appended by implementer/debugger. One section per task.
 
 ### T05 notes
 
-- (empty)
+- PASS on attempt #1 (TDD: RED → GREEN, no debugger needed).
+- See `docs/specs/fleet-database/notes.md` § "T05 notes" for the full
+  decision log + verdict.
+- Files created: `frontend/src/lib/fleet.ts` (370 lines — typed
+  client + 6 wire-shape interfaces + 3 error classes + the
+  `fleetQueryOptions` factory) and `frontend/src/lib/fleet.test.ts`
+  (24 test cases across 6 describes covering queryKey shape +
+  stability, retry predicate, POST body codec, error mapping, error
+  class surface, and public type-surface smoke checks).
+- Gate: `make check-frontend` GREEN — eslint + prettier --check + tsc
+  + knip + vitest (284 passed total; `src/lib/fleet.ts` 96.55% line
+  coverage; only the defensive non-200/401/404 throw uncovered).
 
 ### T06 notes
 
-- (empty)
+- PASS on attempt #1 (TDD: RED → GREEN, no debugger needed).
+- See `docs/specs/fleet-database/notes.md` § "T06 notes" for the full
+  decision log + verdict, including the CSV-with-commas encoding choice
+  (per-value `encodeURIComponent`) and the validateSearch implementation
+  (hand-rolled record narrower over zod, mirroring `lib/table.ts`).
+- Files created: `frontend/src/lib/fleetSearchParams.ts` (392 lines —
+  `FleetSearchParams` URL-key type + `fleetSearchSchema` validateSearch
+  + `searchParamsToFilterSpec` / `filterSpecToSearchParams` round-trip
+  codecs + `addFilter` / `removeFilter` / `clearFilters` pure reducers)
+  and `frontend/src/lib/fleetSearchParams.test.ts` (64 test cases across
+  9 describes covering all 10 mandated cases + extras: empty/whitespace
+  CSV, one-sided ranges, NaN coercion drop, commas-in-values via %2C).
+- Gate: `make check-frontend` — all stages green for T06 surface
+  (eslint clean on T06 files, prettier clean, tsc clean modulo
+  parallel-session pollution, knip clean, 348 vitest tests pass — 64
+  new for T06). Pre-existing eslint+tsc errors in `FuelEmissions/*.tsx`
+  belong to the parallel `fleet-overview-emissions-widgets` session
+  (outside T06 boundary; not regressed by this commit).
 
 ### T07 notes
 
-- (empty)
+- PASS on attempt #1 (TDD: RED → GREEN, no debugger needed).
+- See `docs/specs/fleet-database/notes.md` § "T07 notes" for the full
+  decision log + verdict, including the two test-infra discoveries
+  (Ark `onCheckedChange` + parent React `setState` requires
+  `act(async)` wrapping; Ark Dialog's `defer: true` dismissable layer
+  needs one rAF flush before the document-level Esc listener attaches).
+- Files created: `frontend/src/components/FleetDatabase/FilterModal.tsx`
+  (881 lines — 5-section modal + section primitives + per-test
+  ResizeObserver polyfill is in the test file, not the production file)
+  and `frontend/src/components/FleetDatabase/FilterModal.test.tsx`
+  (12 test cases across 9 describes — 6 mandated bullets + 3 spec-
+  implied extras: re-open reseed, debounce, a11y aria-labelledby).
+- Gate: `make check-frontend` GREEN — eslint + prettier --check + tsc
+  + knip + vitest (38 test files, 365 vitest tests pass total).
 
 ### T08 notes
 
-- (empty)
+- PASS on attempt #1 (TDD: RED → GREEN, no debugger needed).
+- See `docs/specs/fleet-database/notes.md` § "T08 notes" for the full
+  decision log + verdict, including the chip iteration order
+  (`OPERATOR_REGISTRY` order mirrored verbatim) and the range-default
+  constants (`gamybos_metai 1900..2100`, `galia 0..750`,
+  `rida 0..1_000_000`).
+- Files created: `frontend/src/components/FleetDatabase/ActiveFilterChips.tsx`
+  (~250 lines — chip strip + module-private `formatChipLabel` helper +
+  `isRangeAtFullBounds` suppression check + 3 label-mapping tables) and
+  `frontend/src/components/FleetDatabase/ActiveFilterChips.test.tsx`
+  (22 test cases across 6 describes — 7 mandated bullets + extras for
+  range suppression at full bounds, one-sided ranges, eq human-label
+  mapping, contains quoting, kW/km thousands separators, ISO date
+  ranges, and source-level token-discipline grep).
+- Gate: `make check-frontend` GREEN — eslint + prettier --check + tsc +
+  knip + vitest (39 test files, 387 vitest tests pass total).
 
 ### T09 notes
 
-- (empty)
+- PASS on attempt #1 (TDD: RED → GREEN, no debugger needed).
+- See `docs/specs/fleet-database/notes.md` § "T09 notes" for the full
+  decision log + verdict, including the layout choice (4-column Grid),
+  the `minPointSize={2}` decision for zero-count fuel buckets, and the
+  Tooltip formatter's strict-typed signature.
+- Files created: `frontend/src/components/FleetDatabase/AggregatePanel.tsx`
+  (~265 lines — 4-card panel with TotalCard + BarChartCard + EmptyState
+  primitives + 3 row-mapper functions) and
+  `frontend/src/components/FleetDatabase/AggregatePanel.test.tsx`
+  (~315 lines — 15 tests across 8 describes covering all 6 mandated
+  bullets + 3 empty-state extras + 3 source-grep token-discipline checks).
+- Gate: `make check-frontend` GREEN — eslint + prettier --check + tsc
+  + knip + vitest (40 test files, 402 vitest tests pass total).
+  `AggregatePanelProps` demoted to module-private after knip flagged it.
 
 ### T10 notes
 
-- (empty)
+- PASS on attempt #1 (TDD: RED → GREEN, no debugger needed).
+- See `docs/specs/fleet-database/notes.md` § "T10 notes" for the full
+  decision log + verdict, including the route-path choice (dotted
+  convention `fleet.explore.tsx` → `/fleet/explore` worked; fallback
+  unused), the routeTree regen procedure (`npm run build` triggered
+  the vite plugin's `Generating routes…` step cleanly), and the
+  DataTable bypass rationale (POST-only endpoint vs DataTable's GET
+  assumption — drove the row table directly via
+  `useQuery(fleetQueryOptions(...))` + a thin Chakra `<Table.Root>`).
+- Files created: `frontend/src/routes/_layout/fleet.explore.tsx`
+  (~360 lines — the route component, frozen UI strings, 9-column row
+  table, Prev/Next pagination, modal+chips wiring) and
+  `frontend/src/routes/_layout/-fleet.explore.test.tsx` (~520 lines —
+  6 mandated test cases against the mock-fetch router harness
+  mirroring `-fleet-overview-flow.test.tsx`).
+- File auto-regenerated: `frontend/src/routeTree.gen.ts` — added the
+  `LayoutFleetExploreImport` + `/fleet/explore` registration.
+- Gate: `make check-frontend` GREEN — eslint + prettier --check + tsc +
+  knip + vitest (41 test files, 408 vitest tests pass total).
+- Manual browser smoke deferred to T14 (no browser available in the
+  current execution context; integration test exercises the same code
+  paths with mocked fetch + synthetic router).
 
 ### T11 notes
 
-- (empty)
+- PASS on attempt #1 (TDD: RED → GREEN, no debugger needed).
+- See `docs/specs/fleet-database/notes.md` § "T11 notes" for the full
+  decision log (placement choice, parallel-session guard, gate output).
+- File modified: `frontend/src/components/Common/Sidebar.tsx` — 2 lines
+  added (the `FiDatabase` import + one `navItems` entry at index 1).
+  Zero existing nav items reordered, removed, or otherwise touched.
+- File modified: `frontend/src/components/Common/Sidebar.test.tsx` —
+  +1 synthetic route registration, +1 child in `addChildren`, +1 row
+  in the regression-pin `expected` table, +1 hrefs assertion in the
+  reordering test, +1 new describe block (4 cases) covering the new
+  entry's link target, placement (immediately after Fleet Overview),
+  active-state styling at `/fleet/explore`, inactive at `/`, plus a
+  source-level no-hex grep. 7 → 13 tests in the file.
+- Gate: `make check-frontend` GREEN — eslint + prettier --check + tsc +
+  knip + vitest (41 test files, 413 vitest tests pass total).
 
 ### T12 notes
 
-- (empty)
+- PASS on attempt #1 (TDD: both new tests green on first run; no debugger needed).
+- See `docs/specs/fleet-database/notes.md` § "T12 notes" for the full
+  decision log + verdict, including the per-REQ verification matrix
+  (12 rows, every cited file/case spot-grepped) and the T10 modal-apply
+  flake non-recurrence note.
+- Files modified (append-only, one new test each):
+  `backend/tests/modules/vehicles/test_query_route.py` (added
+  `test_end_to_end_filter_aggregations_pagination`; 10 → 11 tests) and
+  `frontend/src/routes/_layout/-fleet.explore.test.tsx` (added a new
+  `describe` block `T12 (REQ-12 end-to-end)` containing
+  `test_end_to_end_filter_to_render`; 6 → 7 tests).
+- Production code untouched — T03/T04 (backend) and T05–T10 (frontend)
+  deliverables already passed every assertion the new end-to-end tests
+  make.
+- Gates: `make check-backend` GREEN (1010 passed, was 1009) AND
+  `make check-frontend` GREEN (414 passed, was 413). Both green on
+  first attempt; T10 modal-apply flake did NOT recur.
 
 ### T13 notes
 

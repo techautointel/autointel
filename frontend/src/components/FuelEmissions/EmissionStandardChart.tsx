@@ -23,8 +23,19 @@ import { system } from "@/theme"
 
 const PRIMARY_FILL = system.token.var("colors.ui.primary")
 const BORDER_STROKE = system.token.var("colors.ui.border")
+const AXIS_TICK_FILL = system.token.var("colors.ui.text.secondary")
+const AXIS_LINE_STROKE = system.token.var("colors.ui.border")
 
 const numberFormatter = new Intl.NumberFormat("en-US")
+
+// Compact-number tickFormatter: `1.2M`, `550k`, `0`. Collapses 7-digit
+// counts so they don't clip the card's left edge at lg-2 column width
+// (rubric §2 / §6 #1).
+const formatYAxisTick = (v: number): string => {
+  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1)}M`
+  if (v >= 1_000) return `${Math.round(v / 1_000)}k`
+  return `${v}`
+}
 
 const formatTooltipValue = (
   value: number | string | ReadonlyArray<number | string> | undefined,
@@ -66,7 +77,7 @@ export function EmissionStandardChart() {
       </Card.Header>
       <Card.Body p={4}>
         <ResponsiveContainer width="100%" height={300}>
-          <BarChart data={chartData} margin={{ top: 8, right: 16, left: 0, bottom: 8 }}>
+          <BarChart data={chartData} margin={{ top: 8, right: 16, left: 12, bottom: 8 }}>
             <CartesianGrid horizontal vertical={false} stroke={BORDER_STROKE} />
             <XAxis
               dataKey="name"
@@ -74,9 +85,16 @@ export function EmissionStandardChart() {
               angle={-30}
               textAnchor="end"
               height={50}
-              tick={{ fontSize: 12 }}
+              tick={{ fontSize: 12, fill: AXIS_TICK_FILL }}
+              stroke={AXIS_LINE_STROKE}
             />
-            <YAxis allowDecimals={false} />
+            <YAxis
+              allowDecimals={false}
+              width={64}
+              tickFormatter={formatYAxisTick}
+              tick={{ fontSize: 12, fill: AXIS_TICK_FILL }}
+              stroke={AXIS_LINE_STROKE}
+            />
             <Tooltip formatter={formatTooltipValue} />
             <Bar dataKey="value" fill={PRIMARY_FILL} isAnimationActive={false} minPointSize={1} />
           </BarChart>

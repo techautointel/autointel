@@ -115,4 +115,50 @@ describe("Co2ByCountyChart — T08", () => {
     const { container } = renderWithProviders(<Co2ByCountyChart data={data} />)
     expect(container.querySelectorAll(".recharts-bar-rectangle")).toHaveLength(1)
   })
+
+  it("filters out dirty-sentinel `apskritis_code` rows starting with '- ' and single-row counties (vehicle_count < 100)", () => {
+    // Design-review iter 1 fix #3: suppress upstream-CSV data-quality
+    // artefacts (`- Č`, `- L`) and single-row dirty counties so the chart
+    // shows only real Lithuanian counties (rubric §11 #10).
+    const data: Co2ByCountyItem[] = [
+      {
+        apskritis_code: "VIL",
+        apskritis_description_en: "Vilnius",
+        avg_co2_g_per_km: 180.5,
+        vehicle_count: 1000,
+      },
+      {
+        apskritis_code: "- Č",
+        apskritis_description_en: null,
+        avg_co2_g_per_km: 200.0,
+        vehicle_count: 1,
+      },
+      {
+        apskritis_code: "- L",
+        apskritis_description_en: null,
+        avg_co2_g_per_km: 220.0,
+        vehicle_count: 1,
+      },
+      {
+        apskritis_code: "TINY",
+        apskritis_description_en: "Tiny",
+        avg_co2_g_per_km: 150.0,
+        vehicle_count: 50, // below 100 threshold
+      },
+    ]
+    const { container } = renderWithProviders(<Co2ByCountyChart data={data} />)
+    // Only VIL (vehicle_count=1000, code="VIL") passes — all 3 others are
+    // suppressed by the new filter.
+    expect(container.querySelectorAll(".recharts-bar-rectangle")).toHaveLength(1)
+  })
+
+  it("renders 10 bars for the 10-county fixture (interval={0} + filter both honoured)", () => {
+    // Design-review iter 1 fix #3: with `interval={0}` on the Y-axis +
+    // the dirty-sentinel filter, all 10 LT-county fixture rows render as
+    // bars (none silently dropped by Recharts' auto-skip heuristic and
+    // none dropped by the filter — fixture uses real LT codes with
+    // `vehicle_count >= 100`).
+    const { container } = renderWithProviders(<Co2ByCountyChart data={makeFixture()} />)
+    expect(container.querySelectorAll(".recharts-bar-rectangle")).toHaveLength(10)
+  })
 })

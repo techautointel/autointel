@@ -3,12 +3,12 @@ import { Link, useRouterState } from "@tanstack/react-router"
 import {
   FiActivity,
   FiBarChart2,
+  FiDatabase,
   FiGlobe,
   FiHome,
   FiMap,
   FiSettings,
   FiTruck,
-  FiZap,
   FiClock,
 } from "react-icons/fi"
 
@@ -20,10 +20,10 @@ interface NavItem {
 
 const navItems: NavItem[] = [
   { label: "Fleet Overview", icon: FiHome, to: "/" },
+  { label: "Fleet Database", icon: FiDatabase, to: "/fleet/explore" },
   { label: "Fuel & Emissions", icon: FiActivity, to: "/fuel-emissions" },
-  { label: "Brands & Models", icon: FiTruck, to: "/brands" },
+  { label: "Brand & Model", icon: FiTruck, to: "/brand-model" },
   { label: "Regions", icon: FiMap, to: "/regions" },
-  { label: "Fuel & Emissions", icon: FiZap, to: "/fuel" },
   { label: "Age & Mileage", icon: FiClock, to: "/age" },
   { label: "Import Origins", icon: FiGlobe, to: "/origins" },
   { label: "Analytics", icon: FiBarChart2, to: "/analytics" },

@@ -28,10 +28,24 @@ import type { EvAdoptionItem } from "@/lib/dashboard"
 import { system } from "@/theme"
 
 const PRIMARY_STROKE = system.token.var("colors.ui.primary")
-const SECONDARY_STROKE = system.token.var("colors.ui.secondary")
+// Hybrid is the supporting (non-focal) series — render in a neutral gray
+// so the focal BEV (`ui.primary`) line carries the single-accent storyline
+// (rubric §11 #4 / single-accent for focal categories).
+const SECONDARY_STROKE = system.token.var("colors.gray.400")
 const BORDER_STROKE = system.token.var("colors.ui.border")
+const AXIS_TICK_FILL = system.token.var("colors.ui.text.secondary")
+const AXIS_LINE_STROKE = system.token.var("colors.ui.border")
 
 const numberFormatter = new Intl.NumberFormat("en-US")
+
+// Compact-number tickFormatter: `1.2M`, `550k`, `0`. Collapses 7-digit
+// counts so they don't clip the card's left edge at lg-2 column width
+// (rubric §2 / §6 #1).
+const formatYAxisTick = (v: number): string => {
+  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1)}M`
+  if (v >= 1_000) return `${Math.round(v / 1_000)}k`
+  return `${v}`
+}
 
 const formatTooltipValue = (
   value: number | string | ReadonlyArray<number | string> | undefined,
@@ -75,10 +89,21 @@ export function EvAdoptionChart({ data }: EvAdoptionChartProps) {
       </Card.Header>
       <Card.Body p={4}>
         <ResponsiveContainer width="100%" height={300}>
-          <LineChart data={chartData} margin={{ top: 8, right: 16, left: 0, bottom: 8 }}>
+          <LineChart data={chartData} margin={{ top: 8, right: 16, left: 12, bottom: 8 }}>
             <CartesianGrid horizontal vertical={false} stroke={BORDER_STROKE} />
-            <XAxis dataKey="year" interval={0} tick={{ fontSize: 12 }} />
-            <YAxis allowDecimals={false} />
+            <XAxis
+              dataKey="year"
+              interval={0}
+              tick={{ fontSize: 12, fill: AXIS_TICK_FILL }}
+              stroke={AXIS_LINE_STROKE}
+            />
+            <YAxis
+              allowDecimals={false}
+              width={64}
+              tickFormatter={formatYAxisTick}
+              tick={{ fontSize: 12, fill: AXIS_TICK_FILL }}
+              stroke={AXIS_LINE_STROKE}
+            />
             <Tooltip formatter={formatTooltipValue} />
             <Line
               type="monotone"
@@ -106,7 +131,7 @@ export function EvAdoptionChart({ data }: EvAdoptionChartProps) {
             </Text>
           </Flex>
           <Flex align="center" gap={2}>
-            <Box w={3} h={3} borderRadius="full" bg="ui.secondary" />
+            <Box w={3} h={3} borderRadius="full" bg="gray.400" />
             <Text fontSize="sm" color="ui.text.primary">
               Hybrid
             </Text>

@@ -60,7 +60,7 @@ import re
 import time
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from sqlalchemy import (
     BigInteger,
@@ -105,10 +105,16 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     import psycopg
+    from sqlalchemy import Select
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from app.core.pagination import TableQuery
-    from app.modules.vehicles.schemas import LookupRow, SnapshotSummary
+    from app.modules.vehicles.filters import BrandModelFilters
+    from app.modules.vehicles.schemas import (
+        LookupRow,
+        SnapshotSummary,
+        VehicleSearchRow,
+    )
 
 # Sentinels the publisher uses to mean "no value" — these are EXPECTED
 # and must NOT trigger parse-failure logging (would otherwise emit
@@ -2744,6 +2750,302 @@ async def stream_ingest(
         raise
 
 
+# ---------------------------------------------------------------------------
+# dashboard-brand-model T02 — /brands + /models lookup-endpoint helpers
+# (REQ-1 / REQ-2). Each helper is ONE ``select(...).group_by(...)``
+# returning ``(value, count)`` tuples for the resolved snapshot. The
+# helpers are append-only on this module so prior specs' exports stay
+# stable; the route layer in routes.py wraps them in the standard
+# empty-DB-404 + auth-guard pattern.
+#
+# Filter semantics (per spec REQ-1 / REQ-2 / REQ-9):
+#
+# * ``snapshot_date`` is the resolved (or explicitly-pinned) snapshot.
+#   Lookup helpers do NOT default — the route layer resolves it via
+#   ``resolve_snapshot_date`` and short-circuits with 404 when no
+#   successful imports exist.
+# * ``prefix`` is matched case-insensitively against the lookup column
+#   (``ILIKE prefix || '%'``). Empty / None ``prefix`` skips the
+#   predicate entirely.
+# * ``limit`` is the row cap; defaults / caps are enforced by the route
+#   handler's ``Query(...)`` constraints (the helpers trust the value).
+# * ``/models`` requires at least one ``brand`` filter — the route
+#   layer rejects an empty list with 422; the helper trusts that
+#   ``brands`` is non-empty.
+# * NULL ``MARKE`` / ``KOMERCINIS_PAV`` rows are EXCLUDED from the
+#   distinct list (NULL is not a valid lookup value — a brand /  model
+#   "NULL" would surface as a phantom autocomplete entry).
+#
+# Sort: ``ORDER BY LOWER(...)`` so the JSON ordering matches the
+# autocomplete's case-insensitive display order without a second pass.
+# Postgres uses ICU collation under the hood; ``LOWER()`` is the
+# stable cross-platform substitute.
+
+
+async def list_brands(
+    session: AsyncSession,
+    snapshot_date: date,
+    *,
+    prefix: str | None,
+    limit: int,
+) -> list[dict[str, Any]]:
+    """Return distinct ``MARKE`` values + counts for the given snapshot
+    (``dashboard-brand-model`` REQ-1).
+
+    SQL shape::
+
+        SELECT marke, COUNT(*) AS count
+          FROM vehicle_snapshots
+         WHERE snapshot_date = :snapshot_date
+           AND marke IS NOT NULL
+           [AND marke ILIKE :prefix || '%']
+         GROUP BY marke
+         ORDER BY LOWER(marke)
+         LIMIT :limit
+
+    The ``ILIKE`` predicate matches case-insensitively (Postgres-native).
+    Empty / None ``prefix`` skips the predicate entirely.
+
+    Returns a list of ``{"brand": str, "count": int}`` dicts; the route
+    layer wraps the result in :class:`BrandLookupResponse`.
+    """
+
+    stmt = (
+        select(
+            VehicleSnapshot.marke.label("brand"),
+            func.count().label("count"),
+        )
+        .where(VehicleSnapshot.snapshot_date == snapshot_date)
+        .where(VehicleSnapshot.marke.isnot(None))
+    )
+
+    if prefix:
+        # ``ILIKE prefix || '%'`` — case-insensitive prefix match. The
+        # route handler's ``Query(..., max_length=40)`` enforces the
+        # length cap before this code runs.
+        stmt = stmt.where(VehicleSnapshot.marke.ilike(f"{prefix}%"))
+
+    stmt = (
+        stmt.group_by(VehicleSnapshot.marke)
+        .order_by(func.lower(VehicleSnapshot.marke))
+        .limit(limit)
+    )
+
+    rows = (await session.execute(stmt)).mappings().all()
+    return [{"brand": row["brand"], "count": int(row["count"])} for row in rows]
+
+
+async def list_models(
+    session: AsyncSession,
+    snapshot_date: date,
+    *,
+    brands: list[str],
+    prefix: str | None,
+    limit: int,
+) -> list[dict[str, Any]]:
+    """Return distinct ``(MARKE, KOMERCINIS_PAV)`` pairs + counts for the
+    given brands (``dashboard-brand-model`` REQ-2).
+
+    SQL shape::
+
+        SELECT marke, komercinis_pav, COUNT(*) AS count
+          FROM vehicle_snapshots
+         WHERE snapshot_date = :snapshot_date
+           AND marke IS NOT NULL
+           AND komercinis_pav IS NOT NULL
+           AND marke IN :brands
+           [AND komercinis_pav ILIKE :prefix || '%']
+         GROUP BY marke, komercinis_pav
+         ORDER BY LOWER(marke), LOWER(komercinis_pav)
+         LIMIT :limit
+
+    The ``brands`` list is REQUIRED to be non-empty — the route handler
+    rejects an empty list with 422 before this helper runs.
+
+    Returns a list of ``{"brand": str, "model": str, "count": int}``
+    dicts; the route layer wraps the result in
+    :class:`ModelLookupResponse`.
+    """
+
+    stmt = (
+        select(
+            VehicleSnapshot.marke.label("brand"),
+            VehicleSnapshot.komercinis_pav.label("model"),
+            func.count().label("count"),
+        )
+        .where(VehicleSnapshot.snapshot_date == snapshot_date)
+        .where(VehicleSnapshot.marke.isnot(None))
+        .where(VehicleSnapshot.komercinis_pav.isnot(None))
+        .where(VehicleSnapshot.marke.in_(brands))
+    )
+
+    if prefix:
+        stmt = stmt.where(VehicleSnapshot.komercinis_pav.ilike(f"{prefix}%"))
+
+    stmt = (
+        stmt.group_by(VehicleSnapshot.marke, VehicleSnapshot.komercinis_pav)
+        .order_by(
+            func.lower(VehicleSnapshot.marke),
+            func.lower(VehicleSnapshot.komercinis_pav),
+        )
+        .limit(limit)
+    )
+
+    rows = (await session.execute(stmt)).mappings().all()
+    return [
+        {"brand": row["brand"], "model": row["model"], "count": int(row["count"])}
+        for row in rows
+    ]
+
+
+# ---------------------------------------------------------------------------
+# dashboard-brand-model T07 — search_vehicles (REQ-8).
+#
+# Cursor-paginated (offset-keyed via Page[T] envelope) row search over
+# vehicle_snapshots, narrowed by the 7-axis BrandModelFilters envelope.
+# Projects 7 result-table columns + snapshot_date as VehicleSearchRow.
+#
+# Lookup-FK joins use ``sqlalchemy.orm.aliased(...)`` for the THREE lookup
+# tables (degalai, apskritis, dae_statusas) that ALSO feature in
+# _apply_brand_model_filters' EXISTS subqueries. Without aliases, the
+# inner EXISTS would auto-correlate against our outer LEFT JOIN and
+# SQLAlchemy strips its FROM clause → InvalidRequestError. T06's
+# stats_by_region documented this gotcha verbatim — same fix applies
+# here, but for THREE lookups (region/fuel/status) instead of one
+# (region only). The vald_tipas FK is NOT projected onto the result row
+# (not a search-result column per spec REQ-8) but the filter helper still
+# references the unaliased ValdTipas via EXISTS — no aliasing needed
+# because the outer SELECT does not reference ValdTipas at all.
+#
+# Strategy:
+#   1. Build a base SELECT(VehicleSnapshot.snapshot_date, marke,
+#      komercinis_pav, gamybos_metai, degalai_alias.code,
+#      apskritis_alias.code, rida, dae_statusas_alias.code) with
+#      LEFT JOINs to the three aliased lookup tables.
+#   2. Apply ``WHERE snapshot_date = :snapshot_date``.
+#   3. Decorate with ``_apply_brand_model_filters`` when the filter
+#      envelope carries any populated axis (same has_filters predicate
+#      pattern as T03..T06).
+#   4. Compute ``total`` via ``COUNT(*)`` over a subquery wrap of the
+#      filtered base SELECT.
+#   5. Apply pagination + (whitelisted) sort via ``paginate_query``.
+#      Filter whitelist on TableQuery is EMPTY — filters are owned by
+#      BrandModelFilters, NOT TableQuery's bracket-keyed mechanism.
+#   6. Materialise rows; convert to list[dict] for the route layer to
+#      wrap in Page[VehicleSearchRow].
+
+
+async def search_vehicles(
+    session: AsyncSession,
+    snapshot_date: date,
+    filters: BrandModelFilters | None,
+    query: TableQuery,
+) -> Page[VehicleSearchRow]:
+    """Cursor-paginated vehicle row search (REQ-8).
+
+    Returns a :class:`Page` of :class:`VehicleSearchRow` items projected
+    from ``vehicle_snapshots`` LEFT-joined to ``degalai`` / ``apskritis``
+    / ``dae_statusas`` (the three lookup tables whose codes appear on
+    the result row). The :class:`BrandModelFilters` envelope narrows the
+    underlying SELECT BEFORE pagination is applied; ``query`` carries
+    the standard pagination + sort knobs (:class:`TableQuery`).
+
+    Sort whitelist (per spec REQ-8): ``{marke, komercinis_pav,
+    gamybos_metai, rida}``. Default ordering (when ``query.sort`` is
+    unset) is ``marke ASC, komercinis_pav ASC``. Filter whitelist on
+    :class:`TableQuery` is EMPTY — filter inputs are explicit query
+    params owned by this route via :class:`BrandModelFilters`, NOT the
+    generic ``filter[<col>]=<v>`` mechanism.
+
+    Empty-filter / empty-result behaviour: when the filter envelope
+    excludes every row, the function returns a :class:`Page` with
+    ``items=[]`` and ``total=0`` — distinct from the empty-DB-404
+    contract, which the route layer handles BEFORE delegating here.
+    """
+
+    # Late imports — avoid circular dependency with schemas.py and keep
+    # this module's top-of-file import group focused on the ingest path.
+    from sqlalchemy.orm import aliased
+
+    from app.modules.vehicles.filters import _apply_brand_model_filters
+    from app.modules.vehicles.schemas import VehicleSearchRow as _VehicleSearchRow
+
+    # Alias the THREE lookup tables that ALSO feature in
+    # ``_apply_brand_model_filters``'s EXISTS subqueries (degalai / apskritis
+    # / dae_statusas). Without the alias, SQLAlchemy auto-correlates the
+    # inner EXISTS reference against our outer LEFT JOIN and emits
+    # ``InvalidRequestError: Select statement returned no FROM clauses``.
+    # Mirrors T06's stats_by_region fix verbatim — the alias decouples
+    # outer projection / GROUP BY from the EXISTS subquery's FROM list.
+    degalai_outer = aliased(Degalai)
+    apskritis_outer = aliased(Apskritis)
+    dae_statusas_outer = aliased(DaeStatusas)
+
+    base = (
+        select(
+            VehicleSnapshot.snapshot_date.label("snapshot_date"),
+            VehicleSnapshot.marke.label("marke"),
+            VehicleSnapshot.komercinis_pav.label("komercinis_pav"),
+            VehicleSnapshot.gamybos_metai.label("gamybos_metai"),
+            degalai_outer.code.label("degalai_code"),
+            apskritis_outer.code.label("apskritis_code"),
+            VehicleSnapshot.rida.label("rida"),
+            dae_statusas_outer.code.label("dae_statusas_code"),
+        )
+        .select_from(VehicleSnapshot)
+        .outerjoin(degalai_outer, VehicleSnapshot.degalai_id == degalai_outer.id)
+        .outerjoin(apskritis_outer, VehicleSnapshot.apskritis_id == apskritis_outer.id)
+        .outerjoin(
+            dae_statusas_outer,
+            VehicleSnapshot.dae_statusas_id == dae_statusas_outer.id,
+        )
+        .where(VehicleSnapshot.snapshot_date == snapshot_date)
+    )
+
+    if filters is not None:
+        # Same cast pattern as T03/T04/T05/T06 — the filter helper is
+        # annotated with ``Select[tuple[VehicleSnapshot]]``; our SELECT
+        # projects 8 columns. The runtime contract (``stmt.where(...)``)
+        # is generic, so the cast is documentation-only — it does not
+        # weaken the helper for other callers. filters.py is OUT of T07
+        # boundary so its annotation is NOT widened here.
+        base = cast(
+            "Select[tuple[Any, ...]]",
+            _apply_brand_model_filters(
+                cast("Select[tuple[VehicleSnapshot]]", base),
+                filters,
+            ),
+        )
+
+    # ``total`` over the FILTERED base SELECT — wrap in a subquery so the
+    # WHERE / EXISTS clauses survive the COUNT(*).
+    total_stmt = select(func.count()).select_from(base.subquery())
+    total = (await session.execute(total_stmt)).scalar_one()
+
+    # Default sort: ``marke ASC, komercinis_pav ASC`` (per spec REQ-8) —
+    # only applied when ``query.sort`` is unset; ``paginate_query`` then
+    # appends LIMIT/OFFSET correctly without re-applying ORDER BY.
+    if query.sort is None:
+        base = base.order_by(VehicleSnapshot.marke, VehicleSnapshot.komercinis_pav)
+
+    paged = paginate_query(
+        base,
+        query,
+        sortable={"marke", "komercinis_pav", "gamybos_metai", "rida"},
+        filterable=set(),
+    )
+
+    rows = (await session.execute(paged)).mappings().all()
+    items = [_VehicleSearchRow.model_validate(dict(row)) for row in rows]
+
+    return Page[_VehicleSearchRow](
+        items=items,
+        total=int(total or 0),
+        page=query.page,
+        page_size=query.page_size,
+    )
+
+
 __all__ = [
     "LOOKUP_FIELD_MAP",
     "LOOKUP_TABLE_MAP",
@@ -2756,12 +3058,15 @@ __all__ = [
     "derive_powertrain",
     "get_latest_snapshot",
     "get_or_create_lookup",
+    "list_brands",
     "list_lookup",
+    "list_models",
     "list_snapshots",
     "parse_date",
     "parse_float",
     "parse_int",
     "resolve_snapshot_date",
+    "search_vehicles",
     "stream_ingest",
     "stream_ingest_legacy",
 ]

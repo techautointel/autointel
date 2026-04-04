@@ -145,4 +145,21 @@ describe("EuroByFuelChart — T08", () => {
 
     expect(container.querySelector("[data-testid='chart-euro-by-fuel']")).not.toBeNull()
   })
+
+  it("does NOT use the saturated `ui.warning` token for any stack layer (design-review fix #4)", () => {
+    // Design-review iter 1 fix #4: re-grade the palette so `Unknown` (the
+    // dominant stack in production data) is the most muted gray, not the
+    // saturated warning-orange. Assert no Bar fill resolves to the
+    // ui.warning CSS variable.
+    const { container } = renderWithProviders(<EuroByFuelChart data={makeFixture()} />)
+    const bars = Array.from(container.querySelectorAll(".recharts-bar-rectangle path"))
+    const fills = bars.map((node) => (node as SVGPathElement).getAttribute("fill") ?? "")
+    // `system.token.var("colors.ui.warning")` resolves to a CSS var() that
+    // includes the literal token name in the fallback chain (e.g.
+    // `var(--chakra-colors-ui-warning, ...)`). None of the rendered bars
+    // should reference that token after the regrade.
+    for (const fill of fills) {
+      expect(fill).not.toMatch(/ui-warning/)
+    }
+  })
 })

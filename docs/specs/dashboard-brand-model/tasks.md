@@ -25,7 +25,7 @@
 
 ## T01 — Backend: filter input model + shared filter-clause builder + fixture
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/filters.py` (new)
   - `backend/tests/vehicles/test_brand_model_filters.py` (new)
@@ -63,7 +63,7 @@
 
 ## T02 — Backend: `/brands` + `/models` lookup endpoints (REQ-1, REQ-2)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/services.py` (extend — new
     `list_brands` / `list_models` query helpers)
@@ -109,7 +109,7 @@
 
 ## T03 — Backend: `/stats/by-fuel` extension + `applied_filters` field (REQ-7 + backward-compat)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/schemas.py` (extend `StatsByFuel`)
   - `backend/app/modules/vehicles/stats.py` (extend `stats_by_fuel`)
@@ -153,7 +153,7 @@
 
 ## T04 — Backend: `/stats/top-brands` + `/stats/top-models` (REQ-3, REQ-4)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/schemas.py` (extend — `TopBrandItem`
     / `StatsTopBrands` / `TopModelItem` / `StatsTopModels`)
@@ -195,7 +195,7 @@
 
 ## T05 — Backend: `/stats/by-year` (REQ-5, fixed 31-bucket)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/schemas.py` (extend — `YearBucketItem`
     / `StatsByYear`)
@@ -227,7 +227,7 @@
 
 ## T06 — Backend: `/stats/by-region` (REQ-6, filter-aware)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/schemas.py` (extend — `RegionStatItem`
     / `StatsByRegion`)
@@ -256,7 +256,7 @@
 
 ## T07 — Backend: `/search` cursor-paginated endpoint (REQ-8)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/schemas.py` (extend — `VehicleSearchRow`)
   - `backend/app/modules/vehicles/services.py` (extend —
@@ -304,7 +304,7 @@
 
 ## T08 — Frontend: `lib/brand-model.ts` API client + types
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/lib/brand-model.ts` (new)
   - `frontend/src/lib/brand-model.test.ts` (new)
@@ -344,7 +344,7 @@
 
 ## T09 — Frontend: `useBrandModelFilters` hook + URL search schema
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/hooks/useBrandModelFilters.ts` (new)
   - `frontend/src/hooks/useBrandModelFilters.test.tsx` (new)
@@ -376,7 +376,7 @@
 
 ## T10 — Frontend: 6 widget components (chart × 5 + ResultsTable)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/components/BrandModel/BrandsChart.tsx` (new)
   - `frontend/src/components/BrandModel/ModelsChart.tsx` (new)
@@ -427,7 +427,7 @@
 
 ## T11 — Frontend: route `/brand-model` shell (header + filter panel + 6-widget grid + frozen strings)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/routes/_layout/brand-model.tsx` (new)
   - `frontend/src/routes/_layout/-brand-model.test.tsx` (new)
@@ -511,7 +511,7 @@
 
 ## T12 — Frontend: sidebar entry (audit + relink existing entry OR add new)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/components/Common/Sidebar.tsx`
   - `frontend/src/components/Common/Sidebar.test.tsx` (extend if it
@@ -538,7 +538,7 @@
 
 ## T13 — Frontend: integration flow test (URL ↔ widgets ↔ filters)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/routes/_layout/-brand-model-flow.test.tsx` (new — `-`
     prefix mandatory)
@@ -575,7 +575,7 @@
 
 ## T14 — qa-engineer browser-probe (two-pass: populated + empty)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done (Pass 1 PASS; Pass 2 deferred to T13 integration coverage per project memory `feedback_qa_engineer_dev_db.md`)
 - **Boundary**:
   - `docs/specs/dashboard-brand-model/notes.md` (append findings)
   - `backend/tests/fixtures/sample-50.csv` (created in
@@ -627,7 +627,7 @@
 
 ## T15 — End-to-end integration test covering all REQs
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/tests/vehicles/test_brand_model_e2e.py` (new — top-level
     backend integration test that exercises all 8 endpoints back-to-back
@@ -667,6 +667,46 @@
     - `page_size=200` on `/search` → 422.
   - Run `make check` (both backend + frontend) and verify zero
     regressions across the entire codebase.
+
+---
+
+## Tdesign-1 — Apply design-review fixes (iteration 1)
+
+- **Status**: 🔄 in-progress
+- **Boundary**:
+  - `frontend/src/components/BrandModel/ResultsTable.tsx` + `.test.tsx`
+  - `frontend/src/components/BrandModel/BrandsChart.tsx` + `.test.tsx`
+  - `frontend/src/components/BrandModel/ModelsChart.tsx` + `.test.tsx`
+  - `frontend/src/components/BrandModel/YearChart.tsx` + `.test.tsx`
+  - `frontend/src/components/BrandModel/RegionChart.tsx` + `.test.tsx`
+  - `frontend/src/components/BrandModel/FuelChart.tsx` + `.test.tsx`
+  - `frontend/src/routes/_layout/brand-model.tsx`
+- **Depends**: T15
+- **Accept**: `make check-frontend` green AND a re-run of design-reviewer no longer flags the same items.
+- **Description**: Apply the 7 fixes from `docs/specs/dashboard-brand-model/design-review.md` (iteration 1). Do NOT refactor beyond them. Backend interpretation choices (apply at implementer judgment, document in notes.md):
+  1. **Row-count badge** in `ResultsTable.tsx` rendering `${total.toLocaleString("en-US")} ${total === 1 ? "vehicle matches" : "vehicles match"}` (matches spec frozen string `ROW_COUNT_PATTERN` from T11).
+  2. **Pagination controls** in `ResultsTable.tsx` — Prev/Next + "Showing X-Y of N" status. Wire to TanStack Router via the `cursor` (page-index) URL search param. Reuse `<DataTable>` pagination if practical, otherwise inline.
+  3. **Rotated X-axis labels** — switch the 4 bottom-row charts (ModelsChart, YearChart, RegionChart, FuelChart) to horizontal-bar layout (`<BarChart layout="vertical">` with `<YAxis dataKey="..." type="category" width={120}>`) OR promote YearChart to a full-width hero row in `brand-model.tsx`. Implementer's judgment — go with whichever produces fewer follow-ups.
+  4. **`gray.400` → `ui.text.muted`** in `BrandsChart.tsx:43` and `ModelsChart.tsx:29` — including the doc comments at lines 11 and 7 respectively.
+  5. **Right-align** Year + Mileage columns in `ResultsTable.tsx` with `textAlign="right"` and `style={{ fontVariantNumeric: "tabular-nums" }}`.
+  6. **Custom Recharts tooltip** in `BrandsChart.tsx` and `ModelsChart.tsx`. **Pragmatic interpretation of Fix 6b**: backend doesn't ship `distinct_count`. Use the wire `count` and amend the frozen tooltip string to `"Other ({n} vehicles combined): {n}"` to be honest about what `n` is. The spec `OTHER_TOOLTIP_PATTERN` had `n values combined` which was ambiguous; update the const to `"Other ({n} vehicles combined): {n}"`. Apply `Intl.NumberFormat("en-US")` to all numeric tooltip outputs (no raw integers).
+  7. **Welcome line** — investigate whether the `Welcome, admin@example.com` text is rendered by `brand-model.tsx` directly OR by the shared `_layout.tsx`. If local, remove from `brand-model.tsx`. If in shared layout, **leave it alone and document as human follow-up** (removing it would affect Fleet Overview, Fuel & Emissions, and other dashboards — out of scope for this spec's design review).
+
+  Update tests where they assert visual contracts (e.g. row-count badge text, pagination controls, tooltip text, right-alignment style). Keep all existing byte-exact label/title/testid assertions intact.
+
+---
+
+## Tcleanup-1 — Wire `stringifySearch: qss.encode` + `parseSearch: qss.decode` on the production router
+
+- **Status**: ✅ done
+- **Boundary**:
+  - `frontend/src/main.tsx`
+- **Depends**: T11
+- **Accept**:
+  - `cd frontend && npm run build` produces a clean bundle (regenerates `routeTree.gen.ts`).
+  - `make check-frontend` green.
+  - Manual sanity: read `main.tsx` to verify both `parseSearch: qss.parse` (or `qss.decode`) and `stringifySearch: qss.stringify` (or `qss.encode`) are wired into the `createRouter(...)` call.
+- **Description**: T11 surfaced that TanStack Router 1.19's `stringifySearch` is router-level only (not per-route). Without `qss.encode` wiring on the production router, FilterPanel writes produce JSON-encoded array params (`?brand=%5B%22BMW%22%5D`) that the `lib/brand-model.ts` fetcher and the backend's repeated-query-key parser cannot read back. T11's tests pass because the test harness wires qss locally. T13 integration test and T14 browser-probe will fail in production until this is fixed. Edit `main.tsx`'s `createRouter({...})` call to add `parseSearch: qss.parse` and `stringifySearch: qss.stringify`. Import `qss` from `@tanstack/react-router` (or wherever T09's hook imports it from).
 
 ---
 
@@ -724,7 +764,7 @@ Appended by implementer/debugger/qa-engineer. One section per task.
 
 ### T13 notes
 
-- (empty)
+- See `notes.md` § T13 notes for the canonical write-up.
 
 ### T14 notes
 
@@ -732,4 +772,4 @@ Appended by implementer/debugger/qa-engineer. One section per task.
 
 ### T15 notes
 
-- (empty)
+- See `notes.md` § T15 notes for the canonical write-up.
