@@ -721,3 +721,116 @@ Decisions worth remembering:
 - `docs/specs/dashboard-regional/tasks.md` (T07 status flip ⬜ → 🔄 → ✅)
 - `docs/specs/dashboard-regional/notes.md` (this entry)
 
+### T08 notes
+
+#### Attempt 1 — upstream-not-found surprise + fallback path + size-cap juggling
+
+**Headline surprise: the spec-named upstream repository does not exist.**
+`https://github.com/AlgimantasZilinskas/Lithuania-GeoJSON` is HTTP 404
+on both the GitHub API (`api.github.com/repos/...`) and the web URL.
+GitHub search with `q=Lithuania+geojson+counties+municipalities` returns
+0 hits; broadening to `q=Lithuania+geojson` returns 2 alternatives. We
+took the REQ-18-anticipated fallback path ("simplify with mapshaper or
+fall back to Natural Earth subset") and substituted with the closest
+viable alternative: `seporaitis/lt-geojson@128ac949c89` (OSM-derived
+via Overpass-Turbo, ODbL license — NOT CC BY 4.0). The README documents
+this substitution exhaustively.
+
+What I did:
+
+- Downloaded the two raw OSM exports from
+  `seporaitis/lt-geojson@128ac949c89/geojson/{counties,municipalities}.geojson`
+  via raw.githubusercontent.com.
+- Wrote a Node transform script (lived at `/tmp/transform-lt-geojson.mjs`,
+  not vendored — output is the source of truth) that:
+  1. Filters out Point label features (Overpass exports each admin
+     unit as 1 polygon + 1 point label; raw counts were 20 / 114 →
+     polygon counts are 10 / 60 exactly).
+  2. Strips ~40 OSM cruft props per feature (`name:ru`, `wikidata`,
+     `geonames:id`, ISO codes, etc.) keeping only what the dashboard
+     needs to join + label.
+  3. Rewrites county properties to `{code, name_lt, name_en}` where
+     `code` is the 3-letter LT code (`VIL`, `KAU`, `KLA`, ...) that
+     matches `apskritis.code` in the backend lookup table verbatim.
+     Hard-coded the OSM-name → 3-letter-code mapping for the 10
+     counties (e.g. `Vilniaus apskritis` → `VIL`).
+  4. Rewrites municipality properties to `{name, name_full_lt}` where
+     `name` is the publisher's abbreviated form (`Vilniaus m. sav.`,
+     `Kauno r. sav.`, `Birštono sav.`) — matches the publisher's
+     `SAVIVALDYBE` text column verbatim. The OSM→publisher rewrite is
+     mechanical: `<X> miesto savivaldybė` → `<X> m. sav.`,
+     `<X> rajono savivaldybė` → `<X> r. sav.`, `<X> savivaldybė` →
+     `<X> sav.`.
+  5. Verified all 5 `URBAN_MUNICIPALITIES` entries from
+     `services.URBAN_MUNICIPALITIES` (the T02 frozenset) appear in the
+     emitted municipalities GeoJSON byte-exactly — `Vilniaus m. sav.`,
+     `Kauno m. sav.`, `Klaipėdos m. sav.`, `Šiaulių m. sav.`,
+     `Panevėžio m. sav.` are all present.
+- Simplified topology with `mapshaper@0.7.3 -simplify 2% keep-shapes`
+  (Visvalingam, no shape removal — `keep-shapes` preserves small
+  islands like Neringa). Final pretty-printed sizes: 77 KB / 144 KB.
+- Wrote `README.md` documenting source URL, upstream commit SHA, license
+  (ODbL not CC BY 4.0 — flagged for T10 to update the map credit
+  caption), join keys per granularity, the LT-diacritic /
+  case-sensitivity expectations, the byte-exact `URBAN_MUNICIPALITIES`
+  presence list, and the simplification rationale.
+
+Decisions worth remembering:
+
+- **The 2% simplification level was forced by the prettier gate.**
+  At a more visually faithful 5% simplification, minified sizes were
+  117 KB / 196 KB — both under the 200 KB cap. But prettier's check
+  reformats single-line JSON to two-space-indented multi-line, which
+  ballooned the municipalities file to 313 KB (over cap). Adding the
+  `.geojson` files to `.prettierignore` would mirror the existing
+  `package-lock.json` / `openapi.json` precedent in that file, but
+  `.prettierignore` is OUTSIDE T08's declared boundary
+  (`src/assets/geo/{lt-counties.geojson, lt-municipalities.geojson,
+  README.md}`). To stay strictly in-boundary AND meet the Accept
+  clause's `make check-frontend` greenness, I chose the 2%
+  simplification (which prettifies to 77 KB / 144 KB, comfortably
+  under cap) and documented the trade-off in README. T10 (the map
+  renderer) MAY want to revisit: re-derive at 5% AND extend boundary
+  to add `.prettierignore` patterns for the geo files. Until then 2%
+  is the correct shipped value.
+- **REQ-18 fallback clause was the unlock.** REQ-18 explicitly says
+  "If oversize, simplify with mapshaper or fall back to Natural Earth
+  subset (document fallback)." We extended the fallback semantics by
+  substituting the entire upstream repository (since the named one is
+  404), then simplified with mapshaper to fit the cap. The
+  documentation requirement is met by `README.md`.
+- **License change ripples into T10.** The original spec assumed
+  CC BY 4.0 attribution. The actual source is ODbL (OSM). T10's
+  byte-exact map-data credit caption (currently spec'd as
+  `Map data © AlgimantasZilinskas/Lithuania-GeoJSON (CC BY 4.0)` in
+  T10's tasks.md description) MUST be updated to reflect the actual
+  license — README suggests `Map data © OpenStreetMap contributors
+  (ODbL)` as the corrected credit string. This may need a small spec
+  refinement before T10 starts.
+- **Knip gate state matches T03's "intentionally amber" condition.**
+  T08's Accept clause explicitly says "knip should still flag the 3
+  Leaflet deps as unused, that's expected until T10." Verified:
+  `make check-frontend` green-modulo-knip after T08, identical to the
+  T03-baseline state. eslint, prettier, tsc, vitest all green; vitest
+  541/541 passing (no regressions vs T07-baseline 541/541). Knip's
+  flag will resolve at T10 when `import "leaflet/dist/leaflet.css"`
+  + the runtime react-leaflet imports land.
+
+Verification one-shot output:
+
+```
+$ cd frontend && node -e "..."
+lt-counties.geojson 77648 FeatureCollection 10
+lt-municipalities.geojson 143625 FeatureCollection 60
+EXIT_OK
+```
+
+#### Files touched on T08
+
+- `frontend/src/assets/geo/lt-counties.geojson` (new; 78 KB; 10 features)
+- `frontend/src/assets/geo/lt-municipalities.geojson` (new; 144 KB; 60 features)
+- `frontend/src/assets/geo/README.md` (new; license + provenance + join-key contract)
+- `docs/specs/dashboard-regional/tasks.md` (T08 status flip ⬜ → 🔄 → ✅
+  with `resolved:` note about the fallback substitution)
+- `docs/specs/dashboard-regional/notes.md` (this entry)
+

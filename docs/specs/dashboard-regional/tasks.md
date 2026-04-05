@@ -238,7 +238,7 @@
 
 ## T08 — Frontend: vendor LT GeoJSON files + size/feature-count verification (REQ-18)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done (resolved: spec-named upstream `AlgimantasZilinskas/Lithuania-GeoJSON` does not exist (HTTP 404); used REQ-18 fallback to source from `seporaitis/lt-geojson` (OSM-derived, ODbL) at commit `128ac949c89` — see README for join-key contract + license attribution; T10 will need to update the map credit caption to OSM/ODbL rather than the AlgimantasZilinskas/CC-BY-4.0 string)
 - **Boundary**:
   - `frontend/src/assets/geo/lt-counties.geojson` (new)
   - `frontend/src/assets/geo/lt-municipalities.geojson` (new)
