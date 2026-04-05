@@ -834,3 +834,81 @@ EXIT_OK
   with `resolved:` note about the fallback substitution)
 - `docs/specs/dashboard-regional/notes.md` (this entry)
 
+### T09 notes
+
+#### Attempt 1 — green on first run; pre-existing knip flag carried over from T03/T08
+
+What I did:
+
+- Wrote `frontend/src/lib/regional.test.ts` first (TDD RED) — 44 tests
+  parametrised over the 4 Regional endpoints + 1 drill-down skip case
+  + 1 query-key-prefix invariant + 1 error-class re-export check + 1
+  type-surface smoke. RED on first run with the expected
+  `Failed to resolve import "./regional"` reason.
+- Implemented `frontend/src/lib/regional.ts` mirroring
+  `lib/dashboard.ts` / `lib/brand-model.ts` verbatim: hand-rolled
+  `fetch` with `credentials: "include"`; `AuthUnauthorizedError` on
+  401, `RegionalEmptyError` (re-export of `DashboardEmptyError`) on
+  404, `AuthNetworkError` on network failure. 4 factories:
+  `byRegionQueryOptions(granularity)`,
+  `byRegionCompositionQueryOptions(granularity)`,
+  `regionBrandsQueryOptions(regionCode)`,
+  `regionCompositionQueryOptions(regionCode)`. All pin
+  `staleTime: 30_000`. `regionalQueryKeyPrefix = ["vehicles",
+  "regional"] as const`.
+- 44/44 green on second run. Full vitest suite: 53 files / 585 tests
+  (was 541 pre-T09 — clean +44).
+
+Decisions worth remembering:
+
+- **`RegionalEmptyError` is a re-export of `DashboardEmptyError`, not
+  a subclass.** The orchestrator's brief said "decide which is
+  cleaner; document in notes.md only if you re-export." I re-exported
+  because (a) `instanceof DashboardEmptyError` and `instanceof
+  RegionalEmptyError` then both pass on the same throw, matching
+  exactly the precedent `lib/dashboard.ts` set with
+  `DashboardUnauthorizedError = AuthUnauthorizedError`; (b) the
+  byte-exact 404 body `"no snapshots ingested yet"` is the same
+  signal across all three dashboards (Fleet Overview, Brand & Model,
+  Regional) — modelling it as one class keeps the cross-dashboard
+  empty-state handler trivial.
+- **`regionBrandsQueryOptions(undefined)` short-circuits at TWO
+  layers.** I set `enabled: false` AND made the queryFn body reject
+  if `regionCode === undefined`. The first satisfies react-query's
+  contract (queryFn never invoked); the second is defensive — the
+  test explicitly invokes `queryFn` directly with `await
+  fn({}).catch(() => {})` to assert no fetch fires even when a caller
+  bypasses `enabled`. Removing the queryFn-side guard would fail the
+  test (an undefined regionCode would resolve to URL
+  `/stats/region/_no_region/brands` and fire fetch). Both layers are
+  cheap to keep.
+- **TS test-side typing required `unknown` for parametrised builds.**
+  My first test draft typed the parametrised `EndpointCase.build`
+  callback as `() => ReturnType<typeof byRegionQueryOptions>`. This
+  collapses all 4 distinct response-typed `queryOptions` into one
+  shape and tsc rejects it. Switched to a structural
+  `() => { queryFn?: unknown }` projection (and `staleTime?: unknown`
+  on the factory-shape variant) — same precedent used in
+  `brand-model.test.ts` parametrised cases.
+- **`make check-frontend` is green-modulo-knip, identical to the
+  T03/T08 baseline.** Knip still flags `leaflet`, `react-leaflet`,
+  `@types/leaflet` as unused. Verified pre-T09 baseline via
+  `git stash && make check-frontend` — same flag, same root cause.
+  T09 introduces zero new check-frontend regressions; the lib file +
+  test are clean across eslint, prettier --check, tsc, vitest. The
+  knip flag will resolve at T10 when `import "leaflet/dist/leaflet.css"`
+  + the runtime `react-leaflet` imports land in `RegionalMap.tsx` /
+  `main.tsx`. T08 notes documented this same intentionally-amber
+  state and so does T03 notes — knip is OUTSIDE T09's declared
+  boundary (`frontend/src/lib/regional.{ts,test.ts}` only). I did
+  not modify `knip.config.ts` to silence the flag.
+
+#### Files touched on T09
+
+- `frontend/src/lib/regional.ts` (new; 4 factories + 9 type interfaces
+  + `Granularity` alias + `regionalQueryKeyPrefix` + `RegionalEmptyError`
+  re-export; ~290 lines)
+- `frontend/src/lib/regional.test.ts` (new; 44 tests; ~340 lines)
+- `docs/specs/dashboard-regional/tasks.md` (T09 status flip ⬜ → 🔄 → ✅)
+- `docs/specs/dashboard-regional/notes.md` (this entry)
+

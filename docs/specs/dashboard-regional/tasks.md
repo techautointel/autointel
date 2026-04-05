@@ -274,7 +274,7 @@
 
 ## T09 — Frontend: scaffold `lib/regional.ts` + happy-path query test
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done (note: `make check-frontend` green-modulo-knip, identical to the T03/T08 baseline — leaflet deps still flagged unused; resolves at T10 when the runtime imports land. No new regressions introduced.)
 - **Boundary**:
   - `frontend/src/lib/regional.ts` (new)
   - `frontend/src/lib/regional.test.ts` (new)
