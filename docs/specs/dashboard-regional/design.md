@@ -106,7 +106,7 @@ flowchart LR
 - `frontend/src/lib/regional.test.ts` — unit tests for the query layer
   (URL build, 404 → `RegionalEmptyError`, 401, network failure).
 - `frontend/src/assets/geo/lt-counties.geojson` — vendored, 10 features,
-  ≤200 KB, source `AlgimantasZilinskas/Lithuania-GeoJSON` (CC BY 4.0).
+  ≤200 KB, source `seporaitis/lt-geojson` (OSM-derived, ODbL).
 - `frontend/src/assets/geo/lt-municipalities.geojson` — vendored, 60
   features, ≤200 KB (topology-simplified if necessary), same source.
 - `frontend/src/assets/geo/README.md` — short attribution + simplification
@@ -320,7 +320,7 @@ NOT use the generated client (matches the precedent set by
 ## GeoJSON join keys
 
 REQ-18 requires a stable property on each `Feature` that joins to the
-`region_code` from REQ-1 / REQ-2. Source `AlgimantasZilinskas/Lithuania-GeoJSON`
+`region_code` from REQ-1 / REQ-2. Source `seporaitis/lt-geojson`
 schema:
 
 - `lt-counties.geojson` features carry `properties.code` (3-letter

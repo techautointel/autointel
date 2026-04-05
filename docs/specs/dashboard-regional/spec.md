@@ -95,7 +95,7 @@ The same `vehicle_snapshots` schema (77 cols, 13 lookup tables, indexes from
   `© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors`
 - **Map data credit (byte-exact, rendered as a small caption below the map,
   in addition to the OSM tile attribution):**
-  `Map data © AlgimantasZilinskas/Lithuania-GeoJSON (CC BY 4.0)`
+  `Map data © OpenStreetMap contributors (ODbL)`
 
 ### Browser-probe caveat (ADR-0020)
 
@@ -452,7 +452,7 @@ All endpoints below:
       identical to the bar-chart drill-down (REQ-11). The selected
       polygon receives a visually distinct stroke / weight.
     - A small caption below the map renders byte-exact
-      `Map data © AlgimantasZilinskas/Lithuania-GeoJSON (CC BY 4.0)`.
+      `Map data © OpenStreetMap contributors (ODbL)`.
     - **Vitest test:** mock react-leaflet's `MapContainer`, `TileLayer`,
       and `GeoJSON` (jsdom does NOT render Leaflet tiles or SVG paths
       meaningfully); assert that
@@ -479,7 +479,7 @@ All endpoints below:
       to the `region_code` returned by REQ-1 / REQ-2 (county code OR
       `SAVIVALDYBE` name as stored in the lookup table). The exact
       property name is documented in `design.md`.
-    - Source: **AlgimantasZilinskas/Lithuania-GeoJSON** (CC BY 4.0,
+    - Source: **seporaitis/lt-geojson** (OSM-derived ODbL,
       GitHub-hosted; primary recommendation). If a polygon-mismatch or
       naming issue forces a fallback, Natural Earth's Lithuania subset
       is the secondary choice — public domain but coarser geometry,
@@ -609,8 +609,8 @@ All endpoints below:
   `frontend/src/assets/geo/lt-municipalities.geojson`, committed to the
   repo, imported via Vite asset pipeline, ≤200 KB each, valid
   `FeatureCollection`, exactly 10 / 60 features respectively. Primary
-  source recommendation: AlgimantasZilinskas/Lithuania-GeoJSON
-  (CC BY 4.0). Fallback: Natural Earth subset (public domain, coarser).
+  source recommendation: seporaitis/lt-geojson
+  (ODbL). Fallback: Natural Earth subset (public domain, coarser).
 - **Vitest map testing strategy (frozen):** mock react-leaflet's
   `MapContainer`, `TileLayer`, and `GeoJSON` because jsdom does not
   meaningfully render Leaflet tiles or SVG paths. Assert prop-wiring and
@@ -645,8 +645,8 @@ and Constraints.)_
 - Leaflet docs: https://leafletjs.com/
 - react-leaflet docs (v4): https://react-leaflet.js.org/
 - OSM tile usage policy: https://operations.osmfoundation.org/policies/tiles/
-- AlgimantasZilinskas/Lithuania-GeoJSON:
-  https://github.com/AlgimantasZilinskas/Lithuania-GeoJSON
+- seporaitis/lt-geojson:
+  https://github.com/seporaitis/lt-geojson
 
 ## Change log
 
@@ -664,7 +664,7 @@ and Constraints.)_
   REQ-17 (`<RegionalMap>` component, react-leaflet primitives, OSM
   tiles, click-drill-down, vitest mocking strategy), REQ-18 (vendored
   GeoJSON files at `frontend/src/assets/geo/`, ≤200 KB each, primary
-  source `AlgimantasZilinskas/Lithuania-GeoJSON` CC BY 4.0, Natural
+  source `seporaitis/lt-geojson` ODbL, Natural
   Earth fallback), REQ-19 (browser-probe map-specific assertions,
   cross-referenced from REQ-16 Pass 1). Promoted choropleth from
   deferred non-goal to v1 deliverable; widget count is now 6. Pinned

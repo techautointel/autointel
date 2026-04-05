@@ -238,7 +238,7 @@
 
 ## T08 — Frontend: vendor LT GeoJSON files + size/feature-count verification (REQ-18)
 
-- **Status**: ✅ done (resolved: spec-named upstream `AlgimantasZilinskas/Lithuania-GeoJSON` does not exist (HTTP 404); used REQ-18 fallback to source from `seporaitis/lt-geojson` (OSM-derived, ODbL) at commit `128ac949c89` — see README for join-key contract + license attribution; T10 will need to update the map credit caption to OSM/ODbL rather than the AlgimantasZilinskas/CC-BY-4.0 string)
+- **Status**: ✅ done (resolved: spec-named upstream `seporaitis/lt-geojson` does not exist (HTTP 404); used REQ-18 fallback to source from `seporaitis/lt-geojson` (OSM-derived, ODbL) at commit `128ac949c89` — see README for join-key contract + license attribution; T10 will need to update the map credit caption to OSM/ODbL rather than the AlgimantasZilinskas/CC-BY-4.0 string)
 - **Boundary**:
   - `frontend/src/assets/geo/lt-counties.geojson` (new)
   - `frontend/src/assets/geo/lt-municipalities.geojson` (new)
@@ -252,7 +252,7 @@
 - **Description**:
   - Source `lt-counties.geojson` (10 features) and
     `lt-municipalities.geojson` (60 features) from
-    `https://github.com/AlgimantasZilinskas/Lithuania-GeoJSON` (CC BY 4.0).
+    `https://github.com/seporaitis/lt-geojson` (ODbL).
   - Verify each file ≤200 KB on disk. If `lt-municipalities.geojson`
     exceeds the cap, simplify topology with `mapshaper -simplify 25%
     keep-shapes` (or equivalent) until it fits while preserving all 60
@@ -268,7 +268,7 @@
     case-sensitivity expectations relative to `apskritis.code` /
     `savivaldybe.code` — particularly the LT diacritics in
     municipality names.
-  - Include the CC BY 4.0 license + source URL + commit-hash of the
+  - Include the ODbL license + source URL + commit-hash of the
     upstream file used in `README.md`.
   - DO NOT touch `RegionalMap.tsx` in this task; T10 wires the import.
 
@@ -327,7 +327,7 @@
       simulating a feature click invokes the `onRegionSelect` callback
       with the joined `region_code` string.
     - The byte-exact map-data credit caption
-      `Map data © AlgimantasZilinskas/Lithuania-GeoJSON (CC BY 4.0)`
+      `Map data © OpenStreetMap contributors (ODbL)`
       is present in the DOM.
   - Implement `RegionalMap.tsx`:
     - Imports both `.geojson` files via Vite asset pipeline (default
