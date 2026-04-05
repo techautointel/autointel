@@ -1844,4 +1844,331 @@ async def search_vehicles(
     )
 
 
+# ---------------------------------------------------------------------------
+# dashboard-regional T01 — /stats/regional/by-region (REQ-1).
+#
+# Distinct from the existing ``/stats/by-region`` (dashboard-brand-model
+# T06, filter-aware, county-only, ``apskritis_code`` keyed) and
+# ``/stats/by-county`` (fleet-overview REQ-5, county-only) routes —
+# this endpoint is GRANULARITY-AWARE: a ``Literal["county",
+# "municipality"]`` query param dispatches to either an ``apskritis``
+# or ``savivaldybe`` LEFT-JOIN ``GROUP BY``. The new URL prefix
+# ``/stats/regional/`` segregates the Regional Distribution dashboard's
+# routes from both prior families and avoids the path collision that
+# would otherwise occur when Starlette's first-match rule routes
+# every ``/stats/by-region`` request to the brand-model handler
+# regardless of query string.
+#
+# Class names (`StatsRegionalByRegion`, `RegionalCountItem`,
+# `Granularity`) carry the ``Regional`` prefix to avoid collision with
+# the existing brand-model ``StatsByRegion`` / ``RegionStatItem``
+# classes already exported from :mod:`schemas`.
+#
+# T01 ships only the happy-path ``granularity=county`` route; T04 will
+# layer the ``municipality`` dispatch path + the invalid-granularity
+# 422 + the empty-DB-404 test onto the same handler. The route already
+# accepts the ``granularity`` query param + dispatches to the helper so
+# T04 only needs to widen :func:`regional.stats_by_region` to the
+# municipality branch.
+
+from app.modules.vehicles import regional  # noqa: E402
+from app.modules.vehicles.schemas import (  # noqa: E402
+    Granularity,
+    RegionalCountItem,
+    StatsRegionalByRegion,
+)
+
+
+@router.get(
+    "/stats/regional/by-region",
+    response_model=StatsRegionalByRegion,
+)
+async def get_stats_regional_by_region(
+    granularity: Granularity = "county",
+    snapshot_date: date | None = None,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsRegionalByRegion:
+    """REQ-1 / REQ-2: per-region counts for the resolved snapshot.
+
+    Returns ``{snapshot_date, granularity, items: [{region_code,
+    region_description_en, count}, ...]}`` sorted by ``count`` desc.
+    Rows with NULL region FK collapse into a single ``"Unknown"``
+    bucket (only included when its count > 0). Regions absent from the
+    snapshot are OMITTED from the response.
+
+    Granularity discriminator: ``"county"`` (default) joins
+    ``apskritis`` (10 buckets); ``"municipality"`` joins
+    ``savivaldybe`` (60 buckets). Invalid values surface 422 from
+    FastAPI / pydantic literal validation BEFORE the handler runs.
+
+    Empty-DB-404 contract: returns 404 with body ``{"detail": "no
+    snapshots ingested yet"}`` only when no successful import exists
+    yet AND no explicit ``snapshot_date`` was supplied. An explicit
+    pin to a non-existent date returns 200 with ``items: []``.
+    """
+
+    resolved = await services.resolve_snapshot_date(session, snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+
+    rows = await regional.stats_by_region(
+        session,
+        resolved,
+        granularity=granularity,
+    )
+    return StatsRegionalByRegion(
+        snapshot_date=resolved,
+        granularity=granularity,
+        items=[RegionalCountItem(**row) for row in rows],
+    )
+
+
+# ---------------------------------------------------------------------------
+# dashboard-regional T05 — /stats/regional/composition (REQ-5).
+#
+# Single ``GROUP BY region_code`` with conditional aggregates feeds both
+# regional ranking widgets (corporate-concentration + avg-age) in one
+# round-trip. Mounted as a sibling of ``/stats/regional/by-region`` —
+# same ``Granularity`` Literal, same snapshot-default + empty-DB-404
+# contract. Per-region composition for a SINGLE region (REQ-4) is a
+# separate endpoint shipped by T07 at ``/stats/region/{region_code}/composition``.
+
+from app.modules.vehicles.schemas import (  # noqa: E402
+    RegionalCompositionItem,
+    StatsRegionalComposition,
+)
+
+
+@router.get(
+    "/stats/regional/composition",
+    response_model=StatsRegionalComposition,
+)
+async def get_stats_regional_composition(
+    granularity: Granularity = "county",
+    snapshot_date: date | None = None,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsRegionalComposition:
+    """REQ-5: per-region composition aggregates (one query, two ranking widgets).
+
+    Returns ``{snapshot_date, granularity, items: [{region_code,
+    region_description_en, total, juridinis, juridinis_pct,
+    avg_vehicle_age_years}, ...]}`` in ``region_code`` ascending order.
+    The client sorts client-side per ranking display (corporate
+    concentration desc; avg-age desc with NULL skip). ``juridinis_pct``
+    is rounded server-side to 4 decimals; ``avg_vehicle_age_years`` is
+    null when no rows in the bucket carry a non-NULL
+    ``vehicle_age_years``.
+
+    Granularity discriminator: ``"county"`` (default) joins
+    ``apskritis`` (10 buckets); ``"municipality"`` GROUPs by the
+    free-text ``savivaldybe`` column (60 buckets in production data).
+    Invalid values surface 422 from FastAPI / pydantic literal
+    validation BEFORE the handler runs.
+
+    Empty-DB-404 contract: returns 404 with body ``{"detail": "no
+    snapshots ingested yet"}`` only when no successful import exists
+    yet AND no explicit ``snapshot_date`` was supplied. An explicit
+    pin to a non-existent date returns 200 with ``items: []``.
+    """
+
+    resolved = await services.resolve_snapshot_date(session, snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+
+    rows = await regional.stats_by_region_composition(
+        session,
+        resolved,
+        granularity=granularity,
+    )
+    return StatsRegionalComposition(
+        snapshot_date=resolved,
+        granularity=granularity,
+        items=[RegionalCompositionItem(**row) for row in rows],
+    )
+
+
+# ---------------------------------------------------------------------------
+# dashboard-regional T06 — /stats/region/{region_code}/brands (REQ-3).
+#
+# Drill-down endpoint: top-10 ``MARKE`` counts within a single region
+# (county OR municipality). Granularity is INFERRED from the path
+# parameter — the helper looks up ``region_code`` in ``apskritis.code``
+# first (county wins on ambiguous ties per the docstring), then falls
+# back to the snapshot's free-text ``vehicle_snapshots.savivaldybe``
+# column. Unknown ``region_code`` (matches neither) raises
+# :class:`regional.UnknownRegionError`, which the route maps to 404
+# with body ``{"detail": "region not found"}``.
+#
+# URL prefix is ``/stats/region/`` (singular), distinct from the
+# multi-region ``/stats/regional/`` family — the singular path is the
+# drill-down "give me one region's data" surface, while
+# ``/stats/regional/`` aggregates across all regions.
+
+from app.modules.vehicles.schemas import (  # noqa: E402
+    RegionBrandItem,
+    StatsRegionBrands,
+)
+
+
+@router.get(
+    "/stats/region/{region_code}/brands",
+    response_model=StatsRegionBrands,
+)
+async def get_stats_region_brands(
+    region_code: str,
+    snapshot_date: date | None = None,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsRegionBrands:
+    """REQ-3: top-10 ``MARKE`` counts within a single region.
+
+    Returns ``{snapshot_date, region_code, granularity, items:
+    [{marke, count}, ...]}`` sorted by ``count`` desc, ≤10 items.
+    ``granularity`` is inferred from ``region_code``: county-coded
+    regions (matching ``apskritis.code``, e.g. ``"VIL"``, ``"KAU"``)
+    return ``"county"``; municipality-coded regions (matching the
+    snapshot's free-text ``vehicle_snapshots.savivaldybe`` column,
+    e.g. ``"Vilniaus m. sav."``) return ``"municipality"``. Ambiguous
+    codes that match BOTH lookups prefer county per REQ-3 docstring.
+
+    Empty-DB-404 contract: returns 404 with body ``{"detail": "no
+    snapshots ingested yet"}`` only when no successful import exists
+    yet AND no explicit ``snapshot_date`` was supplied. Unknown
+    ``region_code`` (matches neither lookup, but a snapshot DOES
+    exist) returns 404 with byte-exact body ``{"detail": "region not
+    found"}``.
+
+    ``Nuasmeninta`` ``MARKE`` rows are pass-through and appear as a
+    ``"Nuasmeninta"`` brand bucket if they fall in the top 10 (matches
+    fleet-overview's GDPR-pseudonymisation pass-through rule).
+    """
+
+    resolved = await services.resolve_snapshot_date(session, snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+
+    try:
+        granularity, rows = await regional.stats_region_brands(
+            session,
+            resolved,
+            region_code,
+        )
+    except regional.UnknownRegionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="region not found",
+        ) from exc
+
+    return StatsRegionBrands(
+        snapshot_date=resolved,
+        region_code=region_code,
+        granularity=granularity,
+        items=[RegionBrandItem(**row) for row in rows],
+    )
+
+
+# ---------------------------------------------------------------------------
+# dashboard-regional T07 — /stats/region/{region_code}/composition (REQ-4).
+#
+# Drill-down endpoint: urban/rural classification + owner-type split +
+# avg vehicle age for a single region. Granularity is INFERRED from the
+# path parameter exactly like T06's /brands route — county wins on
+# ambiguous ties. Urban classification compares each row's
+# ``savivaldybe`` against the canonical 5-entry ``URBAN_MUNICIPALITIES``
+# frozenset (T02). Unknown ``region_code`` (matches neither lookup but
+# a snapshot DOES exist) raises ``regional.UnknownRegionError`` →
+# 404 byte-exact ``{"detail": "region not found"}``. Empty-DB →
+# 404 byte-exact ``{"detail": "no snapshots ingested yet"}`` (precedes
+# the unknown-region check).
+#
+# ``response_model_exclude_defaults=True`` so the ``OwnerTypeSplit``
+# fields default to 0 and are omitted from the wire format when their
+# bucket is empty — implementing the spec's "appears only when rows
+# with NULL ``vald_tipas_id`` exist" contract for the ``unknown``
+# bucket (and incidentally for ``fizinis`` / ``juridinis`` when those
+# axes are empty too — harmless because the client treats absent-or-
+# zero identically).
+
+from app.modules.vehicles.schemas import (  # noqa: E402
+    StatsRegionComposition,
+)
+
+
+@router.get(
+    "/stats/region/{region_code}/composition",
+    response_model=StatsRegionComposition,
+    response_model_exclude_defaults=True,
+)
+async def get_stats_region_composition(
+    region_code: str,
+    snapshot_date: date | None = None,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsRegionComposition:
+    """REQ-4: per-region urban/rural + owner-type + avg vehicle age.
+
+    Returns ``{snapshot_date, region_code, granularity, urban_rural:
+    {urban, rural}, owner_type: {fizinis, juridinis, unknown?},
+    avg_vehicle_age_years}``. ``granularity`` is inferred from
+    ``region_code`` (county wins on ambiguous ties). The ``unknown``
+    key inside ``owner_type`` is omitted from the JSON response when
+    no rows in the region have NULL ``vald_tipas_id`` (per
+    ``response_model_exclude_defaults=True``).
+
+    Empty-DB-404 contract: returns 404 with body ``{"detail": "no
+    snapshots ingested yet"}`` only when no successful import exists
+    yet AND no explicit ``snapshot_date`` was supplied. Unknown
+    ``region_code`` (matches neither ``apskritis.code`` nor any value
+    in the snapshot's ``vehicle_snapshots.savivaldybe`` column, but a
+    snapshot DOES exist) returns 404 with byte-exact body
+    ``{"detail": "region not found"}``.
+
+    Urban classification: a row is urban iff its ``savivaldybe`` is a
+    member of the canonical 5-entry ``URBAN_MUNICIPALITIES`` frozenset
+    (``Vilniaus m. sav.``, ``Kauno m. sav.``, ``Klaipėdos m. sav.``,
+    ``Šiaulių m. sav.``, ``Panevėžio m. sav.``). For a county region,
+    urban = sum across the urban municipalities falling inside it; for
+    a municipality region, the whole region is either urban or rural.
+    """
+
+    resolved = await services.resolve_snapshot_date(session, snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+
+    try:
+        granularity, composition = await regional.stats_region_composition(
+            session,
+            resolved,
+            region_code,
+        )
+    except regional.UnknownRegionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="region not found",
+        ) from exc
+
+    return StatsRegionComposition(
+        snapshot_date=resolved,
+        region_code=region_code,
+        granularity=granularity,
+        urban_rural=composition["urban_rural"],
+        owner_type=composition["owner_type"],
+        avg_vehicle_age_years=composition["avg_vehicle_age_years"],
+    )
+
+
 __all__ = ["router"]

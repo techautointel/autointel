@@ -1389,6 +1389,252 @@ class VehicleSearchRow(BaseModel):
     dae_statusas_code: str | None
 
 
+# ---------------------------------------------------------------------------
+# dashboard-regional T01 — Regional Distribution by-region envelope (REQ-1).
+# ---------------------------------------------------------------------------
+#
+# Distinct from :class:`StatsByCounty` (fleet-overview REQ-5) and
+# :class:`StatsByRegion` (dashboard-brand-model REQ-6) — both of which
+# project ``apskritis_code`` + ``apskritis_description_en`` (county-only).
+# This dashboard's by-region envelope is GRANULARITY-AWARE: the same
+# response shape carries ``region_code`` + ``region_description_en`` for
+# either ``apskritis`` (county, 10 buckets) OR ``savivaldybe``
+# (municipality, 60 buckets), discriminated by the top-level
+# ``granularity`` field. The route layer dispatches on the
+# ``granularity`` query param to the appropriate ``GROUP BY`` against the
+# matching lookup table.
+#
+# Class names carry the ``Regional`` prefix so they don't collide with
+# the existing ``StatsByRegion`` / ``RegionStatItem`` classes owned by
+# the brand-model dashboard. The two families coexist in ``__all__``.
+
+# Granularity discriminator type alias — used by every Regional endpoint
+# query param + response body. ``Literal[...]`` so FastAPI / pydantic
+# emits 422 for any value outside this set.
+Granularity = Literal["county", "municipality"]
+
+
+class RegionalCountItem(BaseModel):
+    """One row in :class:`StatsRegionalByRegion.items`
+    (``dashboard-regional`` REQ-1 / REQ-2).
+
+    Lookup-FK shape mirrors :class:`CountyStatItem` exactly but with
+    granularity-neutral field names — ``region_code`` /
+    ``region_description_en`` carry either the county code+description
+    (when ``granularity == "county"``) or the municipality
+    name+description (when ``granularity == "municipality"``).
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    region_code: str
+    region_description_en: str | None
+    count: int
+
+
+class StatsRegionalByRegion(BaseModel):
+    """Response body of ``GET /api/v1/vehicles/stats/regional/by-region``
+    (``dashboard-regional`` REQ-1 / REQ-2).
+
+    Per-region counts for the resolved snapshot, sorted desc by ``count``.
+    Region dimension is selected by the ``granularity`` query param —
+    ``"county"`` (10 ``apskritis`` buckets) or ``"municipality"`` (60
+    ``savivaldybe`` buckets). NULL FK rows collapse into a single
+    ``"Unknown"`` bucket only when its count > 0.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    granularity: Granularity
+    items: list[RegionalCountItem]
+
+
+# ---------------------------------------------------------------------------
+# dashboard-regional T05 — Regional composition envelope (REQ-5).
+# ---------------------------------------------------------------------------
+#
+# Single ``GROUP BY region_code`` with conditional aggregates feeds the
+# two ranking widgets (corporate-concentration + avg-age) without N+1
+# fan-out. Items are returned in ``region_code`` ascending order; the
+# client sorts client-side per ranking display. ``juridinis_pct`` is
+# rounded to 4 decimals (0.0..1.0); ``0.0`` when ``total == 0`` (cannot
+# happen for buckets emitted by the GROUP BY, but the contract is
+# explicit). ``avg_vehicle_age_years`` is ``None`` when no rows in the
+# bucket carry a non-NULL ``vehicle_age_years``.
+
+
+class RegionalCompositionItem(BaseModel):
+    """One row in :class:`StatsRegionalComposition.items`
+    (``dashboard-regional`` REQ-5).
+
+    Carries ``total`` + ``juridinis`` raw counts so the client can
+    rebuild the ratio at higher precision if needed; ``juridinis_pct``
+    is the server-rounded display value (4 decimals). ``region_code`` /
+    ``region_description_en`` follow the same granularity-neutral shape
+    as :class:`RegionalCountItem`.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    region_code: str
+    region_description_en: str | None
+    total: int
+    juridinis: int
+    juridinis_pct: float
+    avg_vehicle_age_years: float | None
+
+
+class StatsRegionalComposition(BaseModel):
+    """Response body of ``GET /api/v1/vehicles/stats/regional/composition``
+    (``dashboard-regional`` REQ-5).
+
+    Per-region composition aggregates for the resolved snapshot, with
+    items in ``region_code`` ascending order. One round-trip feeds the
+    two ranking widgets (corporate-concentration + avg-age) — no N+1
+    fan-out across regions.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    granularity: Granularity
+    items: list[RegionalCompositionItem]
+
+
+# ---------------------------------------------------------------------------
+# dashboard-regional T06 — per-region top-brands envelope (REQ-3).
+# ---------------------------------------------------------------------------
+#
+# Drill-down endpoint: top-10 ``MARKE`` counts within a single region
+# (county OR municipality). Granularity is INFERRED from the path
+# parameter ``region_code`` and echoed in the response body so the
+# client can render the byte-exact ``Top 10 brands in {region_code}``
+# title without an additional probe. The route layer raises 404 with
+# byte-exact ``"region not found"`` when ``region_code`` matches
+# neither ``apskritis.code`` nor any value in the snapshot's
+# ``vehicle_snapshots.savivaldybe`` column.
+
+
+class RegionBrandItem(BaseModel):
+    """One row in :class:`StatsRegionBrands.items` (``dashboard-regional`` REQ-3).
+
+    Compact per-brand envelope: just the brand name and its row count
+    within the selected region. No ``description_en`` field — ``MARKE``
+    is a free-text column on :class:`VehicleSnapshot` and has no
+    lookup table to source descriptions from. ``Nuasmeninta`` rows
+    are pass-through and appear as a ``"Nuasmeninta"`` bucket if they
+    rank in the top 10 (matches fleet-overview's pass-through rule).
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    marke: str
+    count: int
+
+
+class StatsRegionBrands(BaseModel):
+    """Response body of ``GET /api/v1/vehicles/stats/region/{region_code}/brands``
+    (``dashboard-regional`` REQ-3).
+
+    Top-10 ``MARKE`` counts within the selected region, sorted desc.
+    ``granularity`` is inferred from ``region_code`` (county wins on
+    ambiguous ties) and echoed back so the client renders the
+    drill-down chart title byte-exact without a second round-trip.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    region_code: str
+    granularity: Granularity
+    items: list[RegionBrandItem]
+
+
+# ---------------------------------------------------------------------------
+# dashboard-regional T07 — per-region composition envelope (REQ-4).
+# ---------------------------------------------------------------------------
+#
+# Drill-down endpoint: urban/rural classification + owner-type split +
+# avg vehicle age for a single region. Granularity is INFERRED from the
+# path parameter ``region_code`` exactly like T06 (county wins on
+# ambiguous ties). The route layer raises 404 with byte-exact
+# ``"region not found"`` when ``region_code`` matches neither
+# ``apskritis.code`` nor any value in the snapshot's
+# ``vehicle_snapshots.savivaldybe`` column.
+#
+# ``OwnerTypeSplit.unknown`` is always declared on the pydantic model
+# but defaults to 0; the route handler uses
+# ``response_model_exclude_defaults=True`` to omit the ``unknown`` key
+# from the serialised JSON whenever the bucket is empty (i.e. no rows
+# with NULL ``vald_tipas_id`` exist for the region) — matching the
+# spec's "appears only when rows with NULL vald_tipas_id exist" rule.
+# ``UrbanRuralSplit`` and ``StatsRegionComposition`` carry no defaults
+# so their fields are always present in the response.
+
+
+class UrbanRuralSplit(BaseModel):
+    """Urban / rural row counts for a single region (``dashboard-regional`` REQ-4).
+
+    Urban = vehicles whose holder municipality is a member of the
+    canonical 5-entry :data:`URBAN_MUNICIPALITIES` frozenset
+    (``Vilniaus m. sav.``, ``Kauno m. sav.``, ``Klaipėdos m. sav.``,
+    ``Šiaulių m. sav.``, ``Panevėžio m. sav.``); rural = everything else.
+    For a county region, ``urban`` sums across the urban municipalities
+    that fall inside that county.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    urban: int
+    rural: int
+
+
+class OwnerTypeSplit(BaseModel):
+    """Owner-type row counts for a single region (``dashboard-regional`` REQ-4).
+
+    ``fizinis`` = rows whose ``vald_tipas.code`` is the literal string
+    ``"Fizinis"``; ``juridinis`` = ``"Juridinis"``; ``unknown`` = rows
+    with NULL ``vald_tipas_id`` (no FK match against the lookup table).
+    The ``unknown`` field defaults to 0 so the route's
+    ``response_model_exclude_defaults=True`` hint omits the key from
+    the serialised JSON whenever the bucket is empty — matching the
+    spec's "appears only when rows with NULL ``vald_tipas_id`` exist"
+    contract. ``fizinis`` and ``juridinis`` likewise default to 0; the
+    client treats absent-or-zero identically (idiomatic pydantic
+    default-omission).
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    fizinis: int = 0
+    juridinis: int = 0
+    unknown: int = 0
+
+
+class StatsRegionComposition(BaseModel):
+    """Response body of ``GET /api/v1/vehicles/stats/region/{region_code}/composition``
+    (``dashboard-regional`` REQ-4).
+
+    Per-region composition envelope: urban/rural counts, owner-type
+    split, and average vehicle age. ``granularity`` is inferred from
+    ``region_code`` (county wins on ambiguous ties) and echoed back so
+    the client can render context-dependent labels without a second
+    round-trip. ``avg_vehicle_age_years`` is ``AVG(vehicle_age_years)``
+    over rows with non-NULL ``vehicle_age_years``; ``None`` when no
+    such rows exist in the region.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    region_code: str
+    granularity: Granularity
+    urban_rural: UrbanRuralSplit
+    owner_type: OwnerTypeSplit
+    avg_vehicle_age_years: float | None
+
+
 __all__ = [
     "AgeStatItem",
     "ApskritisAggregateRow",
@@ -1406,14 +1652,19 @@ __all__ = [
     "FuelAggregateRow",
     "FuelDetailStatItem",
     "FuelStatItem",
+    "Granularity",
     "LatestSnapshotPointer",
     "LookupRow",
     "MarkeAggregateRow",
     "ModelLookupResponse",
     "ModelLookupRow",
+    "OwnerTypeSplit",
     "OwnerTypeStatItem",
     "PowertrainStatItem",
+    "RegionBrandItem",
     "RegionStatItem",
+    "RegionalCompositionItem",
+    "RegionalCountItem",
     "SnapshotSummary",
     "StatsByAge",
     "StatsByCategory",
@@ -1430,11 +1681,16 @@ __all__ = [
     "StatsCo2Total",
     "StatsEuroByFuel",
     "StatsEvAdoptionByYear",
+    "StatsRegionBrands",
+    "StatsRegionComposition",
+    "StatsRegionalByRegion",
+    "StatsRegionalComposition",
     "StatsTopBrands",
     "StatsTopModels",
     "StatsTotal",
     "TopBrandItem",
     "TopModelItem",
+    "UrbanRuralSplit",
     "VehicleRow",
     "VehicleSearchRow",
     "VehiclesQueryRequest",

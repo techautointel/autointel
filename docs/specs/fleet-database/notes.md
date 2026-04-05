@@ -2573,3 +2573,169 @@ Files shipped:
   `routeTree.gen.ts` (auto-regenerated), plus matching test files.
 
 
+## Hotfix — auto-correlation collision in `_build_lookup_exists`
+
+> Surfaced post-T14 by manual browser-probe of `POST /api/v1/vehicles/query`
+> against the live backend. T01–T14 all green; this hotfix lands as a
+> separate cycle (no task-id reservation in `tasks.md` — the spec-frozen
+> 14 tasks are complete).
+
+### Bug
+
+POST `/api/v1/vehicles/query` returned HTTP 500 whenever the request
+combined an `apskritis_code` filter with the `by_apskritis` aggregation.
+SQLAlchemy raised at SQL-compile time:
+
+```
+InvalidRequestError: Select statement returned no FROM clauses due to
+auto-correlation; specify correlate(<tables>) to control correlation
+manually.
+```
+
+### Reproduction (pre-fix)
+
+```python
+from app.modules.vehicles.filters import FilterSpec, build_where_clause
+from app.modules.vehicles.models import VehicleSnapshot, Apskritis
+import sqlalchemy as sa
+from sqlalchemy.dialects import postgresql
+
+spec = FilterSpec.model_validate({"apskritis_code": {"in": ["KAU"]}})
+where = build_where_clause(spec)
+stmt = (
+    sa.select(Apskritis.code, Apskritis.description_en, sa.func.count())
+    .select_from(VehicleSnapshot)
+    .outerjoin(Apskritis, VehicleSnapshot.apskritis_id == Apskritis.id)
+    .where(where)
+    .group_by(Apskritis.code, Apskritis.description_en)
+)
+str(stmt.compile(dialect=postgresql.dialect(),
+                 compile_kwargs={"literal_binds": True}))
+# → InvalidRequestError: ... no FROM clauses due to auto-correlation
+```
+
+### Root cause
+
+`filters._fk_dimension_predicate` (the function the bug report calls
+`_build_lookup_exists`) emitted an EXISTS subquery whose inner
+`sa.select(...).select_from(lookup_model).where(lookup_model.id == fk_column)`
+referenced the SAME table the outer aggregation joined for its GROUP BY
+(`queries._by_apskritis` LEFT JOINs `apskritis`). SQLAlchemy's
+auto-correlation kicked in: it identified the inner `apskritis` reference
+as the same table as the outer `apskritis`, removed it from the inner
+FROM clause, and then refused to compile because the inner SELECT was
+left with zero FROM clauses.
+
+### Why prior tests + T13 missed it
+
+* **T12 backend e2e** filtered on `marke` + `gamybos_metai` (direct
+  columns, no EXISTS subquery), so the FK-dim collision never manifested.
+* **T13 EXPLAIN ANALYZE** ran the literal SQL string captured in T03's
+  notes via `psql` — psql doesn't auto-correlate, so the plain SQL ran
+  fine. The collision lives in SQLAlchemy's compile path, not in
+  Postgres' planner.
+* **T03 / T01 unit tests** compiled `build_where_clause(...)` in
+  isolation (no outer query in scope), so auto-correlation had nothing
+  to fold the inner reference into.
+
+### Fix
+
+Wrap the lookup model in `sqlalchemy.orm.aliased(...)` inside
+`_fk_dimension_predicate` so the inner subquery uses a distinct table
+identity (e.g. `apskritis_1`). SQLAlchemy then cannot fold the inner
+reference into the outer table because they have different aliases.
+Roughly 6 lines of code (1 import + 1 `aliased(...)` call + 4 attribute
+references swapped from `lookup_model.*` to `lookup_alias.*`). Function
+signature unchanged.
+
+### Regression tests pinned
+
+In `backend/tests/modules/vehicles/test_filters.py` (additive):
+
+* `test_build_where_clause_apskritis_code_compiles_with_outer_apskritis_join`
+  — composes the filter predicate with the EXACT outer-query shape from
+  `queries._by_apskritis` and asserts the SQL compiles cleanly. This is
+  the direct reproduction → green-test pin.
+* `test_build_where_clause_fk_dim_emits_aliased_lookup_in_isolation`
+  — asserts the aliased reference is unconditional (not just a workaround
+  that triggers when the outer query contends).
+* `test_build_where_clause_every_fk_dim_uses_aliased_lookup` (parametrised
+  x5) — pins the structural fix for ALL 4 FK-keyed dims (apskritis,
+  dae_statusas, kategorija_klase, vald_tipas) with both `in` and `eq`
+  operator flavours.
+
+In `backend/tests/modules/vehicles/test_query_route.py` (additive):
+
+* `test_query_apskritis_code_filter_with_by_apskritis_aggregation`
+  — full HTTP integration test of the originally-failing POST. Filter:
+  `{"apskritis_code": {"in": ["KAU"]}}`, aggregations: `["total",
+  "by_apskritis"]`. Asserts 200 + `total = 6` (KAU rows in the seeded
+  fixture) + `by_apskritis = [{"apskritis_code": "KAU", "count": 6}]`.
+
+The pre-existing `test_build_where_clause_*_uses_lookup_fk` tests were
+updated to assert the new aliased table names (`apskritis_1.code` etc.)
+instead of the bare-table form — they pin the SQL substring verbatim, so
+the structural change moves them in lockstep. NO test was loosened or
+skipped — they pin the new (correct) shape.
+
+### Test counts (before / after)
+
+`tests/modules/vehicles/test_filters.py`:    69 → 76 (+7 new tests)
+`tests/modules/vehicles/test_query_route.py`: 11 → 12 (+1 new test)
+Combined targeted suite: 80 → 88 (+8), all green.
+
+### Manual verification against live backend
+
+Hit `make backend-dev` (running on `:8000`) post-fix:
+
+```
+POST /api/v1/vehicles/query
+{"filters": {"apskritis_code": {"in": ["KAU"]}},
+ "aggregations": ["total", "by_apskritis"]}
+
+→ HTTP 200
+→ snapshot_date = "2026-01-01"
+→ total = 471372  (KAU rows in the production-data snapshot)
+→ aggregations.total = 471372
+→ aggregations.by_apskritis = [{"apskritis_code": "KAU", "count": 471372}]
+→ items has 25 rows (default page size)
+→ total_pages = 18855  (= ceil(471372 / 25))
+```
+
+Pre-fix the same POST returned HTTP 500.
+
+### Gate output (last 10 lines of `make check-backend`)
+
+```
+app/modules/vehicles/filters.py             128      3    98%
+app/modules/vehicles/models.py              137      0   100%
+app/modules/vehicles/queries.py              64      2    97%
+app/modules/vehicles/regional.py            146     65    55%
+app/modules/vehicles/routes.py              267    119    55%
+app/modules/vehicles/schemas.py             311      0   100%
+app/modules/vehicles/services.py            494     34    93%
+app/modules/vehicles/stats.py               242    101    58%
+-------------------------------------------------------------
+TOTAL                                      2545    368    86%
+====== 1093 passed, 1 skipped, 2 xfailed, 1 xpassed in 183.21s ======
+```
+
+### Generality / follow-up flag
+
+The fix generalises across ALL 4 FK-keyed dims in `_FK_DIMENSIONS`:
+`apskritis_code` (Apskritis), `dae_statusas_code` (DaeStatusas),
+`kategorija_klase_code` (KategorijaKlase), `vald_tipas_code` (ValdTipas).
+Each is exercised by the parametrised regression test, so any future
+aggregation that joins `dae_statusas`, `kategorija_klase`, or
+`vald_tipas` is now safe (the existing aggregations only join
+`apskritis`).
+
+**Follow-up flag for the orchestrator (NOT fixed by this hotfix —
+explicit boundary)**: `filters._apply_brand_model_filters` (the analogue
+helper for the `dashboard-brand-model` feature, lines ~615-633) emits
+the SAME shape of EXISTS subquery against `_BRAND_MODEL_FK_DIMENSIONS`
+(Apskritis / Degalai / ValdTipas / DaeStatusas) without aliasing. It is
+likely vulnerable to the same auto-correlation collision if a
+brand-model aggregation joins one of those lookup tables on the outer
+query. A separate spec/task should mirror the alias fix in that helper
++ pin the regression. Not in this hotfix's boundary.

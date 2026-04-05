@@ -23,7 +23,7 @@
 
 ## T01 — Backend: scaffold + happy-path failing test for `/stats/regional/by-region` (REQ-1)
 
-- **Status**: ⬜ pending (resolved: URL re-prefixed `/stats/by-region` → `/stats/regional/by-region` to avoid collision with dashboard-brand-model T06; schemas renamed `StatsByRegion` → `StatsRegionalByRegion`, `RegionCountItem` → `RegionalCountItem`)
+- **Status**: ✅ done (resolved: URL re-prefixed `/stats/by-region` → `/stats/regional/by-region` to avoid collision with dashboard-brand-model T06; schemas renamed `StatsByRegion` → `StatsRegionalByRegion`, `RegionCountItem` → `RegionalCountItem`)
 - **Boundary**:
   - `backend/app/modules/vehicles/regional.py` (new)
   - `backend/app/modules/vehicles/routes.py`
@@ -62,7 +62,7 @@
 
 ## T02 — Backend: hardcoded `URBAN_MUNICIPALITIES` 5-entry frozenset + verbatim membership test
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/services.py` (small constant addition near `_EMPTY_SENTINELS`)
   - `backend/tests/vehicles/test_regional.py`
@@ -98,7 +98,7 @@
 
 ## T03 — Frontend: install Leaflet trio + smoke build
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/package.json`
   - `frontend/package-lock.json`
@@ -123,7 +123,7 @@
 
 ## T04 — Backend: `/stats/regional/by-region?granularity=municipality` (REQ-2) + invalid-granularity 422
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/regional.py`
   - `backend/app/modules/vehicles/routes.py`
@@ -147,7 +147,7 @@
 
 ## T05 — Backend: `/stats/regional/composition` (REQ-5) — single GROUP BY for ranking widgets
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/regional.py`
   - `backend/app/modules/vehicles/routes.py`
@@ -173,7 +173,7 @@
 
 ## T06 — Backend: `/stats/region/{code}/brands` (REQ-3) + unknown-region 404
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/regional.py`
   - `backend/app/modules/vehicles/routes.py`
@@ -204,7 +204,7 @@
 
 ## T07 — Backend: `/stats/region/{code}/composition` (REQ-4) + urban/rural per region
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/regional.py`
   - `backend/app/modules/vehicles/routes.py`

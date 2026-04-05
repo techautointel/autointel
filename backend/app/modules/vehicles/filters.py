@@ -59,6 +59,7 @@ from typing import TYPE_CHECKING, Literal
 
 import sqlalchemy as sa
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from sqlalchemy.orm import aliased
 
 from app.modules.vehicles.models import (
     Apskritis,
@@ -377,21 +378,40 @@ def _fk_dimension_predicate(
     3. Postgres planner handles ``EXISTS`` against a small lookup table
        efficiently — the small relation is pre-loaded and the parent's
        FK column is index-scanned.
+
+    Hotfix (auto-correlation collision)
+    -----------------------------------
+
+    The lookup is wrapped in :func:`sqlalchemy.orm.aliased` so the inner
+    subquery references a uniquely-named alias (e.g., ``apskritis_1``)
+    rather than the bare lookup table. Without the alias, a caller whose
+    outer query also joins the same lookup (e.g.,
+    :func:`app.modules.vehicles.queries._by_apskritis` LEFT JOINs
+    ``apskritis`` for its GROUP BY) triggers SQLAlchemy auto-correlation:
+    the inner ``apskritis`` reference is correlated to the outer
+    ``apskritis``, dropped from the inner FROM list, and the compile
+    raises ``InvalidRequestError: Select statement returned no FROM
+    clauses due to auto-correlation``. The alias gives the inner
+    reference a different table identity so auto-correlation can no
+    longer fold them together. Regression-pinned by
+    ``test_build_where_clause_apskritis_code_compiles_with_outer_apskritis_join``.
     """
+
+    lookup_alias = aliased(lookup_model)
 
     code_predicate: ColumnElement[bool]
     if isinstance(sub_model, InFilter):
-        code_predicate = lookup_model.code.in_(sub_model.in_)
+        code_predicate = lookup_alias.code.in_(sub_model.in_)
     elif isinstance(sub_model, EqFilter):
-        code_predicate = lookup_model.code == sub_model.eq
+        code_predicate = lookup_alias.code == sub_model.eq
     else:  # pragma: no cover — defensive; FK dims accept only InFilter / EqFilter.
         msg = f"unsupported FK sub-model type: {type(sub_model).__name__}"
         raise TypeError(msg)
 
     return sa.exists(
         sa.select(sa.literal(1))
-        .select_from(lookup_model)
-        .where(lookup_model.id == fk_column)
+        .select_from(lookup_alias)
+        .where(lookup_alias.id == fk_column)
         .where(code_predicate)
     )
 

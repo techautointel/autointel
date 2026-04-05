@@ -270,3 +270,30 @@
 - 2026-04-28T07:40Z  dashboard-regional  T01  IMPL  invoking implementer (regional.py + /stats/by-region county granularity)
 - 2026-04-28T07:55Z  dashboard-regional  T01  BLOCKED→UNBLOCKED  /stats/by-region collided with dashboard-brand-model T06; orchestrator re-prefixed regional spec URLs to /stats/regional/* and renamed schemas; re-invoking implementer
 - 2026-04-28T07:55Z  dashboard-regional  T01  IMPL  invoking implementer (regional.py + /stats/regional/by-region county granularity)
+- 2026-04-28T08:10Z  dashboard-regional  T01  IMPL  done — 1 happy-path test, 1068 backend pass; new regional.py module; RegionalCountItem + StatsRegionalByRegion + Granularity literal added
+- 2026-04-28T08:10Z  dashboard-regional  T01  REVIEW  invoking reviewer
+- 2026-04-28T08:20Z  dashboard-regional  T01  IMPL→REVIEW  reviewer ACCEPT (no URL collision, append-only verified, brand-model regression-clean)
+- 2026-04-28T08:20Z  dashboard-regional  T02  IMPL  invoking implementer (URBAN_MUNICIPALITIES frozenset)
+- 2026-04-28T08:35Z  dashboard-regional  T02  IMPL  done — URBAN_MUNICIPALITIES frozenset + 1 membership test, 1069 backend pass
+- 2026-04-28T08:35Z  dashboard-regional  T02  REVIEW  invoking reviewer
+- 2026-04-28T08:42Z  dashboard-regional  T02  IMPL→REVIEW  reviewer ACCEPT (Lithuanian diacritics byte-exact, append-only)
+- 2026-04-28T08:42Z  dashboard-regional  T03  IMPL  invoking implementer (Leaflet trio install — human-approved per spec)
+- 2026-04-28T08:55Z  dashboard-regional  T03  IMPL  done — Leaflet 1.9.4 + react-leaflet 4.2.1 + @types/leaflet 1.9 installed; build clean, 541/541 tests; knip 3-unused-deps amber expected until T10
+- 2026-04-28T08:55Z  dashboard-regional  T04  IMPL  invoking implementer (/stats/regional/by-region?granularity=municipality + 422 + empty-DB)
+- 2026-04-28T09:10Z  dashboard-regional  T04  IMPL  done — 3 new tests, 1072 backend pass; municipality branch GROUP BY savivaldybe (free-text column, no lookup table); routes.py untouched
+- 2026-04-28T09:10Z  dashboard-regional  T04  REVIEW  invoking reviewer
+- 2026-04-28T09:20Z  dashboard-regional  T04  IMPL→REVIEW  reviewer ACCEPT (additive widening, T01 contract preserved)
+- 2026-04-28T09:20Z  dashboard-regional  T05  IMPL  invoking implementer (/stats/regional/composition)
+- 2026-04-28T09:35Z  dashboard-regional  T05  IMPL  done — 4 new tests, 1076 backend pass; /stats/regional/composition with conditional SUM + AVG single GROUP BY
+- 2026-04-28T09:35Z  dashboard-regional  T05  REVIEW  invoking reviewer
+- 2026-04-28T09:48Z  dashboard-regional  T05  IMPL→REVIEW  reviewer ACCEPT (single GROUP BY, byte-exact contracts)
+- 2026-04-28T09:48Z  dashboard-regional  T06  IMPL  invoking implementer (/stats/region/{code}/brands + unknown-region 404)
+- 2026-04-28T10:00Z  dashboard-regional  T06  IMPL  done — 4 new tests, 1080 backend pass; UnknownRegionError + county-wins-on-tie + lookup-then-dispatch pattern (county/municipality)
+- 2026-04-28T10:00Z  dashboard-regional  T06  REVIEW  invoking reviewer
+- 2026-04-28T10:10Z  dashboard-regional  T06  IMPL→REVIEW  reviewer ACCEPT (county-first dispatch, NULL-MARKE filter, ordering verified)
+- 2026-04-28T10:10Z  dashboard-regional  T07  IMPL  invoking implementer (/stats/region/{code}/composition + urban/rural)
+- 2026-04-28T10:25Z  dashboard-regional  T07  IMPL  done — 5 new tests, 1085 backend pass; URBAN_MUNICIPALITIES SQL IN membership; response_model_exclude_defaults for unknown bucket. Diagnostic: _classify_urban unused (windsurfPyright; vulture allowed)
+- 2026-04-28T10:25Z  dashboard-regional  T07  REVIEW  invoking reviewer
+- 2026-04-28T10:50Z  dashboard-regional  T07  IMPL→REVIEW  reviewer REJECT (1 issue: dead _classify_urban) — orchestrator removed dead code directly (12 lines deleted); ruff + mypy + 18 regional tests green
+- 2026-04-28T10:50Z  dashboard-regional  T07  IMPL  done — orchestrator-applied fix; T07 ✅
+- 2026-04-28T10:50Z  CHAIN  PAUSED  user halted to discuss token cost; status: 2.5/6 specs done; dashboard-regional 7/17 tasks ✅; ~44 tasks remaining; switching to lean-mode protocol next session

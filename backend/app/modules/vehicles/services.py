@@ -121,6 +121,25 @@ if TYPE_CHECKING:
 # millions of debug lines per ingest run).
 _EMPTY_SENTINELS: frozenset[str] = frozenset({"", "--", "Nuasmeninta"})
 
+# Hardcoded urban classification — the 5 Lithuanian city-municipalities
+# treated as "urban" for the regional dashboard's urban/rural split.
+#
+# Single source of truth (dashboard-regional spec § Pre-resolved decision 4
+# + Constraints "Hardcoded urban classification"). The casing is byte-exact
+# with the ``savivaldybe.code`` lookup column — the classifier compares
+# without normalisation. A unit test asserts ``len() == 5`` AND set-equality
+# against this canonical list verbatim, so any drift trips the gate; a
+# future change must flow through a spec/refine cycle.
+URBAN_MUNICIPALITIES: frozenset[str] = frozenset(
+    {
+        "Vilniaus m. sav.",
+        "Kauno m. sav.",
+        "Klaipėdos m. sav.",
+        "Šiaulių m. sav.",
+        "Panevėžio m. sav.",
+    }
+)
+
 # Per REQ-6: forgiving-coercion failures emit a debug log on this logger.
 # Tests assert the log line via ``caplog.set_level(DEBUG, logger=...)``.
 _PARSE_FAILURE_LOGGER = logging.getLogger("vehicles.parse_failure")
@@ -3049,6 +3068,7 @@ async def search_vehicles(
 __all__ = [
     "LOOKUP_FIELD_MAP",
     "LOOKUP_TABLE_MAP",
+    "URBAN_MUNICIPALITIES",
     "ImportLogResult",
     "apply_collision_count_pass",
     "bucket_emission_standard",

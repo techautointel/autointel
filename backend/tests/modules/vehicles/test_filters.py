@@ -467,63 +467,67 @@ def test_build_where_clause_pirm_reg_data_lt_gte_date() -> None:
 
 def test_build_where_clause_dae_statusas_code_eq_uses_lookup_fk() -> None:
     """REQ-2 acceptance: ``dae_statusas_code.eq = "T"`` resolves the
-    lookup-FK predicate via an ``EXISTS`` scalar subquery against the
-    ``dae_statusas`` lookup table (the implementer-chosen shape — see
-    notes.md). The compiled SQL must reference both ``dae_statusas.code
-    = 'T'`` and the FK-equality (``dae_statusas.id =
-    vehicle_snapshots.dae_statusas_id``) so the predicate is correctly
-    bound to the parent row."""
+    lookup-FK predicate via an ``EXISTS`` scalar subquery against an
+    aliased ``dae_statusas`` lookup (the hotfix-aliased shape — see
+    notes.md § "Hotfix — auto-correlation collision"). The compiled SQL
+    must reference both ``dae_statusas_1.code = 'T'`` and the FK-equality
+    (``dae_statusas_1.id = vehicle_snapshots.dae_statusas_id``) so the
+    predicate is correctly bound to the parent row AND immune to
+    auto-correlation when the outer query also joins ``dae_statusas``."""
 
     spec = FilterSpec.model_validate({"dae_statusas_code": {"eq": "T"}})
     sql = _compile_sql(build_where_clause(spec))
 
-    assert "dae_statusas.code = 'T'" in sql
-    assert "dae_statusas.id = vehicle_snapshots.dae_statusas_id" in sql
+    assert "dae_statusas_1.code = 'T'" in sql
+    assert "dae_statusas_1.id = vehicle_snapshots.dae_statusas_id" in sql
 
 
 def test_build_where_clause_apskritis_code_in_uses_lookup_fk() -> None:
     """FK-keyed ``in`` predicate: ``apskritis_code.in = ["VIL", "KAU"]``
-    → ``EXISTS`` subquery referencing ``apskritis.code IN ('VIL', 'KAU')``
-    bound to the parent row via the FK equality."""
+    → ``EXISTS`` subquery referencing ``apskritis_1.code IN ('VIL', 'KAU')``
+    bound to the parent row via the FK equality. The aliased table name
+    (``apskritis_1`` not bare ``apskritis``) is the hotfix shape that
+    bypasses SQLAlchemy auto-correlation when the outer query also joins
+    ``apskritis``."""
 
     spec = FilterSpec.model_validate({"apskritis_code": {"in": ["VIL", "KAU"]}})
     sql = _compile_sql(build_where_clause(spec))
 
-    assert "apskritis.code IN ('VIL', 'KAU')" in sql
-    assert "apskritis.id = vehicle_snapshots.apskritis_id" in sql
+    assert "apskritis_1.code IN ('VIL', 'KAU')" in sql
+    assert "apskritis_1.id = vehicle_snapshots.apskritis_id" in sql
 
 
 def test_build_where_clause_kategorija_klase_code_in_uses_lookup_fk() -> None:
-    """FK-keyed ``in`` predicate via ``kategorija_klase`` lookup."""
+    """FK-keyed ``in`` predicate via aliased ``kategorija_klase`` lookup."""
 
     spec = FilterSpec.model_validate({"kategorija_klase_code": {"in": ["M1"]}})
     sql = _compile_sql(build_where_clause(spec))
 
-    assert "kategorija_klase.code IN ('M1')" in sql
-    assert "kategorija_klase.id = vehicle_snapshots.kategorija_klase_id" in sql
+    assert "kategorija_klase_1.code IN ('M1')" in sql
+    assert "kategorija_klase_1.id = vehicle_snapshots.kategorija_klase_id" in sql
 
 
 def test_build_where_clause_vald_tipas_code_eq_uses_lookup_fk() -> None:
-    """FK-keyed union ``in | eq`` predicate via ``vald_tipas`` lookup —
-    equality flavour."""
+    """FK-keyed union ``in | eq`` predicate via aliased ``vald_tipas``
+    lookup — equality flavour."""
 
     spec = FilterSpec.model_validate({"vald_tipas_code": {"eq": "Fizinis"}})
     sql = _compile_sql(build_where_clause(spec))
 
-    assert "vald_tipas.code = 'Fizinis'" in sql
-    assert "vald_tipas.id = vehicle_snapshots.vald_tipas_id" in sql
+    assert "vald_tipas_1.code = 'Fizinis'" in sql
+    assert "vald_tipas_1.id = vehicle_snapshots.vald_tipas_id" in sql
 
 
 def test_build_where_clause_vald_tipas_code_in_uses_lookup_fk() -> None:
-    """FK-keyed union ``in | eq`` predicate via ``vald_tipas`` lookup —
-    array-membership flavour."""
+    """FK-keyed union ``in | eq`` predicate via aliased ``vald_tipas``
+    lookup — array-membership flavour."""
 
     spec = FilterSpec.model_validate(
         {"vald_tipas_code": {"in": ["Fizinis", "Juridinis"]}}
     )
     sql = _compile_sql(build_where_clause(spec))
 
-    assert "vald_tipas.code IN ('Fizinis', 'Juridinis')" in sql
+    assert "vald_tipas_1.code IN ('Fizinis', 'Juridinis')" in sql
 
 
 def test_build_where_clause_savivaldybe_in_is_direct_column() -> None:
@@ -575,3 +579,126 @@ def test_build_where_clause_returns_column_element() -> None:
     expr = build_where_clause(spec)
 
     assert isinstance(expr, ColumnElement)
+
+
+# ---------------------------------------------------------------------------
+# HOTFIX REGRESSION — auto-correlation collision in FK-dim EXISTS subqueries
+# ---------------------------------------------------------------------------
+#
+# Bug surfaced by manual browser-probe of POST /api/v1/vehicles/query when a
+# request combined the ``apskritis_code`` filter with the ``by_apskritis``
+# aggregation. The aggregation joins the ``apskritis`` table for its GROUP
+# BY; the filter's EXISTS subquery also references the ``apskritis`` table.
+# SQLAlchemy auto-correlates the inner reference to the outer ``apskritis``
+# in scope, drops it from the inner FROM, and raises:
+#
+#     InvalidRequestError: Select statement returned no FROM clauses due to
+#     auto-correlation; specify correlate(<tables>) to control correlation
+#     manually.
+#
+# Fix: the FK-dim helper aliases ``lookup_model`` so the inner reference
+# carries a unique table identity (e.g., ``apskritis_1``) — auto-correlation
+# can no longer confuse it with the outer ``apskritis`` join.
+#
+# These tests pin BOTH the failure mode (the SQL must compile in the
+# composed shape) AND the structural fix (the compiled SQL must reference
+# an aliased lookup, not the bare lookup, inside the EXISTS).
+
+
+def test_build_where_clause_apskritis_code_compiles_with_outer_apskritis_join() -> None:
+    """Regression — REQ-2: ``apskritis_code`` filter MUST compile cleanly
+    when the outer query already joins ``apskritis`` (e.g., ``by_apskritis``
+    aggregation in :mod:`app.modules.vehicles.queries`).
+
+    Pre-fix: SQLAlchemy auto-correlates the inner ``apskritis`` reference
+    to the outer ``apskritis`` join, drops it from the inner FROM, and
+    raises ``InvalidRequestError: ... no FROM clauses due to auto-correlation``.
+    Post-fix: the inner subquery references an alias of ``apskritis``,
+    keeping its own FROM intact.
+    """
+
+    import sqlalchemy as sa
+
+    from app.modules.vehicles.models import Apskritis, VehicleSnapshot
+
+    spec = FilterSpec.model_validate({"apskritis_code": {"in": ["KAU"]}})
+    where = build_where_clause(spec)
+    # Mirror the shape of ``queries._by_apskritis`` (outer LEFT JOIN to
+    # ``apskritis`` for GROUP BY + COUNT(*)).
+    stmt = (
+        sa.select(Apskritis.code, Apskritis.description_en, sa.func.count())
+        .select_from(VehicleSnapshot)
+        .outerjoin(Apskritis, VehicleSnapshot.apskritis_id == Apskritis.id)
+        .where(where)
+        .group_by(Apskritis.code, Apskritis.description_en)
+    )
+
+    # MUST compile without raising. Pre-fix: raises InvalidRequestError.
+    sql = _compile_sql(stmt)
+
+    # Sanity: the outer query still references the bare ``apskritis`` table
+    # (its own join target).
+    assert "FROM vehicle_snapshots LEFT OUTER JOIN apskritis" in sql
+    # The filter's EXISTS subquery selects from an aliased lookup
+    # (``apskritis_1``), NOT the bare ``apskritis`` — that's how
+    # auto-correlation is bypassed. SQLAlchemy's anonymous alias name
+    # for ``apskritis`` is ``apskritis_1`` (the ``_N`` suffix is the
+    # registry sequence; the first alias of any table is always ``_1``).
+    assert "apskritis_1" in sql
+    assert "apskritis_1.code IN ('KAU')" in sql
+    assert "apskritis_1.id = vehicle_snapshots.apskritis_id" in sql
+
+
+def test_build_where_clause_fk_dim_emits_aliased_lookup_in_isolation() -> None:
+    """The aliasing is unconditional — even compiled in isolation (no
+    outer query) the EXISTS subquery references an aliased lookup, NOT
+    the bare table.
+
+    This guarantees the fix is a structural property of the helper, not
+    a behavioural workaround that only kicks in when the outer query
+    happens to use the lookup. Future callers that compose the predicate
+    differently still get safe SQL.
+    """
+
+    spec = FilterSpec.model_validate({"apskritis_code": {"in": ["VIL"]}})
+    sql = _compile_sql(build_where_clause(spec))
+
+    # The aliased reference must appear; the bare ``apskritis.code``
+    # form (pre-fix shape) must NOT.
+    assert "apskritis_1.code IN ('VIL')" in sql
+    assert "apskritis_1.id = vehicle_snapshots.apskritis_id" in sql
+    assert "apskritis.code" not in sql
+    assert "apskritis.id" not in sql
+
+
+@pytest.mark.parametrize(
+    ("dim", "payload", "alias_table"),
+    [
+        ("apskritis_code", {"in": ["VIL"]}, "apskritis_1"),
+        ("dae_statusas_code", {"eq": "T"}, "dae_statusas_1"),
+        ("kategorija_klase_code", {"in": ["M1"]}, "kategorija_klase_1"),
+        ("vald_tipas_code", {"eq": "Fizinis"}, "vald_tipas_1"),
+        ("vald_tipas_code", {"in": ["Fizinis"]}, "vald_tipas_1"),
+    ],
+)
+def test_build_where_clause_every_fk_dim_uses_aliased_lookup(
+    dim: str, payload: dict[str, object], alias_table: str
+) -> None:
+    """Every FK-keyed dimension MUST emit an aliased-lookup EXISTS so a
+    future aggregation that joins ANY of the 4 lookup tables (apskritis,
+    dae_statusas, kategorija_klase, vald_tipas) on the outer query
+    cannot trigger the auto-correlation collision.
+
+    The fix lives in one helper — this parametrised test pins the
+    structural property across all 4 lookup tables so a future refactor
+    that special-cases just one dim cannot regress the others.
+    """
+
+    spec = FilterSpec.model_validate({dim: payload})
+    sql = _compile_sql(build_where_clause(spec))
+
+    # The aliased lookup name appears (e.g., ``apskritis_1``).
+    assert alias_table in sql, (
+        f"expected aliased lookup {alias_table!r} in SQL "
+        f"for {dim} -> {payload}, got: {sql}"
+    )

@@ -805,3 +805,75 @@ async def test_end_to_end_filter_aggregations_pagination(
         assert item["marke"] in {"BMW", "AUDI"}
         assert item["gamybos_metai"] is not None
         assert 2020 <= item["gamybos_metai"] <= 2025
+
+
+# ===========================================================================
+# HOTFIX REGRESSION — apskritis_code filter + by_apskritis aggregation
+# ===========================================================================
+#
+# Bug: combining the ``apskritis_code`` filter with the ``by_apskritis``
+# aggregation triggered SQLAlchemy auto-correlation in the EXISTS subquery
+# emitted by :func:`build_where_clause` for the ``apskritis_code`` filter.
+# The outer aggregation joins ``apskritis``; the inner EXISTS also
+# referenced ``apskritis``; SQLAlchemy auto-correlated the inner away,
+# leaving the inner SELECT with no FROM clause → ``InvalidRequestError``
+# bubbled out as HTTP 500.
+#
+# Pre-fix: this POST returned 500.
+# Post-fix: this POST returns 200 with the expected ``by_apskritis`` rows
+# scoped to the filtered universe.
+#
+# T12 didn't catch this because its filter combined ``marke`` + ``gamybos_metai``
+# (no FK-keyed dim), so no EXISTS-on-apskritis collided with the
+# aggregation's outer join.
+
+
+@pytest.mark.asyncio
+async def test_query_apskritis_code_filter_with_by_apskritis_aggregation(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """Regression — POST with ``apskritis_code`` filter AND ``by_apskritis``
+    aggregation MUST return 200 (was 500 pre-fix due to SQLAlchemy
+    auto-correlation collision in the EXISTS subquery for the FK filter).
+
+    Filter: ``apskritis_code.in = ["KAU"]`` against the shared 13-row
+    fixture restricts the universe to Kaunas-county vehicles only.
+    Per ``_FIXTURE_ROWS``: 6 rows in KAU (BMW 520d, BMW 330i,
+    AUDI A6, AUDI Q5 TFSI e, MERCEDES-BENZ E 220 d, MERCEDES-BENZ GLE 350).
+
+    The ``by_apskritis`` aggregation against this filtered universe must
+    yield exactly one bucket — ``{"apskritis_code": "KAU", "count": 6}``.
+    The aggregation's outer ``LEFT JOIN apskritis`` co-existing with the
+    filter's inner ``EXISTS (SELECT 1 FROM apskritis_1 ...)`` is the
+    structural collision the hotfix resolves via :func:`aliased`.
+    """
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _seed_fixture(async_db_session)
+    await _login(http_client)
+
+    response = await http_client.post(
+        _QUERY,
+        json={
+            "filters": {"apskritis_code": {"in": ["KAU"]}},
+            "aggregations": ["total", "by_apskritis"],
+        },
+    )
+
+    # Pre-fix: 500 InvalidRequestError. Post-fix: 200 with KAU-only counts.
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    # Filtered total: 6 KAU rows in the seeded fixture.
+    assert body["total"] == 6
+    # All returned items are KAU vehicles (filter applied to row query too).
+    assert all(item["apskritis_code"] == "KAU" for item in body["items"])
+
+    aggs = body["aggregations"]
+    assert aggs["total"] == 6
+    by_apskritis = aggs["by_apskritis"]
+    # Exactly one bucket — KAU. (The filter excludes VIL entirely, so
+    # ``by_apskritis``'s GROUP BY collapses to a single row.)
+    assert len(by_apskritis) == 1
+    assert by_apskritis[0]["apskritis_code"] == "KAU"
+    assert by_apskritis[0]["count"] == 6
