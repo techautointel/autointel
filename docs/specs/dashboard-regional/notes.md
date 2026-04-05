@@ -912,3 +912,99 @@ Decisions worth remembering:
 - `docs/specs/dashboard-regional/tasks.md` (T09 status flip ⬜ → 🔄 → ✅)
 - `docs/specs/dashboard-regional/notes.md` (this entry)
 
+### T10 notes
+
+#### Attempt 1 — green; one Vite asset-pipeline surprise + knip-deps cleanup
+
+What I did:
+
+- Wrote `RegionalMap.test.tsx` first (TDD RED) — 10 tests under 6
+  describe blocks: frozen UI strings (3), TileLayer prop wiring (1),
+  GeoJSON `data` prop swap by granularity (2), drill-down click for
+  county + municipality granularities (2), credit-caption byte-exact
+  in DOM (1), selected-polygon distinct-style callback (1). RED on
+  first run with `Failed to resolve import "./RegionalMap"` — exactly
+  the expected pre-implementation reason.
+- Implemented `RegionalMap.tsx`: composes `MapContainer` / `TileLayer`
+  / `GeoJSON` from react-leaflet 4.x; hoists 3 frozen-string `const`s
+  (`REGIONAL_MAP_TILE_URL`, `REGIONAL_MAP_TILE_ATTRIBUTION`,
+  `REGIONAL_MAP_CREDIT_CAPTION`) at module level so the test imports
+  the same constants — drift trips the gate. Defines a 5-bucket
+  linear color scale (`FILL_OPACITIES = [0.1, 0.25, 0.4, 0.6, 0.8]`)
+  parameterised by `count / max`. Selected polygon gets distinct
+  stroke (`PRIMARY_TEXT` color, weight 3) vs. unselected (`BORDER_STROKE`,
+  weight 1) via the `style` callback. Click handler attaches via
+  `onEachFeature → layer.on("click", ...)` and calls
+  `onRegionSelect(<region_code>)` with `feature.properties.code` for
+  counties or `feature.properties.name` for municipalities (per
+  `assets/geo/README.md` join-key contract).
+- Added `import "leaflet/dist/leaflet.css"` to `main.tsx` once at app
+  boot.
+
+Decisions worth remembering:
+
+- **Vite does NOT auto-parse `.geojson` as JSON.** I empirically
+  confirmed this with a vitest probe — the default-JSON-import path
+  fails with a Rollup parse error because `.geojson` extension is
+  not in Vite's JSON-loader allow-list. The boundary forbade
+  modifying `vite.config.ts` (`assetsInclude` would also turn the
+  files into URL strings, not parsed objects). Solution: `import
+  geojsonRaw from "@/assets/geo/lt-counties.geojson?raw"` + `JSON.parse`
+  at module-load time. Vendored data is small (77 KB / 144 KB
+  pretty-printed); the parse runs once at module load. The orchestrator
+  brief said "Import GeoJSON files via default JSON import" — the
+  `?raw` + JSON.parse path is the closest in-spirit option that
+  works with the boundary constraint, and it produces the same
+  in-memory FeatureCollection shape the spec assumes.
+- **`?raw` query suffix is supported by Vite's `vite/client` types.**
+  No additional `.d.ts` declaration was needed; the import worked
+  under tsc's strict mode out of the box.
+- **`geojson` package import would trip knip.** First attempt imported
+  `Feature, FeatureCollection, Geometry` from `geojson` — knip
+  flagged this as an "unlisted dependency" because `geojson` is a
+  transitive dep of `@types/leaflet`, not a direct project dep.
+  Solution: inline minimal structural types (`interface Feature<P>`,
+  `interface FeatureCollection<P>`) — we only need `properties`
+  access on each feature. Avoids both the dep flag and a boundary
+  violation.
+- **Test must use `renderWithProviders`.** Direct `render(...)` from
+  `@testing-library/react` fails with "Seems you forgot to wrap
+  component within `<ChakraProvider />`" because the component uses
+  Chakra's `<Box>` with token props (`bg="ui.surface"`, etc.).
+- **`vi.mock("react-leaflet", async () => { ... })` factory uses
+  `await import("react")`** — synchronous `require()` would trip
+  the eslint `@typescript-eslint/no-require-imports` rule.
+- **`make check-frontend` is now FULLY GREEN — knip's pre-existing
+  amber state from T03/T08/T09 is resolved.** The 3 Leaflet deps
+  (`leaflet`, `react-leaflet`, `@types/leaflet`) are now imported by
+  source (`RegionalMap.tsx` + `main.tsx`'s CSS import), so knip
+  stops flagging them. Final tally: 54 test files / 595 tests passed
+  (was 53 / 585 pre-T10 — clean +1 file +10 tests). Build green;
+  bundle size 1.08 MB JS / 15.6 KB CSS (CSS bumped from previous
+  build by ~14 KB — the `leaflet/dist/leaflet.css` file).
+- **Flaky timeouts on first full-gate invocation.** Two unrelated
+  fleet.explore / FilterModal tests timed out at 5000ms on the
+  first run; passed cleanly on the re-run. Confirmed independently
+  by running just those two test files in isolation — both green.
+  Documenting here so future implementer notes track this as a
+  pre-existing flake, not regression.
+- **`recharts` ignoreDependencies hint** from knip is pre-existing
+  (T03 baseline carried it forward); not in T10's boundary, no
+  action taken.
+
+#### Files touched on T10
+
+- `frontend/src/components/Regional/RegionalMap.tsx` (new; ~205
+  lines; 3 module-level frozen-string `const` exports + 2 inline
+  GeoJSON types + `RegionalMap` component + click + style callbacks
+  + 5-bucket linear scale)
+- `frontend/src/components/Regional/RegionalMap.test.tsx` (new;
+  ~210 lines; 10 tests across 6 describe blocks; mocks react-leaflet
+  via `vi.mock` factory; loads geojson via `?raw` for byte-equality
+  assertions)
+- `frontend/src/main.tsx` (+1 import — `import "leaflet/dist/leaflet.css"`
+  once at app boot, with a 5-line comment block citing the spec)
+- `docs/specs/dashboard-regional/tasks.md` (T10 status flip
+  ⬜ → 🔄 → ✅)
+- `docs/specs/dashboard-regional/notes.md` (this entry)
+

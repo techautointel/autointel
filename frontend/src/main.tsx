@@ -11,6 +11,12 @@ import { routeTree } from "./routeTree.gen"
 
 import { CustomProvider } from "./components/ui/provider"
 
+// Leaflet CSS — required at app boot for tile + control positioning in
+// the real browser. Single import once at app startup; harmless in jsdom
+// (vitest does not paint pixels). Consumed by `<RegionalMap>` (see
+// `dashboard-regional` spec REQ-17 + T10 task brief).
+import "leaflet/dist/leaflet.css"
+
 const queryClient = new QueryClient()
 
 // `parseSearch` / `stringifySearch` overrides — see dashboard-brand-model

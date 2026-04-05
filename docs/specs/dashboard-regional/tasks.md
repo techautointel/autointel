@@ -304,7 +304,7 @@
 
 ## T10 — Frontend: `<RegionalMap>` component with mocked react-leaflet test (REQ-17, REQ-19 unit-side)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/components/Regional/RegionalMap.tsx` (new)
   - `frontend/src/components/Regional/RegionalMap.test.tsx` (new)
