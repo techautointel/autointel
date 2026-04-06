@@ -401,7 +401,7 @@
 
 ## T13 — Frontend: `/regional` route assembly with empty / loading / error branches (REQ-7, REQ-8, REQ-9, REQ-12, REQ-13)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/routes/_layout/regional.tsx` (new)
   - `frontend/src/routes/_layout/-regional.test.tsx` (new)
