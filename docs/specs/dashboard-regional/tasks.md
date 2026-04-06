@@ -348,7 +348,7 @@
 
 ## T11 — Frontend: `<RegionBar>` + `<UrbanRuralDonut>` + `<TopBrandsChart>` widgets (REQ-9, REQ-11)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/components/Regional/RegionBar.tsx` (new)
   - `frontend/src/components/Regional/RegionBar.test.tsx` (new)

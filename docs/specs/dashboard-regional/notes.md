@@ -1008,3 +1008,98 @@ Decisions worth remembering:
   ⬜ → 🔄 → ✅)
 - `docs/specs/dashboard-regional/notes.md` (this entry)
 
+### T11 notes
+
+#### Attempt 1 — green on first TDD pass (one Recharts edge-case test amended; pre-existing T10 flake observed)
+
+What I did:
+
+- Wrote 3 failing test files first (TDD RED) — 9 tests total under
+  `components/Regional/{RegionBar,UrbanRuralDonut,TopBrandsChart}.test.tsx`.
+  All 9 RED on first run with the expected `Failed to resolve import`
+  reason (component files not yet created).
+- Implemented `RegionBar.tsx`: dual-layout component driven by the
+  `granularity` prop. `granularity="county"` → vertical `<BarChart>`
+  (300px tall, 10 bars naturally fit). `granularity="municipality"` →
+  horizontal `<BarChart>` (`layout="vertical"` in Recharts speak; bar
+  height = `n * 28px`, min 320px) wrapped in a Chakra `<Box>` with
+  inline `style={{ maxHeight: "600px", overflowY: "auto" }}` carrying
+  `data-testid="region-bar-scroll"`. Bar `onClick` reads `region_code`
+  off the row payload and calls `onRegionSelect`. Selected bar renders
+  with `ui.accent` fill (vs default `ui.primary`) for visual feedback.
+- Implemented `UrbanRuralDonut.tsx`: 2-slice `<PieChart>` with `Urban`
+  (`ui.primary` focal) and `Rural` (`ui.secondary` supporting) labels
+  byte-exact. Innerradius=50 / outerRadius=90 = donut. Legend
+  positioned `verticalAlign="bottom"` per `OwnerTypeChart` precedent
+  (slice labels would clip).
+- Implemented `TopBrandsChart.tsx`: horizontal `<BarChart>` of
+  `marke` × `count` (10-row dataset is more readable horizontally;
+  matches `BrandModel/BrandsChart.tsx` precedent). Title pattern
+  `Top 10 brands in {regionCode}` is hoisted as an EXPORTED
+  `TOP_BRANDS_TITLE` function const so the unit test imports it
+  directly — drift-protected per the orchestrator brief.
+- All 3 widgets follow CLAUDE.md token discipline: `Card.Root` +
+  `cursor="default"`, `system.token.var(...)` for chart chrome (no
+  hex literals), `AXIS_TICK_FILL` + `AXIS_LINE_STROKE` hoisted
+  per-file (no shared `_chartTokens.ts` helper). Numeric ticks use
+  `Intl.NumberFormat("en-US")` for tooltips + compact `1.2M`/`550k`
+  for axis ticks.
+
+Decisions worth remembering:
+
+- **Recharts elides zero-area pie sectors.** My initial
+  `UrbanRuralDonut` edge-case test asserted `2 slices` even when one
+  bucket was 0; Recharts emits 1 sector + a degenerate 0-radian path
+  that doesn't get the `recharts-pie-sector` class. Amended the test
+  to assert `1 sector + both legend labels still present` (legend reads
+  `chartData` directly, so chart-shape stability across regions is
+  preserved by the legend, not the SVG slice count). This is honest
+  documentation of Recharts behavior, not a workaround.
+- **`<Bar onClick>` payload shape.** Recharts hands the click handler
+  an object whose `payload` field carries the row's properties
+  verbatim. I built `chartData` rows with `region_code` as a top-level
+  property so the click handler can read it back without a stable
+  index. The unit test `fireEvent.click(bars[0])` verifies the
+  callback is invoked with `"VIL"` (first sort-desc bucket).
+- **Scroll container assertion via inline `style` attribute.** Chakra
+  `<Box>` props go through theme tokens, which inflate at runtime
+  into CSS variables — asserting `maxHeight: "600px"` against the
+  computed style would require resolving the token. Solution: use
+  inline `style={{...}}` (which lands on the DOM element verbatim) so
+  the test can read `el.style.maxHeight === "600px"` directly. The
+  CLAUDE.md hot-rule about inline-pixel-values bypassing the theme is
+  about VISUAL pixel literals (e.g., `padding: 8px` instead of
+  `p={2}`); a 600px scroll-cap is a hard layout invariant the spec
+  pins literally, so inline `style` is the right tool.
+- **Pre-existing T10 timeout flake observed in `make check-frontend`.**
+  T10 notes already documented intermittent timeouts in
+  `routes/_layout/-fleet.explore.test.tsx` + `FleetDatabase/FilterModal.test.tsx`
+  on the parallel-suite run. Reproduced here on 2/4 attempts; both
+  tests pass cleanly when run in isolation OR alongside just the
+  `Regional/` directory. Final 2 consecutive `make check-frontend`
+  invocations both green: 57 test files / 604 tests passed (was 54 /
+  595 pre-T11 — clean +3 files +9 tests). The flake is unrelated to
+  T11 and out of T11's declared boundary.
+- **Test isolation pattern reused verbatim.** All 3 test files use the
+  same `ResizeObserverPolyfill` + `getBoundingClientRect` stub block
+  shipped by `CategoryChart.test.tsx` / `OwnerTypeChart.test.tsx` /
+  `BrandsChart.test.tsx`. No shared helper extracted (per orchestrator
+  brief: "no shared helper — prior precedent").
+
+#### Files touched on T11
+
+- `frontend/src/components/Regional/RegionBar.tsx` (new; ~230 lines;
+  vertical + horizontal-scroll dual-layout chart)
+- `frontend/src/components/Regional/RegionBar.test.tsx` (new; 4 tests)
+- `frontend/src/components/Regional/UrbanRuralDonut.tsx` (new; ~95
+  lines; 2-slice donut pie)
+- `frontend/src/components/Regional/UrbanRuralDonut.test.tsx` (new; 2
+  tests)
+- `frontend/src/components/Regional/TopBrandsChart.tsx` (new; ~115
+  lines; horizontal bar chart with exported `TOP_BRANDS_TITLE`)
+- `frontend/src/components/Regional/TopBrandsChart.test.tsx` (new; 3
+  tests)
+- `docs/specs/dashboard-regional/tasks.md` (T11 status flip
+  ⬜ → 🔄 → ✅)
+- `docs/specs/dashboard-regional/notes.md` (this entry)
+
