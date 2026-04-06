@@ -297,3 +297,5 @@
 - 2026-04-28T10:50Z  dashboard-regional  T07  IMPL→REVIEW  reviewer REJECT (1 issue: dead _classify_urban) — orchestrator removed dead code directly (12 lines deleted); ruff + mypy + 18 regional tests green
 - 2026-04-28T10:50Z  dashboard-regional  T07  IMPL  done — orchestrator-applied fix; T07 ✅
 - 2026-04-28T10:50Z  CHAIN  PAUSED  user halted to discuss token cost; status: 2.5/6 specs done; dashboard-regional 7/17 tasks ✅; ~44 tasks remaining; switching to lean-mode protocol next session
+- 2026-04-28T12:15Z  dashboard-regional  T11  IMPL  done — auto-commit ca4ea37 (lean Tier 1); 9 new tests (604 frontend total); RegionBar dual-layout (vertical county / horizontal-scroll municipality); UrbanRuralDonut + TopBrandsChart with byte-exact titles
+- 2026-04-28T12:17Z  dashboard-regional  T12  IMPL  invoking implementer (CorporateConcentrationRanking + AvgAgeRanking)

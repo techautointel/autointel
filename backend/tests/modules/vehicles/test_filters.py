@@ -702,3 +702,131 @@ def test_build_where_clause_every_fk_dim_uses_aliased_lookup(
         f"expected aliased lookup {alias_table!r} in SQL "
         f"for {dim} -> {payload}, got: {sql}"
     )
+
+
+# ---------------------------------------------------------------------------
+# HOTFIX FOLLOW-UP — auto-correlation collision in
+# `_apply_brand_model_filters` FK-axis EXISTS subqueries
+# ---------------------------------------------------------------------------
+#
+# The reviewer of the prior `_fk_dimension_predicate` hotfix flagged that
+# `_apply_brand_model_filters` (sibling helper in the same module) emits
+# the SAME un-aliased EXISTS shape against `_BRAND_MODEL_FK_DIMENSIONS`
+# (Apskritis / Degalai / ValdTipas / DaeStatusas). The crash is latent
+# today because no brand-model aggregation joins one of those lookups on
+# its outer query — but the moment a future aggregation does, the same
+# `InvalidRequestError: ... no FROM clauses due to auto-correlation`
+# resurfaces.
+#
+# These tests pre-emptively pin the structural fix: each populated FK
+# axis MUST emit an EXISTS subquery against an aliased lookup
+# (e.g. ``apskritis_1``), NOT the bare table — mirroring the prior
+# hotfix's pattern. The tests are structural (compiled-SQL substring
+# pins), not runtime-exception assertions, because no live consumer
+# triggers the collision today.
+
+
+def test_apply_brand_model_filters_region_compiles_with_outer_apskritis_join() -> None:
+    """Regression — `_apply_brand_model_filters` MUST compile cleanly when
+    the outer query already joins ``apskritis`` (the failure mode that
+    `_fk_dimension_predicate` was just patched for; this is the brand-model
+    analogue).
+
+    Pre-fix: the helper's EXISTS subquery references the bare
+    ``apskritis`` table; SQLAlchemy auto-correlates the inner reference
+    to the outer ``apskritis`` join, drops it from the inner FROM, and
+    raises ``InvalidRequestError: ... no FROM clauses due to
+    auto-correlation``. Post-fix: the inner subquery references an alias
+    of ``apskritis``, keeping its own FROM intact.
+    """
+
+    import sqlalchemy as sa
+
+    from app.modules.vehicles.filters import (
+        BrandModelFilters,
+        _apply_brand_model_filters,
+    )
+    from app.modules.vehicles.models import Apskritis, VehicleSnapshot
+
+    filters = BrandModelFilters(region=["KAU"])
+    decorated = _apply_brand_model_filters(sa.select(VehicleSnapshot), filters)
+    # Lift the WHERE clause out of the decorated select; the helper
+    # produces a single-predicate WHERE for a single-axis filter.
+    where = decorated.whereclause
+    assert where is not None, "single-axis filter MUST emit a WHERE clause"
+    # Compose with an outer LEFT JOIN to the same lookup table — mirrors
+    # the shape a future ``by_apskritis``-style brand-model aggregation
+    # would take.
+    stmt = (
+        sa.select(Apskritis.code, sa.func.count())
+        .select_from(VehicleSnapshot)
+        .outerjoin(Apskritis, VehicleSnapshot.apskritis_id == Apskritis.id)
+        .where(where)
+        .group_by(Apskritis.code)
+    )
+
+    # MUST compile without raising. Pre-fix: raises InvalidRequestError.
+    sql = _compile_sql(stmt)
+
+    # Outer query still references the bare ``apskritis`` table (its own
+    # join target).
+    assert "FROM vehicle_snapshots LEFT OUTER JOIN apskritis" in sql
+    # The filter's EXISTS subquery selects from an aliased lookup
+    # (``apskritis_1``), NOT the bare ``apskritis`` — that's how
+    # auto-correlation is bypassed.
+    assert "apskritis_1" in sql
+    assert "apskritis_1.code IN ('KAU')" in sql
+    assert "apskritis_1.id = vehicle_snapshots.apskritis_id" in sql
+
+
+@pytest.mark.parametrize(
+    ("axis", "value", "alias_table"),
+    [
+        ("region", "KAU", "apskritis_1"),
+        ("fuel", "Dyzelinas", "degalai_1"),
+        ("owner_type", "Fizinis", "vald_tipas_1"),
+        ("status", "T", "dae_statusas_1"),
+    ],
+)
+def test_apply_brand_model_filters_every_fk_axis_uses_aliased_lookup(
+    axis: str, value: str, alias_table: str
+) -> None:
+    """Every FK-keyed brand-model axis MUST emit an aliased-lookup EXISTS
+    so a future aggregation that joins ANY of the 4 lookup tables
+    (apskritis / degalai / vald_tipas / dae_statusas) on the outer query
+    cannot trigger the auto-correlation collision.
+
+    Mirrors the structural pin the prior hotfix added for
+    `_fk_dimension_predicate` (the FilterSpec analogue). The fix lives
+    in the one for-loop body — this parametrisation pins the structural
+    property across all 4 brand-model FK axes so a future refactor that
+    special-cases just one axis cannot regress the others.
+    """
+
+    import sqlalchemy as sa
+
+    from app.modules.vehicles.filters import (
+        BrandModelFilters,
+        _apply_brand_model_filters,
+    )
+    from app.modules.vehicles.models import VehicleSnapshot
+
+    # ``status`` is single-valued (``Literal["T", "N"] | None``); the
+    # other 3 axes are list-valued. Build the kwargs accordingly.
+    kwargs: dict[str, object] = {axis: value} if axis == "status" else {axis: [value]}
+    filters = BrandModelFilters(**kwargs)  # type: ignore[arg-type]
+    stmt = _apply_brand_model_filters(sa.select(VehicleSnapshot), filters)
+    sql = _compile_sql(stmt)
+
+    # The aliased lookup name appears (e.g., ``apskritis_1``); the bare
+    # lookup-table reference (pre-fix shape) must NOT appear inside the
+    # EXISTS subquery's predicates.
+    assert alias_table in sql, (
+        f"expected aliased lookup {alias_table!r} in SQL "
+        f"for axis {axis!r} -> {value!r}, got: {sql}"
+    )
+    # The aliased FK-equality binding is present.
+    bare_table = alias_table.rsplit("_", 1)[0]
+    assert f"{alias_table}.id = vehicle_snapshots.{bare_table}_id" in sql, (
+        f"expected aliased FK-equality binding for axis {axis!r}, got: {sql}"
+    )

@@ -643,12 +643,28 @@ def _apply_brand_model_filters(
         if not values:
             continue
         lookup_model, fk_column = _BRAND_MODEL_FK_DIMENSIONS[axis_name]
+        # Hotfix follow-up (mirror of the prior `_fk_dimension_predicate`
+        # fix): wrap the lookup in `aliased(...)` so the inner subquery
+        # carries a uniquely-named alias (e.g., `apskritis_1`). Without
+        # this, a future brand-model aggregation that joins the same
+        # lookup on its outer query (e.g., a `by_apskritis`-style group
+        # by) triggers SQLAlchemy auto-correlation: the inner reference
+        # is correlated to the outer table, dropped from the inner FROM,
+        # and the compile raises `InvalidRequestError: Select statement
+        # returned no FROM clauses due to auto-correlation`. The alias
+        # gives the inner reference a different table identity so
+        # auto-correlation can no longer fold them together. The alias
+        # MUST be created inside the loop (one per axis) so multiple
+        # FK-axis EXISTS subqueries each get a distinct alias.
+        # Regression-pinned by
+        # `test_apply_brand_model_filters_every_fk_axis_uses_aliased_lookup`.
+        lookup_alias = aliased(lookup_model)
         predicates.append(
             sa.exists(
                 sa.select(sa.literal(1))
-                .select_from(lookup_model)
-                .where(lookup_model.id == fk_column)
-                .where(lookup_model.code.in_(values))
+                .select_from(lookup_alias)
+                .where(lookup_alias.id == fk_column)
+                .where(lookup_alias.code.in_(values))
             )
         )
 

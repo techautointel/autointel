@@ -2739,3 +2739,44 @@ likely vulnerable to the same auto-correlation collision if a
 brand-model aggregation joins one of those lookup tables on the outer
 query. A separate spec/task should mirror the alias fix in that helper
 + pin the regression. Not in this hotfix's boundary.
+
+## Hotfix follow-up — `_apply_brand_model_filters` aliasing
+
+**Date**: 2026-04-27
+
+**Bug class**: Latent variant of the same auto-correlation collision the
+prior `_fk_dimension_predicate` hotfix patched. `_apply_brand_model_filters`
+(`filters.py`, sibling helper) emits the same un-aliased EXISTS shape
+inside its FK-axis for-loop against `_BRAND_MODEL_FK_DIMENSIONS` (Apskritis,
+Degalai, ValdTipas, DaeStatusas). Latent today — no brand-model
+aggregation joins one of those lookups on its outer query — but a future
+`by_apskritis`-style brand-model aggregation would resurface the same
+`InvalidRequestError: ... no FROM clauses due to auto-correlation`.
+
+**Fix shape**: Mirror of the prior hotfix. Inside the for-loop body,
+wrap `lookup_model` in `aliased(...)` per axis (alias MUST be created
+inside the loop so each axis gets a distinct alias name). 11-line
+diff, single function. `aliased` was already imported at line 62 by
+the prior hotfix — no import edit needed. Did NOT extract a shared
+helper (out of scope per the brief; reviewer can revisit if a 3rd
+consumer surfaces).
+
+**Regression tests added** (`tests/modules/vehicles/test_filters.py`):
+
+1. `test_apply_brand_model_filters_region_compiles_with_outer_apskritis_join`
+   — composes the helper with an outer `LEFT JOIN apskritis` GROUP BY
+   shape, asserts compilation succeeds + outer keeps bare `apskritis`
+   + inner uses `apskritis_1`.
+2. `test_apply_brand_model_filters_every_fk_axis_uses_aliased_lookup`
+   — parametrised across all 4 FK axes (region/Apskritis,
+   fuel/Degalai, owner_type/ValdTipas, status/DaeStatusas), asserts
+   each emits the `<table>_1` aliased reference + the FK-equality
+   binding. Pins the structural property across all axes so a future
+   refactor that special-cases one axis can't regress the others.
+
+**Test counts**: 76 → 81 in `test_filters.py` (+5 new). Existing
+`tests/vehicles/test_brand_model_filters.py` (37 tests) all still green.
+
+**Gate**: `make check-backend` → all checks passed (ruff, ruff format,
+mypy, vulture, deptry, pytest 1098 passed / 1 skipped / 2 xfailed /
+1 xpassed; coverage TOTAL 85% — `filters.py` 95%).
