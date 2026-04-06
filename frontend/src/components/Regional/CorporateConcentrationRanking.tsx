@@ -11,21 +11,12 @@
 // spec string.
 
 import { Card } from "@chakra-ui/react"
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts"
+import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
 
 import type { StatsRegionalComposition } from "@/lib/regional"
 import { system } from "@/theme"
 
-export const CORPORATE_CONCENTRATION_TITLE =
-  "Corporate fleet concentration (% legal-entity owners)"
+export const CORPORATE_CONCENTRATION_TITLE = "Corporate fleet concentration (% legal-entity owners)"
 
 const PRIMARY_FILL = system.token.var("colors.ui.primary")
 const BORDER_STROKE = system.token.var("colors.ui.border")
@@ -52,9 +43,7 @@ interface CorporateConcentrationRankingProps {
   data: StatsRegionalComposition
 }
 
-export function CorporateConcentrationRanking({
-  data,
-}: CorporateConcentrationRankingProps) {
+export function CorporateConcentrationRanking({ data }: CorporateConcentrationRankingProps) {
   const chartData = [...data.items]
     .sort((a, b) => b.juridinis_pct - a.juridinis_pct)
     .map((item) => ({

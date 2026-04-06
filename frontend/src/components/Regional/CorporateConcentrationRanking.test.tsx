@@ -138,7 +138,9 @@ function makeCompositionData(): StatsRegionalComposition {
 describe("CorporateConcentrationRanking — T12", () => {
   it("renders the byte-exact title 'Corporate fleet concentration (% legal-entity owners)'", () => {
     const data = makeCompositionData()
-    const { getByText, getByTestId } = renderWithProviders(<CorporateConcentrationRanking data={data} />)
+    const { getByText, getByTestId } = renderWithProviders(
+      <CorporateConcentrationRanking data={data} />,
+    )
 
     expect(CORPORATE_CONCENTRATION_TITLE).toBe(
       "Corporate fleet concentration (% legal-entity owners)",
@@ -161,9 +163,7 @@ describe("CorporateConcentrationRanking — T12", () => {
 
     // jsdom doesn't class-tag axes reliably under `layout="vertical"`,
     // and concatenates multi-word `<tspan>` text without spaces. Normalise.
-    const tickTexts = Array.from(
-      container.querySelectorAll(".recharts-cartesian-axis-tick-value"),
-    )
+    const tickTexts = Array.from(container.querySelectorAll(".recharts-cartesian-axis-tick-value"))
       .map((el) => (el.textContent ?? "").replace(/\s+/g, ""))
       .filter((t) => t.includes("County"))
 

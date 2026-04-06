@@ -8,15 +8,7 @@
 // Title is hoisted as a module-level const for drift-protection.
 
 import { Card } from "@chakra-ui/react"
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts"
+import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
 
 import type { StatsRegionalComposition } from "@/lib/regional"
 import { system } from "@/theme"

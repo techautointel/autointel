@@ -161,15 +161,13 @@ describe("AvgAgeRanking — T12", () => {
     const data = makeCompositionDataWithNullAge()
     const { container } = renderWithProviders(<AvgAgeRanking data={data} />)
 
-    // jsdom doesn't class-tag axes reliably under `layout="vertical"`.
-    const tickTexts = Array.from(
-      container.querySelectorAll(".recharts-cartesian-axis-tick-value"),
-    )
-      .map((el) => el.textContent ?? "")
+    // jsdom strips inter-word whitespace from multi-tspan SVG text. Normalise.
+    const tickTexts = Array.from(container.querySelectorAll(".recharts-cartesian-axis-tick-value"))
+      .map((el) => (el.textContent ?? "").replace(/\s+/g, ""))
       .filter((t) => t.includes("County"))
 
-    expect(tickTexts).toEqual(["Kaunas County", "Klaipėda County", "Vilnius County"])
+    expect(tickTexts).toEqual(["KaunasCounty", "KlaipėdaCounty", "VilniusCounty"])
     // Panevėžys (null age) MUST NOT appear.
-    expect(tickTexts).not.toContain("Panevėžys County")
+    expect(tickTexts).not.toContain("PanevėžysCounty")
   })
 })

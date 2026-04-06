@@ -378,7 +378,7 @@
 
 ## T12 — Frontend: `<CorporateConcentrationRanking>` + `<AvgAgeRanking>` widgets (REQ-9 ranking pair)
 
-- **Status**: 🔄 in-progress
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/components/Regional/CorporateConcentrationRanking.tsx` (new)
   - `frontend/src/components/Regional/CorporateConcentrationRanking.test.tsx` (new)
