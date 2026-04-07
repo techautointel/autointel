@@ -436,7 +436,7 @@
 
 ## T14 — Frontend: sidebar atomic swap — ADD `/regional`, REMOVE `/regions` in one edit (REQ-7)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/components/Common/Sidebar.tsx`
   - `frontend/src/components/Common/Sidebar.test.tsx` (new — only file in this task that may be created if no test file exists today; otherwise extend in-place)

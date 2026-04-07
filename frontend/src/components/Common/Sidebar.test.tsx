@@ -59,7 +59,7 @@ function buildRouter({ initialPath }: { initialPath: string }) {
   })
   const regionsRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "/regions",
+    path: "/regional",
     component: () => null,
   })
   const fuelEmissionsRoute = createRoute({
@@ -214,7 +214,7 @@ describe("Sidebar — Fuel & Emissions dashboard entry (dashboard-fuel-emissions
       // `["Brands & Models", "/brands"]` to `["Brand & Model", "/brand-model"]`
       // so it points at the dashboard-brand-model T11 route.
       ["Brand & Model", "/brand-model"],
-      ["Regions", "/regions"],
+      ["Regional Distribution", "/regional"],
       ["Age & Mileage", "/age"],
       ["Import Origins", "/origins"],
       ["Analytics", "/analytics"],
@@ -407,5 +407,25 @@ describe("Sidebar — Brand & Model entry (dashboard-brand-model T12)", () => {
       ...ROLE_OPTS,
     })
     expect(link.getAttribute("href")).toBe("/")
+  })
+})
+
+describe("Sidebar — Regional Distribution atomic swap (dashboard-regional T14 / REQ-7)", () => {
+  it("renders a /regional link labelled 'Regional Distribution'", async () => {
+    const { router, queryClient } = buildRouter({ initialPath: "/" })
+    renderWithProviders(<RouterProvider router={router} />, { queryClient })
+    const link = await screen.findByRole("link", {
+      name: "Regional Distribution",
+      ...ROLE_OPTS,
+    })
+    expect(link.getAttribute("href")).toBe("/regional")
+  })
+
+  it("does NOT render any link to the legacy /regions placeholder", async () => {
+    const { router, queryClient } = buildRouter({ initialPath: "/" })
+    const { container } = renderWithProviders(<RouterProvider router={router} />, { queryClient })
+    await screen.findByRole("link", { name: "Regional Distribution", ...ROLE_OPTS })
+    expect(container.querySelector('a[href="/regions"]')).toBeNull()
+    expect(screen.queryByRole("link", { name: "Regions", ...ROLE_OPTS })).toBeNull()
   })
 })
