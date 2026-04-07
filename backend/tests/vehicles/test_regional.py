@@ -980,3 +980,161 @@ async def test_region_composition_empty_db_404(
     )
     assert response.status_code == 404, response.text
     assert response.json() == {"detail": "no snapshots ingested yet"}
+
+
+# ===========================================================================
+# T16 — Cross-endpoint integration smoke (REQ-14): auth-401 across all 5
+# routes, explicit-pin parity for the 2 list endpoints, and the
+# defensive ``juridinis_pct`` total==0 edge case.
+# ===========================================================================
+#
+# These tests are CROSS-CUTTING (one assertion shape applied to every
+# endpoint owned by the spec) rather than per-endpoint behaviour — the
+# per-endpoint contracts ship in T01/T04/T05/T06/T07. T16 only adds:
+#
+# 1. ``test_unauthenticated_returns_401_on_each_regional_endpoint`` — one
+#    parametrized test against all 5 owned routes. No session cookie is
+#    set; ``current_active_user`` short-circuits with 401 before any
+#    handler runs. Mirrors the auth-gate pattern used by sibling test
+#    modules (e.g. ``test_brand_model_search.py``'s
+#    ``test_search_unauthenticated_returns_401``).
+#
+# 2. ``test_explicit_snapshot_date_pin_to_nonexistent_returns_200_with_empty_items`` —
+#    one parametrized test against the 2 ``/stats/regional/*`` LIST
+#    endpoints. ``?snapshot_date=2099-01-01`` against an empty DB returns
+#    200 with ``items: []`` (NOT 404). Mirrors fleet-overview-dashboard
+#    REQ-11's explicit-pin contract: the 404 envelope is reserved for
+#    "no snapshots ingested yet" (caller did NOT pin AND no snapshots
+#    exist) — once the caller pins a date, the burden of existence
+#    checking shifts to them. The 2 ``/stats/region/{code}/*`` drill-down
+#    endpoints have a different contract on a non-existent snapshot
+#    (every region code is unknown → 404 ``"region not found"``) so they
+#    are excluded from this test.
+#
+# 3. ``test_juridinis_pct_zero_when_total_zero`` — REQ-5 acceptance edge
+#    case: ``juridinis_pct = 0.0`` when ``total == 0`` (server-rounded,
+#    no division-by-zero). The composition GROUP BY can never emit a
+#    bucket with ``total == 0`` (empty groups are filtered) so the
+#    contract lives in :func:`regional._juridinis_pct` and is exercised
+#    by calling the helper directly. The complementary
+#    ``juridinis=0/total>0`` path (rural single-row municipality) is
+#    already covered by T05's per-bucket math; this test pins the
+#    ``total == 0`` defensive branch explicitly so a future refactor
+#    that drops the ``if total == 0: return 0.0`` guard trips a test.
+
+# All 5 owned regional endpoints, in REQ order (REQ-1, REQ-2, REQ-5,
+# REQ-3, REQ-4). The two list endpoints are parametrized over both
+# granularity values so the auth gate is asserted on the user-facing
+# URL shape; the drill-down endpoints carry a region_code in the path.
+_OWNED_REGIONAL_ENDPOINTS: tuple[str, ...] = (
+    f"{_STATS_BY_REGION}?granularity=county",
+    f"{_STATS_BY_REGION}?granularity=municipality",
+    f"{_STATS_REGIONAL_COMPOSITION}?granularity=county",
+    f"{_STATS_REGION_BRANDS_PREFIX}/KAU/brands",
+    f"{_STATS_REGION_BRANDS_PREFIX}/KAU/composition",
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", _OWNED_REGIONAL_ENDPOINTS)
+async def test_unauthenticated_returns_401_on_each_regional_endpoint(
+    async_db_session: AsyncSession,  # noqa: ARG001 — fixture wires the DB session into the http_client
+    http_client: AsyncClient,
+    path: str,
+) -> None:
+    """REQ-14: auth gate fires BEFORE any other validation on every owned route.
+
+    No session cookie is set (no call to :func:`_login`) — the
+    ``current_active_user`` dependency short-circuits with 401 before
+    the handler runs. Asserted byte-uniform across all 5 endpoints
+    owned by the spec so the dashboard's auth-redirect path treats
+    every endpoint uniformly. Path includes ``granularity`` query param
+    on the two list endpoints so the assertion is anchored at the
+    user-facing URL shape (the auth dep runs before query-param
+    validation in FastAPI's resolution order).
+    """
+    response = await http_client.get(path)
+    assert response.status_code == 401, (
+        f"{path}: expected 401 without session cookie, got "
+        f"{response.status_code}: {response.text!r}"
+    )
+
+
+# Both list endpoints owned by the spec — these honour the
+# fleet-overview-dashboard explicit-pin contract (200 + empty items on
+# a snapshot-date pin to a date with no rows). The ``/stats/region/{code}/*``
+# drill-downs are NOT included here: an explicit pin to a date with no
+# rows surfaces the unknown-region 404 because every region code is
+# unknown by definition when no rows exist.
+_OWNED_LIST_ENDPOINTS: tuple[str, ...] = (
+    _STATS_BY_REGION,
+    _STATS_REGIONAL_COMPOSITION,
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", _OWNED_LIST_ENDPOINTS)
+async def test_explicit_snapshot_date_pin_to_nonexistent_returns_200_with_empty_items(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+    path: str,
+) -> None:
+    """REQ-14: explicit ``?snapshot_date=2099-01-01`` against an empty DB → 200.
+
+    Mirrors fleet-overview-dashboard REQ-11: the 404 ``"no snapshots
+    ingested yet"`` envelope is reserved for callers who did NOT pin a
+    date AND no snapshots exist. Once the caller pins an explicit
+    ``snapshot_date``, :func:`services.resolve_snapshot_date` returns it
+    verbatim and the route happily executes against an empty rowset →
+    200 with ``items: []`` and the pinned date echoed in
+    ``snapshot_date``. Granularity defaults to ``"county"``; the
+    contract is identical for ``"municipality"`` (already covered by
+    T04/T05's empty-DB-404 tests on the no-pin path).
+    """
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _login(http_client)
+
+    response = await http_client.get(path, params={"snapshot_date": "2099-01-01"})
+    assert response.status_code == 200, (
+        f"{path}: expected 200 with explicit pin, got "
+        f"{response.status_code}: {response.text!r}"
+    )
+    body = response.json()
+    assert body["snapshot_date"] == "2099-01-01", (
+        f"{path}: expected snapshot_date echo '2099-01-01', got {body!r}"
+    )
+    assert body["items"] == [], (
+        f"{path}: expected items: [] on pin to nonexistent snapshot, got {body!r}"
+    )
+
+
+def test_juridinis_pct_zero_when_total_zero() -> None:
+    """REQ-5: ``juridinis_pct == 0.0`` when ``total == 0`` (no division-by-zero).
+
+    The server-side display-rounding helper :func:`regional._juridinis_pct`
+    returns ``0.0`` when ``total == 0`` (defensive — the GROUP BY can
+    never emit a bucket with ``total == 0`` since empty groups are
+    filtered, but the contract is explicit). The per-bucket math
+    asserted in T05 exercises the ``total > 0`` branches; this test
+    pins the ``total == 0`` defensive branch so a future refactor that
+    drops the ``if total == 0`` guard trips a test rather than leaking
+    a ``ZeroDivisionError``.
+
+    Also asserts the round-trip is stable for representative non-zero
+    inputs (1/3 → 0.3333, 2/3 → 0.6667) — the same 4-decimal rounding
+    rule that the wire format depends on.
+    """
+    from app.modules.vehicles.regional import _juridinis_pct
+
+    # The defensive branch — total == 0 must never raise ZeroDivisionError.
+    assert _juridinis_pct(0, 0) == 0.0
+    # Sanity: juridinis > 0 with total == 0 is a logically impossible
+    # input (you can't have juridinis without any rows) but the helper
+    # MUST still degrade gracefully — also returns 0.0, never crashes.
+    assert _juridinis_pct(5, 0) == 0.0
+
+    # Non-zero inputs — same 4-decimal rounding the wire format relies on.
+    assert _juridinis_pct(1, 3) == 0.3333
+    assert _juridinis_pct(2, 3) == 0.6667
+    assert _juridinis_pct(3, 6) == 0.5
+    assert _juridinis_pct(0, 5) == 0.0  # juridinis=0 with total>0 → 0/N=0.0

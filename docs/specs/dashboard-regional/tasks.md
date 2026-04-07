@@ -510,7 +510,7 @@
 
 ## T16 — Backend: cross-endpoint integration smoke + auth-401 + edge cases (REQ-14)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/tests/vehicles/test_regional.py`
 - **Depends**: T07
