@@ -299,3 +299,8 @@
 - 2026-04-28T10:50Z  CHAIN  PAUSED  user halted to discuss token cost; status: 2.5/6 specs done; dashboard-regional 7/17 tasks ✅; ~44 tasks remaining; switching to lean-mode protocol next session
 - 2026-04-28T12:15Z  dashboard-regional  T11  IMPL  done — auto-commit ca4ea37 (lean Tier 1); 9 new tests (604 frontend total); RegionBar dual-layout (vertical county / horizontal-scroll municipality); UrbanRuralDonut + TopBrandsChart with byte-exact titles
 - 2026-04-28T12:17Z  dashboard-regional  T12  IMPL  invoking implementer (CorporateConcentrationRanking + AvgAgeRanking)
+- 2026-04-28T12:50Z  dashboard-regional  T12  IMPL  done — auto-commit 06645df (orchestrator-completed after implementer stream-timeout in TDD-RED); 6 tests; jsdom whitespace-strip workaround applied to axis tick assertions
+- 2026-04-28T12:55Z  dashboard-regional  T13  IMPL  invoking implementer (route assembly /regional)
+- 2026-04-28T13:10Z  dashboard-regional  T13  IMPL  done — auto-commit 56747e0; 4 branch tests + 6 widgets mounted; placeholders for UrbanRuralDonut + TopBrands until T15 wires real data
+- 2026-04-28T13:25Z  dashboard-regional  T14  IMPL  done — orchestrator-applied (1-line nav swap, 2 atomic-swap tests); 18/18 Sidebar tests green; commit 4cc66fb
+- 2026-04-28T13:28Z  dashboard-regional  T15  IMPL  invoking implementer (integration flow + drill-down + granularity toggle)
