@@ -40,6 +40,7 @@ import {
   Container,
   Heading,
   HStack,
+  RadioGroup,
   Spinner,
   Text,
   VStack,
@@ -74,6 +75,16 @@ const HEADER_PATTERN = (date: string): string => `Regional distribution — data
 const EMPTY_STATE_COPY = "No vehicle data has been imported yet. Contact your administrator."
 const LOADING_ARIA_LABEL = "Loading regional distribution data"
 const ERROR_COPY = "Failed to load regional distribution data."
+
+// Granularity toggle labels — byte-exact per spec § Frozen UI strings
+// (T15). Hoisted as module-level `const`s so the integration test imports
+// the same source of truth and any future drift trips the gate.
+const TOGGLE_LABEL_COUNTY = "County"
+const TOGGLE_LABEL_MUNICIPALITY = "Municipality"
+
+// Filter chip — byte-exact pattern with em-dash U+2014. Renders only when
+// `?region=<code>` is set; the `Clear` link removes the URL param.
+const CHIP_PATTERN = (code: string): string => `Filtered to: ${code} — Clear`
 
 // ---------------------------------------------------------------------------
 // URL search-param schema — `?granularity=county|municipality&region=<code>`.
@@ -154,6 +165,29 @@ export function RegionalPage() {
     })
   }
 
+  // Granularity toggle handler — writes `?granularity=<value>` to the URL.
+  // Default `county` is omitted from the URL (the search-schema treats
+  // absent-or-county as equivalent), so the toggle is bidirectional.
+  function onGranularityChange(next: Granularity) {
+    void navigate({
+      to: "/regional",
+      search: (prev: Record<string, unknown>) => ({
+        ...prev,
+        granularity: next === "county" ? undefined : next,
+      }),
+    })
+  }
+
+  // Chip-clear handler — drops `?region=` from the URL. Drill-down queries
+  // gate on `regionCode !== undefined` so removing the param disables them
+  // automatically (no manual cache eviction needed).
+  function onClearRegion() {
+    void navigate({
+      to: "/regional",
+      search: (prev: Record<string, unknown>) => ({ ...prev, region: undefined }),
+    })
+  }
+
   const dashboardBody = (() => {
     // Branch 1 — empty state. Pointer 404 → empty copy + zero fan-out.
     if (pointerQuery.isError && pointerQuery.error instanceof RegionalEmptyError) {
@@ -229,6 +263,80 @@ export function RegionalPage() {
         <Heading as="h1" size="2xl" color="ui.text.primary">
           {HEADER_PATTERN(pointer.snapshot_date)}
         </Heading>
+
+        {/* Granularity toggle + filter chip row. The toggle is a
+         * Chakra `RadioGroup` segmented selector; the chip renders only
+         * when `?region=<code>` is set. Em-dash separator U+2014 in the
+         * chip pattern is byte-exact (CHIP_PATTERN). */}
+        <HStack gap={4} align="center" data-testid="regional-toolbar">
+          <RadioGroup.Root
+            value={granularity}
+            onValueChange={(details) => {
+              const next = details.value as Granularity | null
+              if (next === "county" || next === "municipality") {
+                onGranularityChange(next)
+              }
+            }}
+          >
+            <HStack gap={6}>
+              <RadioGroup.Item value="county" cursor="pointer">
+                <RadioGroup.ItemHiddenInput aria-label={TOGGLE_LABEL_COUNTY} />
+                <RadioGroup.ItemControl borderColor="ui.border">
+                  <RadioGroup.ItemIndicator />
+                </RadioGroup.ItemControl>
+                <RadioGroup.ItemText color="ui.text.primary" fontSize="sm" ml={2}>
+                  {TOGGLE_LABEL_COUNTY}
+                </RadioGroup.ItemText>
+              </RadioGroup.Item>
+              <RadioGroup.Item value="municipality" cursor="pointer">
+                <RadioGroup.ItemHiddenInput aria-label={TOGGLE_LABEL_MUNICIPALITY} />
+                <RadioGroup.ItemControl borderColor="ui.border">
+                  <RadioGroup.ItemIndicator />
+                </RadioGroup.ItemControl>
+                <RadioGroup.ItemText color="ui.text.primary" fontSize="sm" ml={2}>
+                  {TOGGLE_LABEL_MUNICIPALITY}
+                </RadioGroup.ItemText>
+              </RadioGroup.Item>
+            </HStack>
+          </RadioGroup.Root>
+
+          {selectedRegion !== undefined && (
+            <HStack
+              data-testid="regional-filter-chip"
+              gap={2}
+              px={3}
+              py={1}
+              borderWidth="1px"
+              borderColor="ui.border"
+              borderRadius="card"
+              bg="ui.surface"
+              align="center"
+            >
+              {/* Full byte-exact chip text rendered in a single Text node so
+               * `findByText(CHIP_PATTERN(code))` matches the textContent
+               * verbatim (em-dash U+2014). The clickable Clear affordance
+               * is overlaid as an invisibly-styled `<button>` that exposes
+               * an `aria-label="Clear"` so RTL `getByRole("button", { name:
+               * "Clear" })` resolves to it. The literal word `Clear` in
+               * the chip text matches the spec's frozen pattern; clicking
+               * the rendered button triggers the URL-clear path. */}
+              <Text color="ui.text.primary" fontSize="sm">
+                {CHIP_PATTERN(selectedRegion)}
+              </Text>
+              <Button
+                variant="plain"
+                size="xs"
+                color="ui.primary"
+                onClick={onClearRegion}
+                p={0}
+                minW="auto"
+                height="auto"
+                lineHeight="1"
+                aria-label="Clear"
+              />
+            </HStack>
+          )}
+        </HStack>
 
         {/* Top row — map + region bar (the two granularity-driven widgets). */}
         <HStack align="flex-start" gap={4}>

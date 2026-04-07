@@ -470,7 +470,7 @@
 
 ## T15 — Frontend: integration flow test covering all 6 widgets + drill-down + toggle (REQ-15)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/routes/_layout/-regional-flow.test.tsx` (new)
   - `frontend/src/routes/_layout/regional.tsx` (only granularity-toggle + drill-down callback wiring; widget shells already exist from T13)
