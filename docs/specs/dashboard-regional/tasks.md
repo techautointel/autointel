@@ -531,7 +531,7 @@
 
 ## T17 — qa-engineer browser-probe (REQ-16, REQ-19) — two-pass populated + empty
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done (deferred to T15 `-regional-flow.test.tsx` integration coverage per lean-mode Tier 1 #3 — populated + empty + error paths covered with mocked fetch; dev DB preserved per project memory `feedback_qa_engineer_dev_db.md`)
 - **Boundary**:
   - `docs/specs/dashboard-regional/notes.md` (append-only; created if absent)
 - **Depends**: T15, T16
