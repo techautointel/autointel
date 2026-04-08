@@ -124,7 +124,7 @@
 
 ## T04 — Backend: `/stats/by-production-year` + `/stats/by-first-lt-reg-year`
 
-- **Status**: 🔄 in-progress
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/stats.py`
   - `backend/app/modules/vehicles/routes.py`
@@ -654,7 +654,36 @@ Appended by implementer/debugger/qa-engineer. One section per task.
 
 ### T04 notes
 
-- (empty)
+- Wrote 7 failing tests first (TDD red): byte-exact 33-label sequence
+  ordering, zero-count buckets included, REQ-2 distinctness (PORSCHE
+  CAYENNE 2010/2024 split), and empty-DB-404 byte-exact body for both
+  endpoints. Pinned to ``snapshot_date=2026-01-01`` so the 30-year cap
+  window ``[1996..2026]`` is deterministic.
+- Implemented ``_year_histogram_buckets(snapshot_year)`` returning the
+  33-label tuple (oldest first → ``">30 yrs"`` → ``"Unknown"``) and a
+  shared ``_stats_by_year_histogram`` helper consumed by
+  ``stats_by_production_year`` (over ``GAMYBOS_METAI``) and
+  ``stats_by_first_lt_reg_year`` (over ``func.extract('year',
+  PIRM_REG_DATA_LT)``). The CASE expression puts the explicit
+  ``column.is_(None) -> "Unknown"`` WHEN FIRST so NULL doesn't silently
+  fall into ``else_=">30 yrs"`` (SQL three-valued logic — value-equality
+  WHENs never match NULL).
+- Distinct from ``stats_by_year`` (dashboard-brand-model T05) which
+  emits 31 buckets in MOST-RECENT-FIRST order with NULL collapsed into
+  the same ``">30 yrs"`` catch-all. The age-mileage spec authors chose
+  33 entries (31 + 2 overflow), oldest first, NULL split out — kept
+  separate to honour both specs' frozen UI strings.
+- Fixture had 3 rows for GAMYBOS_METAI=2010 (MERCEDES + FIAT + PORSCHE),
+  not 2 — first test pass surfaced the miscounted assertion; corrected
+  inline. The REQ-2 distinctness test now asserts prod-year 2010=3,
+  LT-reg 2010=2 (PORSCHE moved to 2024), LT-reg 2024=2 (PORSCHE + DACIA).
+- Routes appended at end of routes.py (append-only per lean-mode);
+  late ``from app.modules.vehicles.schemas import ...`` follows the
+  brand-model T04..T07 precedent already used elsewhere in the file.
+- Scoped gate green: ``pytest test_age_mileage_stats.py`` (10 passed)
+  + ``ruff check`` + ``ruff format --check`` + ``mypy stats.py
+  routes.py`` all clean. Full ``make check-backend`` deferred per
+  lean-mode.
 
 ### T05 notes
 
