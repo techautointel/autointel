@@ -92,7 +92,7 @@
 
 ## T03 — Backend: integration-test fixture CSV
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/tests/vehicles/fixtures/sample-age-mileage.csv` (new)
   - `backend/tests/vehicles/test_age_mileage_stats.py`
@@ -630,7 +630,27 @@ Appended by implementer/debugger/qa-engineer. One section per task.
 
 ### T03 notes
 
-- (empty)
+- Added `test_fixture_shape` (RED on missing CSV), then hand-crafted a
+  28-row `sample-age-mileage.csv` preserving the publisher's 69-column
+  header. Pinned to `snapshot_date=2026-01-01` so the age/year math is
+  deterministic.
+- Coverage layout: rows 1-21 are 21 distinct (MARKE, KOMERCINIS_PAV)
+  pairs all with `RIDA > 200000` (REQ-7's 20-cap proof), spread across
+  age buckets 6-10 / 11-15 / 16-20 and across mileage bins
+  200-300k / 300-500k / >500k (incl. two >500k rows: VOLVO V70 510000
+  and SUBARU FORESTER 540000). Rows 22-28 fill the remaining buckets:
+  DACIA SANDERO 2024 (<3 yrs + <50k), CHEVROLET CRUZE 2022 (3-5 +
+  50-100k), SUZUKI SX4 (6-10 + 100-200k), MITSUBISHI LANCER NULL RIDA
+  (Unknown mileage), JEEP WRANGLER NULL GAMYBOS (unknown age),
+  ALFA ROMEO 159 1990 (>30 yrs + >20 age), PORSCHE CAYENNE 2010 with
+  PIRM_REG_DATA_LT=2024-03-15 (REQ-2 distinctness row).
+- 10 distinct KEB_PAVADINIMAS (Sedanas, Universalas, Hečbekas,
+  Visureigis, Furgonas, Mikroautobusas, Krosoveris, Kupė, Pikapas,
+  Limuzinas) — exceeds the ≥9 floor so T07's top-8+Other rule will
+  exercise both branches.
+- Scoped gate green: `pytest test_age_mileage_stats.py` (3 passed) +
+  `ruff check` + `ruff format --check` clean. Full `make check-backend`
+  deferred per lean-mode.
 
 ### T04 notes
 

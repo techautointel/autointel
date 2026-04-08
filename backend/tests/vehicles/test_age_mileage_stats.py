@@ -213,3 +213,150 @@ def test_schemas_round_trip() -> None:
     )
     assert seg_env.snapshot_date == snap
     assert len(seg_env.items) == 1
+
+
+def test_fixture_shape() -> None:
+    """REQ-14 — sample-age-mileage.csv covers every aggregation dimension.
+
+    Hand-rolled fixture pinned to ``snapshot_date=2026-01-01`` so the 30-
+    year production-year cap is deterministic. Asserts the 6 coverage
+    invariants the integration tests in T04..T09 rely on, parsing the
+    CSV with the stdlib so this test runs without a DB.
+    """
+
+    import csv
+    from pathlib import Path
+
+    fixture = Path(__file__).parent / "fixtures" / "sample-age-mileage.csv"
+    assert fixture.is_file(), f"fixture not found: {fixture}"
+
+    with fixture.open(newline="", encoding="utf-8") as fh:
+        reader = csv.DictReader(fh)
+        header = reader.fieldnames
+        rows = list(reader)
+
+    # Header must preserve the publisher's 69-column shape verbatim so
+    # the existing ingestion machinery parses the fixture without quirks.
+    assert header is not None
+    assert len(header) == 69
+    assert header[0] == "MARKE"
+    assert header[1] == "KOMERCINIS_PAV"
+    assert "GAMYBOS_METAI" in header
+    assert "RIDA" in header
+    assert "PIRM_REG_DATA_LT" in header
+    assert "KEB_PAVADINIMAS" in header
+
+    assert 0 < len(rows) <= 30, "fixture must be ≤30 rows (T03)"
+
+    snapshot_year = 2026
+
+    def _gamybos(row: dict[str, str]) -> int | None:
+        v = row["GAMYBOS_METAI"].strip()
+        return int(v) if v else None
+
+    def _rida(row: dict[str, str]) -> int | None:
+        v = row["RIDA"].strip()
+        return int(v) if v else None
+
+    # Coverage 1 — production years: ≥3 in-range + ≥1 >30 yrs + ≥1 NULL.
+    in_range_years = {
+        _gamybos(r)
+        for r in rows
+        if _gamybos(r) is not None and snapshot_year - 30 <= _gamybos(r) <= snapshot_year  # type: ignore[operator]
+    }
+    over_30 = [
+        r
+        for r in rows
+        if _gamybos(r) is not None and _gamybos(r) < snapshot_year - 30  # type: ignore[operator]
+    ]
+    null_gamybos = [r for r in rows if _gamybos(r) is None]
+    assert len(in_range_years) >= 3
+    assert len(over_30) >= 1
+    assert len(null_gamybos) >= 1
+
+    # Coverage 2 — ≥1 row per of the 7 mileage bins (incl. NULL).
+    bins = {
+        "<50k": 0,
+        "50-100k": 0,
+        "100-200k": 0,
+        "200-300k": 0,
+        "300-500k": 0,
+        ">500k": 0,
+        "Unknown": 0,
+    }
+    for r in rows:
+        rida = _rida(r)
+        if rida is None:
+            bins["Unknown"] += 1
+        elif rida < 50_000:
+            bins["<50k"] += 1
+        elif rida < 100_000:
+            bins["50-100k"] += 1
+        elif rida < 200_000:
+            bins["100-200k"] += 1
+        elif rida < 300_000:
+            bins["200-300k"] += 1
+        elif rida < 500_000:
+            bins["300-500k"] += 1
+        else:
+            bins[">500k"] += 1
+    for bucket, n in bins.items():
+        assert n >= 1, f"mileage bin {bucket} must have ≥1 row, got {n}"
+
+    # Coverage 3 — ≥9 distinct KEB_PAVADINIMAS values (top-8 + Other).
+    body_types = {
+        r["KEB_PAVADINIMAS"].strip() for r in rows if r["KEB_PAVADINIMAS"].strip()
+    }
+    assert len(body_types) >= 9
+
+    # Coverage 4 — ≥1 row per of the 7 age buckets (incl. unknown).
+    age_buckets = {
+        "<3 yrs": 0,
+        "3-5": 0,
+        "6-10": 0,
+        "11-15": 0,
+        "16-20": 0,
+        ">20": 0,
+        "unknown": 0,
+    }
+    for r in rows:
+        gy = _gamybos(r)
+        if gy is None:
+            age_buckets["unknown"] += 1
+            continue
+        age = snapshot_year - gy
+        if age < 3:
+            age_buckets["<3 yrs"] += 1
+        elif age <= 5:
+            age_buckets["3-5"] += 1
+        elif age <= 10:
+            age_buckets["6-10"] += 1
+        elif age <= 15:
+            age_buckets["11-15"] += 1
+        elif age <= 20:
+            age_buckets["16-20"] += 1
+        else:
+            age_buckets[">20"] += 1
+    for bucket, n in age_buckets.items():
+        assert n >= 1, f"age bucket {bucket} must have ≥1 row, got {n}"
+
+    # Coverage 5 — ≥21 rows with RIDA > 200000 spanning ≥21 distinct
+    # (MARKE, KOMERCINIS_PAV) pairs (REQ-7 has a 20-cap; we need 21+ to
+    # prove the cap fires).
+    high_mileage_rows = [r for r in rows if (_rida(r) or 0) > 200_000]
+    assert len(high_mileage_rows) >= 21
+    high_mileage_pairs = {
+        (r["MARKE"].strip(), r["KOMERCINIS_PAV"].strip()) for r in high_mileage_rows
+    }
+    assert len(high_mileage_pairs) >= 21
+
+    # Coverage 6 — REQ-2 distinctness: ≥1 row with GAMYBOS_METAI = 2010
+    # AND PIRM_REG_DATA_LT = '2024-03-15' (proves prod-year vs first-LT-
+    # reg-year are independent dimensions).
+    distinctness = [
+        r
+        for r in rows
+        if r["GAMYBOS_METAI"].strip() == "2010"
+        and r["PIRM_REG_DATA_LT"].strip() == "2024-03-15"
+    ]
+    assert len(distinctness) >= 1
