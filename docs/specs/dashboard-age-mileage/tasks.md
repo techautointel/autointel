@@ -56,7 +56,7 @@
 
 ## T02 — Backend: schemas for the 7 stats endpoints
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/schemas.py`
   - `backend/tests/vehicles/test_age_mileage_stats.py`
@@ -613,7 +613,20 @@ Appended by implementer/debugger/qa-engineer. One section per task.
 
 ### T02 notes
 
-- (empty)
+- Added 7 envelope models + 4 item-row models to `schemas.py` (append-only).
+  Shared `BucketCountItem` covers REQ-1/2/3/5; the matrix, avg-mileage,
+  and high-mileage segments each get their own item row to match the
+  per-endpoint Pydantic field shapes pinned by tasks.md T02.
+- Wrote `test_schemas_round_trip` first (RED on import error), then
+  added the schemas to make it green. `__all__` extended in alphabetical
+  order to keep ruff RUF022 happy.
+- Lint nit: had to swap MULTIPLICATION SIGN (×) for `x` in docstrings
+  to dodge ruff `RUF002` — sibling schemas don't use ×, so this stays
+  consistent with file conventions.
+- Scoped gate green: `pytest tests/vehicles/test_age_mileage_stats.py`
+  (2 passed) + `ruff check` + `ruff format --check` + `mypy schemas.py`
+  all clean. Full `make check-backend` deferred to end-of-spec per
+  lean-mode.
 
 ### T03 notes
 

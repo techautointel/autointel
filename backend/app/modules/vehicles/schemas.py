@@ -1635,11 +1635,217 @@ class StatsRegionComposition(BaseModel):
     avg_vehicle_age_years: float | None
 
 
+# ---------------------------------------------------------------------------
+# dashboard-age-mileage — 7 stats envelopes + their item rows
+# (REQ-1..REQ-7). T02 lands the schemas; T04..T09 land the SQL helpers and
+# routes that emit them. All envelopes follow the
+# ``{snapshot_date, items: [...]}`` pattern of :class:`StatsByAge`. The
+# snake_case field names are wire-locked: any rename requires a
+# coordinated ``/refine`` of dashboard-age-mileage and its frontend
+# consumer (T11 ``lib/dashboard.ts`` typed factories).
+#
+# Item-row split:
+#
+# * :class:`BucketCountItem` — shared 2-field row for the four "single-
+#   axis bucketed count" endpoints (REQ-1 production-year, REQ-2 first-LT-
+#   reg-year, REQ-3 by-mileage, REQ-5 by-body-type). Single source of
+#   truth for the ``{bucket, count}`` shape.
+# * :class:`AgeMileageMatrixCell` — REQ-4's 2-axis (age x mileage) cell.
+# * :class:`AvgMileageByAgeItem` — REQ-6's row carries a nullable
+#   ``avg_rida_km`` (None for zero-count buckets) plus the contributing-
+#   row counter ``count_with_rida``.
+# * :class:`HighMileageSegmentItem` — REQ-7's row aggregates per
+#   ``(marke, komercinis_pav)`` segment within the ``RIDA > 200000``
+#   filter; ``avg_age_years`` is nullable when every contributing row has
+#   NULL ``vehicle_age_years``.
+# ---------------------------------------------------------------------------
+
+
+class BucketCountItem(BaseModel):
+    """One row in the four single-axis bucketed-count envelopes.
+
+    Shared by :class:`StatsByProductionYear` (REQ-1),
+    :class:`StatsByFirstLtRegYear` (REQ-2), :class:`StatsByMileage`
+    (REQ-3), and :class:`StatsByBodyType` (REQ-5). The ``bucket`` string
+    IS the semantic identifier (e.g. ``"2010"``, ``">30 yrs"``,
+    ``"100-200k"``, ``"Sedan"``, ``"Other"``, ``"Unknown"``); there is no
+    separate code/description axis.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    bucket: str
+    count: int
+
+
+class StatsByProductionYear(BaseModel):
+    """Response body of ``GET /vehicles/stats/by-production-year`` (REQ-1).
+
+    Per the spec, the items list contains a stable 33-label sequence:
+    31 individual production-year buckets within the 30-year cap window,
+    followed by ``">30 yrs"`` (rolling up older vehicles) and
+    ``"Unknown"`` (NULL ``GAMYBOS_METAI``). Zero-count buckets ARE
+    included so the frontend can render a deterministic bar chart.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    items: list[BucketCountItem]
+
+
+class StatsByFirstLtRegYear(BaseModel):
+    """Response body of ``GET /vehicles/stats/by-first-lt-reg-year`` (REQ-2).
+
+    Same 33-label sequence as :class:`StatsByProductionYear`, but
+    bucketing on ``PIRM_REG_DATA_LT`` (year of first Lithuanian
+    registration) instead of ``GAMYBOS_METAI`` (production year). The
+    distinctness assertion in REQ-2 (a row produced in 2010 but first
+    LT-registered in 2024 lands in ``"2010"`` for REQ-1 vs ``"2024"``
+    here) is enforced by T04's tests.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    items: list[BucketCountItem]
+
+
+class StatsByMileage(BaseModel):
+    """Response body of ``GET /vehicles/stats/by-mileage`` (REQ-3).
+
+    Items list is ALWAYS 7 entries in
+    :data:`app.modules.vehicles.stats.MILEAGE_BUCKETS_ORDER` order
+    (``"<50k", "50-100k", "100-200k", "200-300k", "300-500k", ">500k",
+    "Unknown"``), zero-count buckets included.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    items: list[BucketCountItem]
+
+
+class StatsByBodyType(BaseModel):
+    """Response body of ``GET /vehicles/stats/by-body-type`` (REQ-5).
+
+    Top-8 body types by count, followed by an ``"Other"`` rollup of the
+    remaining body types and an ``"Unknown"`` bucket for rows with NULL
+    ``keb_pavadinimas_id`` (only emitted when its count > 0). Up to 10
+    items in total.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    items: list[BucketCountItem]
+
+
+class AgeMileageMatrixCell(BaseModel):
+    """One cell in :class:`StatsAgeMileageMatrix.items` (REQ-4).
+
+    Two-axis aggregate: ``age_bucket`` is one of the 7
+    :data:`app.modules.vehicles.stats.AGE_BUCKETS_ORDER` labels,
+    ``mileage_bucket`` is one of the 7
+    :data:`app.modules.vehicles.stats.MILEAGE_BUCKETS_ORDER` labels.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    age_bucket: str
+    mileage_bucket: str
+    count: int
+
+
+class StatsAgeMileageMatrix(BaseModel):
+    """Response body of ``GET /vehicles/stats/age-mileage-matrix`` (REQ-4).
+
+    The ``items`` list is the rectangular Cartesian product of
+    ``AGE_BUCKETS_ORDER`` x ``MILEAGE_BUCKETS_ORDER`` (7 x 7 = 49 cells
+    on the wire; the frontend may project onto a 7 x 6 visual grid per
+    spec REQ-4 visual contract). T06 enforces the exact shape
+    delivered by the SQL helper.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    items: list[AgeMileageMatrixCell]
+
+
+class AvgMileageByAgeItem(BaseModel):
+    """One row in :class:`StatsAvgMileageByAge.items` (REQ-6).
+
+    ``avg_rida_km`` is the SQL ``AVG(RIDA)`` over rows in this age bucket
+    with non-NULL ``RIDA`` — ``None`` when ``count_with_rida == 0``.
+    ``count_with_rida`` is the count of contributing (non-NULL ``RIDA``)
+    rows; clients can use it to spot statistically thin buckets.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    age_bucket: str
+    avg_rida_km: float | None
+    count_with_rida: int
+
+
+class StatsAvgMileageByAge(BaseModel):
+    """Response body of ``GET /vehicles/stats/avg-mileage-by-age`` (REQ-6).
+
+    Items list is ALWAYS 7 entries in
+    :data:`app.modules.vehicles.stats.AGE_BUCKETS_ORDER` order, including
+    zero-count buckets (``avg_rida_km=None``) — same stability rule as
+    :class:`StatsByAge`.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    items: list[AvgMileageByAgeItem]
+
+
+class HighMileageSegmentItem(BaseModel):
+    """One row in :class:`StatsHighMileageSegments.items` (REQ-7).
+
+    Aggregate over rows where ``RIDA > HIGH_MILEAGE_THRESHOLD_KM``
+    (200_000), grouped by ``(marke, komercinis_pav)``. Per REQ-7, the
+    ``avg_*`` fields are computed within the filtered subset only.
+    ``avg_age_years`` is ``None`` when every contributing row has NULL
+    ``vehicle_age_years``.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    marke: str
+    komercinis_pav: str
+    count_high_mileage: int
+    avg_rida_km: float
+    avg_age_years: float | None
+
+
+class StatsHighMileageSegments(BaseModel):
+    """Response body of ``GET /vehicles/stats/high-mileage-segments`` (REQ-7).
+
+    Top-20 ``(marke, komercinis_pav)`` segments by ``count_high_mileage``
+    (descending), tie-broken by ``marke`` then ``komercinis_pav``
+    ascending — see T09's tests + the SQL helper for the canonical sort
+    contract.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    items: list[HighMileageSegmentItem]
+
+
 __all__ = [
+    "AgeMileageMatrixCell",
     "AgeStatItem",
     "ApskritisAggregateRow",
+    "AvgMileageByAgeItem",
     "BrandLookupResponse",
     "BrandLookupRow",
+    "BucketCountItem",
     "CategoryStatItem",
     "Co2BinItem",
     "Co2ByCountyItem",
@@ -1653,6 +1859,7 @@ __all__ = [
     "FuelDetailStatItem",
     "FuelStatItem",
     "Granularity",
+    "HighMileageSegmentItem",
     "LatestSnapshotPointer",
     "LookupRow",
     "MarkeAggregateRow",
@@ -1666,14 +1873,20 @@ __all__ = [
     "RegionalCompositionItem",
     "RegionalCountItem",
     "SnapshotSummary",
+    "StatsAgeMileageMatrix",
+    "StatsAvgMileageByAge",
     "StatsByAge",
+    "StatsByBodyType",
     "StatsByCategory",
     "StatsByCounty",
     "StatsByEmissionStandard",
+    "StatsByFirstLtRegYear",
     "StatsByFuel",
     "StatsByFuelDetail",
+    "StatsByMileage",
     "StatsByOwnerType",
     "StatsByPowertrain",
+    "StatsByProductionYear",
     "StatsByRegion",
     "StatsByYear",
     "StatsCo2ByCounty",
@@ -1681,6 +1894,7 @@ __all__ = [
     "StatsCo2Total",
     "StatsEuroByFuel",
     "StatsEvAdoptionByYear",
+    "StatsHighMileageSegments",
     "StatsRegionBrands",
     "StatsRegionComposition",
     "StatsRegionalByRegion",
