@@ -2001,6 +2001,170 @@ async def stats_by_region(
     return items
 
 
+# ---------------------------------------------------------------------------
+# dashboard-age-mileage T04 — /stats/by-production-year +
+# /stats/by-first-lt-reg-year (REQ-1, REQ-2).
+# ---------------------------------------------------------------------------
+#
+# Both endpoints emit a stable 33-label sequence per spec REQ-1 / REQ-2:
+#
+#   * 31 individual year buckets covering ``[snapshot_year - 30 ..
+#     snapshot_year]`` in CHRONOLOGICAL order (oldest first).
+#   * Then ``">30 yrs"`` rolling up rows older than the cap.
+#   * Then ``"Unknown"`` for NULL ``GAMYBOS_METAI`` /
+#     ``PIRM_REG_DATA_LT`` rows respectively.
+#
+# Note: this differs from :func:`stats_by_year` (dashboard-brand-model T05)
+# which returns 31 entries in MOST-RECENT-FIRST order with NULL collapsed
+# into the same ``">30 yrs"`` catch-all. The age-mileage spec pins a
+# distinct shape: 33 entries (31 + 2 overflow), oldest first, NULL split
+# out into its own ``"Unknown"`` bucket. The two endpoints serve different
+# UX surfaces (brand-model histogram vs age-mileage time wave) and the
+# spec authors chose deliberately different label orderings.
+#
+# Single round-trip per helper: one ``SELECT bucket_label, COUNT(*) ...
+# GROUP BY bucket_label`` query against ``vehicle_snapshots``. The bucket
+# label is projected via a SQL ``CASE`` expression with one WHEN per
+# individual year (31 WHENs) plus an ``else_=">30 yrs"``-style fallback;
+# NULL is detected by an explicit ``is_(None)`` WHEN that emits
+# ``"Unknown"`` (NULL never matches a value-equality WHEN under SQL three-
+# valued logic, so without this the NULLs would silently fall into the
+# ``else_`` overflow — the spec wants them in their own bucket).
+
+
+def _year_histogram_buckets(snapshot_year: int) -> tuple[str, ...]:
+    """Return the stable 33-label histogram sequence for REQ-1 / REQ-2.
+
+    Sequence: ``[str(Y-30), str(Y-29), ..., str(Y), ">30 yrs", "Unknown"]``
+    where ``Y = snapshot_year``. Chronological order (oldest first) per
+    REQ-1 acceptance — distinct from :func:`_build_year_bucket_labels`'s
+    most-recent-first ordering used by :func:`stats_by_year`.
+
+    Module-private helper; not exported. The route handler + response
+    schema do NOT call this directly — only :func:`stats_by_production_year`
+    and :func:`stats_by_first_lt_reg_year` do — so the label ordering
+    invariant lives in exactly one place.
+    """
+
+    return tuple(
+        [str(year) for year in range(snapshot_year - 30, snapshot_year + 1)]
+        + [">30 yrs", "Unknown"]
+    )
+
+
+async def _stats_by_year_histogram(
+    session: AsyncSession,
+    snapshot_date: date,
+    *,
+    year_column: Any,
+) -> list[dict[str, Any]]:
+    """Shared 33-bucket histogram helper for REQ-1 / REQ-2.
+
+    ``year_column`` is the integer-typed SQL expression projecting the
+    target year (``VehicleSnapshot.gamybos_metai`` for REQ-1, or
+    ``func.extract('year', VehicleSnapshot.pirm_reg_data_lt)`` for REQ-2).
+
+    The CASE expression has 31 value-equality WHENs (one per individual
+    year in the 30-year window) plus an explicit ``year_column.is_(None)``
+    WHEN that maps NULL to ``"Unknown"``. Anything else (rows older than
+    the cap) falls through to ``else_=">30 yrs"``.
+    """
+
+    snapshot_year = snapshot_date.year
+    labels = _year_histogram_buckets(snapshot_year)
+
+    bucket_expr = case(
+        # NULL detection MUST come first — otherwise NULL silently falls
+        # through to the ``else_=">30 yrs"`` arm (no value-equality WHEN
+        # ever matches NULL under SQL three-valued logic).
+        (year_column.is_(None), "Unknown"),
+        *[
+            (year_column == year, str(year))
+            for year in range(snapshot_year - 30, snapshot_year + 1)
+        ],
+        else_=">30 yrs",
+    ).label("year_bucket")
+
+    row_count_col = func.count().label("row_count")
+    stmt = (
+        select(bucket_expr, row_count_col)
+        .where(VehicleSnapshot.snapshot_date == snapshot_date)
+        .group_by(bucket_expr)
+    )
+
+    result = await session.execute(stmt)
+    counts: dict[str, int] = dict.fromkeys(labels, 0)
+    for row in result.all():
+        # Defensive: only populate keys that match the spec's fixed
+        # 33-label sequence. If the CASE expression ever drifts out of
+        # sync with ``labels`` we'd silently lose rows; ignore unknown
+        # labels here so the response still has the stable shape.
+        if row.year_bucket in counts:
+            counts[row.year_bucket] = int(row.row_count or 0)
+
+    return [{"bucket": label, "count": counts[label]} for label in labels]
+
+
+async def stats_by_production_year(
+    session: AsyncSession,
+    snapshot_date: date,
+) -> list[dict[str, Any]]:
+    """Production-year histogram for ``snapshot_date`` (REQ-1).
+
+    Returns a list of dicts ``{"bucket": str, "count": int}`` in the
+    stable 33-label order from :func:`_year_histogram_buckets` — 31
+    individual years (oldest first) + ``">30 yrs"`` + ``"Unknown"``.
+    Buckets with ``count == 0`` ARE INCLUDED so the bar chart renders
+    33 stable slots regardless of the snapshot's distribution.
+
+    NULL ``GAMYBOS_METAI`` rows bucket into ``"Unknown"``; rows with
+    ``GAMYBOS_METAI < snapshot_year - 30`` bucket into ``">30 yrs"``.
+
+    Single round-trip: one ``SELECT bucket_label, COUNT(*) ... GROUP BY
+    bucket_label`` query against ``vehicle_snapshots``.
+    """
+
+    return await _stats_by_year_histogram(
+        session,
+        snapshot_date,
+        year_column=VehicleSnapshot.gamybos_metai,
+    )
+
+
+async def stats_by_first_lt_reg_year(
+    session: AsyncSession,
+    snapshot_date: date,
+) -> list[dict[str, Any]]:
+    """First-LT-registration-year histogram for ``snapshot_date`` (REQ-2).
+
+    Same 33-label sequence as :func:`stats_by_production_year`, but
+    bucketing on ``EXTRACT(YEAR FROM PIRM_REG_DATA_LT)`` instead of
+    ``GAMYBOS_METAI``. NULL ``PIRM_REG_DATA_LT`` rows bucket into
+    ``"Unknown"``; rows with year < ``snapshot_year - 30`` bucket into
+    ``">30 yrs"``.
+
+    REQ-2 distinctness: a row produced in 2010 but first LT-registered
+    in 2024 lands in ``"2010"`` for REQ-1 and ``"2024"`` here — the two
+    endpoints index different real-world events (manufacturing wave vs
+    LT-import wave).
+
+    Single round-trip: one ``SELECT bucket_label, COUNT(*) ... GROUP BY
+    bucket_label`` query against ``vehicle_snapshots``.
+    """
+
+    # ``func.extract('year', date_column)`` returns a Numeric in Postgres,
+    # but the value-equality comparisons in the shared helper compare it
+    # against Python ints — Postgres coerces the literals to Numeric for
+    # the CASE WHEN match, which is the canonical idiom for year-of-date
+    # bucketing.
+    year_column = func.extract("year", VehicleSnapshot.pirm_reg_data_lt)
+    return await _stats_by_year_histogram(
+        session,
+        snapshot_date,
+        year_column=year_column,
+    )
+
+
 __all__ = [
     "AGE_BUCKETS_ORDER",
     "CO2_BIN_LABELS",
@@ -2010,10 +2174,12 @@ __all__ = [
     "stats_by_category",
     "stats_by_county",
     "stats_by_emission_standard",
+    "stats_by_first_lt_reg_year",
     "stats_by_fuel",
     "stats_by_fuel_detail",
     "stats_by_owner_type",
     "stats_by_powertrain",
+    "stats_by_production_year",
     "stats_by_region",
     "stats_by_year",
     "stats_co2_by_county",

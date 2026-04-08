@@ -7,9 +7,52 @@ T01 — REQ-1 happy-path scaffold: assert the three shared constants
 (``AGE_BUCKETS_ORDER``, ``MILEAGE_BUCKETS_ORDER``,
 ``HIGH_MILEAGE_THRESHOLD_KM``) are publicly importable from
 ``app.modules.vehicles.stats`` with the exact values the spec pins.
+
+T04 — Backend: ``/stats/by-production-year`` + ``/stats/by-first-lt-reg-year``
+populated + empty-DB tests. Pinned to ``snapshot_date=2026-01-01`` so the
+30-year cap window is deterministic. Tests assert (a) byte-exact ordered
+33-label sequence (oldest year first → ``>30 yrs`` → ``Unknown``), (b)
+zero-count buckets are included, (c) REQ-2 distinctness — the row with
+``GAMYBOS_METAI=2010`` and ``PIRM_REG_DATA_LT='2024-03-15'`` lands in
+``"2010"`` for REQ-1 and in ``"2024"`` for REQ-2, and (d) empty-DB →
+404 byte-exact ``{"detail": "no snapshots ingested yet"}``.
 """
 
 from __future__ import annotations
+
+from datetime import date
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import pytest
+import pytest_asyncio
+from fastapi_users_db_sqlalchemy import SQLAlchemyUserDatabase
+from httpx import ASGITransport, AsyncClient
+
+# Module-scope imports register the lookup + snapshot tables on
+# ``Base.metadata`` BEFORE the ``async_test_engine`` fixture runs
+# ``create_all`` (mirrors the sibling test_brand_model_stats.py harness).
+from app.modules.auth.models import User
+from app.modules.vehicles.models import (  # noqa: F401 — registers tables
+    Apskritis,
+    DaeStatusas,
+    Degalai,
+    DeguluRezimas,
+    ElektrineTp,
+    HibridinesTpKategorija,
+    ImportLog,
+    KategorijaKlase,
+    PavaruDezesTipas,
+    SpecKodas,
+    UzbaigtumoPakopa,
+    VairasDesineje,
+    ValdGimDatInt,
+    ValdTipas,
+    VehicleSnapshot,
+)
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 
 def test_shared_bucket_constants() -> None:
@@ -360,3 +403,382 @@ def test_fixture_shape() -> None:
         and r["PIRM_REG_DATA_LT"].strip() == "2024-03-15"
     ]
     assert len(distinctness) >= 1
+
+
+# ===========================================================================
+# T04 — /stats/by-production-year + /stats/by-first-lt-reg-year (REQ-1, REQ-2).
+# ===========================================================================
+#
+# Per spec REQ-1 / REQ-2 both endpoints return a stable 33-label sequence:
+#
+#   * 31 individual year buckets covering ``[snapshot_year - 30 ..
+#     snapshot_year]`` in CHRONOLOGICAL order (oldest first).
+#   * Then ``">30 yrs"`` rolling up rows older than the cap.
+#   * Then ``"Unknown"`` for NULL ``GAMYBOS_METAI`` / NULL
+#     ``PIRM_REG_DATA_LT`` rows respectively.
+#
+# Snapshot date pinned to ``2026-01-01`` so the 30-year cap window is
+# ``[1996..2026]``. Fixture coverage (per T03):
+#
+#   * 1990 row (ALFA ROMEO 159) → ``">30 yrs"`` for REQ-1.
+#   * NULL ``GAMYBOS_METAI`` row (JEEP WRANGLER) → ``"Unknown"`` for REQ-1.
+#   * 1995 row (ALFA ROMEO 159 PIRM_REG_DATA_LT=1995-04-10) → ``">30 yrs"``
+#     for REQ-2.
+#   * Row 28 (PORSCHE CAYENNE: GAMYBOS_METAI=2010 AND
+#     PIRM_REG_DATA_LT=2024-03-15) → REQ-2 distinctness assertion: lands
+#     in ``"2010"`` bucket for REQ-1 and in ``"2024"`` bucket for REQ-2.
+
+_API = "/api/v1"
+_STATS_BY_PRODUCTION_YEAR = f"{_API}/vehicles/stats/by-production-year"
+_STATS_BY_FIRST_LT_REG_YEAR = f"{_API}/vehicles/stats/by-first-lt-reg-year"
+_LOGIN = f"{_API}/auth/login"
+
+_TEST_EMAIL = "vehicles-age-mileage-stats-user@example.com"
+_TEST_PASSWORD = "Vehicles-AgeMileage-T04-Secret"
+
+_FIXTURE_PATH: Path = Path(__file__).parent / "fixtures" / "sample-age-mileage.csv"
+_SNAPSHOT_DATE = date(2026, 1, 1)
+_SNAPSHOT_YEAR = 2026
+
+
+# Byte-exact expected 33-label sequence — chronological (oldest first), then
+# the ``">30 yrs"`` / ``"Unknown"`` overflow buckets per REQ-1 / REQ-2
+# acceptance ("oldest individual year first up to ``snapshot_year``, then
+# ``">30 yrs"`` last, then ``"Unknown"``").
+_EXPECTED_YEAR_BUCKETS: tuple[str, ...] = tuple(
+    [str(year) for year in range(_SNAPSHOT_YEAR - 30, _SNAPSHOT_YEAR + 1)]
+    + [">30 yrs", "Unknown"]
+)
+
+
+# ---------------------------------------------------------------------------
+# Shared httpx + login + ingest helpers — copied from the sibling
+# test_brand_model_stats.py module (same pattern as every other
+# integration-shaped test in this directory).
+# ---------------------------------------------------------------------------
+
+
+async def _seed_user(session: AsyncSession, *, email: str, password: str) -> User:
+    """Seed a User directly via UserManager.create — no CLI."""
+    from app.modules.auth.manager import UserManager
+    from app.modules.auth.schemas import UserCreate
+
+    user_db = SQLAlchemyUserDatabase(session, User)
+    manager = UserManager(user_db)
+    user = await manager.create(UserCreate(email=email, password=password))
+    await session.commit()
+    return user
+
+
+def _build_client(session: AsyncSession) -> AsyncClient:
+    """Build an httpx.AsyncClient bound to the FastAPI app over ASGITransport."""
+    from app.core.db import get_db
+    from app.main import app
+    from app.modules.auth.rate_limit import login_rate_limiter
+
+    async def _override_get_db():
+        yield session
+
+    async def _noop_rate_limit() -> None:
+        return None
+
+    app.dependency_overrides[get_db] = _override_get_db
+    app.dependency_overrides[login_rate_limiter] = _noop_rate_limit
+
+    return AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://testserver",
+    )
+
+
+@pytest_asyncio.fixture
+async def http_client(async_db_session: AsyncSession):
+    """Yield an httpx.AsyncClient wired to the app + the test DB session."""
+    from app.main import app
+
+    client = _build_client(async_db_session)
+    try:
+        yield client
+    finally:
+        await client.aclose()
+        app.dependency_overrides.clear()
+
+
+async def _login(client: AsyncClient) -> None:
+    """Log in as the seeded test user; raises if login does not 2xx."""
+    response = await client.post(
+        _LOGIN,
+        data={"username": _TEST_EMAIL, "password": _TEST_PASSWORD},
+    )
+    assert 200 <= response.status_code < 300, (
+        f"login must succeed, got {response.status_code}: {response.text!r}"
+    )
+    assert client.cookies.get("autointel_session"), (
+        "login must set autointel_session cookie"
+    )
+
+
+async def _ingest_fixture(session: AsyncSession) -> None:
+    """Ingest the 28-row sample-age-mileage.csv fixture at 2026-01-01."""
+    from app.modules.vehicles.services import stream_ingest_legacy
+
+    await stream_ingest_legacy(
+        session,
+        csv_path=_FIXTURE_PATH,
+        snapshot_date=_SNAPSHOT_DATE,
+    )
+
+
+# ---------------------------------------------------------------------------
+# REQ-1 — /stats/by-production-year populated tests.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_stats_by_production_year_populated_returns_33_buckets_chronological(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-1 — items list is byte-exactly the 33-label chronological sequence.
+
+    Sequence: ``["1996", "1997", ..., "2026", ">30 yrs", "Unknown"]``. The
+    byte-exact list comparison locks both label format and order — any
+    drift in helper logic surfaces immediately.
+    """
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _ingest_fixture(async_db_session)
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_BY_PRODUCTION_YEAR)
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    assert body["snapshot_date"] == "2026-01-01"
+    items = body["items"]
+    assert len(items) == 33, f"items must be exactly 33 entries; got {len(items)}"
+
+    actual_buckets = [item["bucket"] for item in items]
+    assert actual_buckets == list(_EXPECTED_YEAR_BUCKETS), (
+        "production-year buckets must be 31 individual years (oldest first) "
+        f'plus ">30 yrs" then "Unknown"; got {actual_buckets!r}'
+    )
+
+
+@pytest.mark.asyncio
+async def test_stats_by_production_year_zero_count_buckets_included(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-1 — buckets with ``count == 0`` ARE INCLUDED.
+
+    The 28-row fixture only populates ~17 distinct in-window production
+    years; the remaining ~14 individual-year buckets MUST still be present
+    with ``count = 0`` so the bar chart renders all 33 slots.
+    """
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _ingest_fixture(async_db_session)
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_BY_PRODUCTION_YEAR)
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    by_bucket = {item["bucket"]: item["count"] for item in body["items"]}
+
+    # Production-year populations from the fixture (snapshot 2026), per
+    # the fixture's GAMYBOS_METAI distribution:
+    populated_years = {
+        "2006": 1,  # OPEL ASTRA
+        "2007": 1,  # SUBARU FORESTER
+        "2008": 1,  # TOYOTA AVENSIS
+        "2009": 1,  # VOLVO V70
+        "2010": 3,  # MERCEDES-BENZ E220 + FIAT DUCATO + PORSCHE CAYENNE
+        "2011": 2,  # PEUGEOT 308 + SEAT LEON
+        "2012": 2,  # VOLKSWAGEN PASSAT + MAZDA 6
+        "2013": 2,  # SKODA OCTAVIA + CITROEN BERLINGO
+        "2014": 3,  # RENAULT MEGANE + NISSAN QASHQAI + MITSUBISHI LANCER
+        "2015": 2,  # BMW 320 + HONDA CIVIC
+        "2016": 1,  # KIA CEED
+        "2017": 2,  # FORD FOCUS + SUZUKI SX4
+        "2018": 2,  # AUDI A4 + MINI COOPER
+        "2019": 1,  # HYUNDAI I30
+        "2022": 1,  # CHEVROLET CRUZE
+        "2024": 1,  # DACIA SANDERO
+    }
+    for year, expected in populated_years.items():
+        assert by_bucket[year] == expected, (
+            f"production-year {year} expected {expected}, got {by_bucket[year]}"
+        )
+
+    # Zero-count in-window year buckets MUST still be present with count=0.
+    for year_int in range(_SNAPSHOT_YEAR - 30, _SNAPSHOT_YEAR + 1):
+        year = str(year_int)
+        if year in populated_years:
+            continue
+        assert year in by_bucket, f"in-window year {year!r} missing from response"
+        assert by_bucket[year] == 0, (
+            f"unpopulated in-window year {year} must have count=0; got {by_bucket[year]}"
+        )
+
+    # Overflow buckets: ALFA ROMEO 159 1990 → >30 yrs; JEEP WRANGLER NULL
+    # GAMYBOS_METAI → Unknown.
+    assert by_bucket[">30 yrs"] == 1, (
+        "ALFA ROMEO 159 (1990) must collapse into >30 yrs; "
+        f"got count {by_bucket['>30 yrs']}"
+    )
+    assert by_bucket["Unknown"] == 1, (
+        "JEEP WRANGLER (NULL GAMYBOS_METAI) must collapse into Unknown; "
+        f"got count {by_bucket['Unknown']}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_stats_by_production_year_empty_db_returns_404(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-1 — empty-DB → 404 with byte-exact body."""
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_BY_PRODUCTION_YEAR)
+    assert response.status_code == 404, response.text
+    assert response.json() == {"detail": "no snapshots ingested yet"}
+
+
+# ---------------------------------------------------------------------------
+# REQ-2 — /stats/by-first-lt-reg-year populated tests.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_stats_by_first_lt_reg_year_populated_returns_33_buckets_chronological(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-2 — items list is byte-exactly the same 33-label chronological
+    sequence as REQ-1, but bucketing on ``EXTRACT(YEAR FROM
+    PIRM_REG_DATA_LT)`` instead of ``GAMYBOS_METAI``.
+    """
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _ingest_fixture(async_db_session)
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_BY_FIRST_LT_REG_YEAR)
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    assert body["snapshot_date"] == "2026-01-01"
+    items = body["items"]
+    assert len(items) == 33, f"items must be exactly 33 entries; got {len(items)}"
+
+    actual_buckets = [item["bucket"] for item in items]
+    assert actual_buckets == list(_EXPECTED_YEAR_BUCKETS), (
+        "first-LT-reg-year buckets must be 31 individual years (oldest first) "
+        f'plus ">30 yrs" then "Unknown"; got {actual_buckets!r}'
+    )
+
+
+@pytest.mark.asyncio
+async def test_stats_by_first_lt_reg_year_distinct_from_production_year(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-2 — distinctness from REQ-1: a fixture row with
+    ``GAMYBOS_METAI=2010`` AND ``PIRM_REG_DATA_LT='2024-03-15'`` lands in
+    the ``"2010"`` bucket for REQ-1 and in the ``"2024"`` bucket for REQ-2.
+
+    Asserted by inspecting the absolute counts: PORSCHE CAYENNE (row 28)
+    contributes 1 to ``"2010"`` for production-year and 1 to ``"2024"``
+    for first-LT-reg-year. Combined with the populated baseline:
+    production-year ``"2010"`` carries 3 (MERCEDES-BENZ E220 + FIAT
+    DUCATO + PORSCHE); first-LT-reg-year ``"2010"`` carries 2
+    (MERCEDES-BENZ + FIAT — PORSCHE moved to ``"2024"``).
+    """
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _ingest_fixture(async_db_session)
+    await _login(http_client)
+
+    prod = await http_client.get(_STATS_BY_PRODUCTION_YEAR)
+    lt_reg = await http_client.get(_STATS_BY_FIRST_LT_REG_YEAR)
+    assert prod.status_code == 200
+    assert lt_reg.status_code == 200
+
+    prod_by_bucket = {item["bucket"]: item["count"] for item in prod.json()["items"]}
+    lt_reg_by_bucket = {item["bucket"]: item["count"] for item in lt_reg.json()["items"]}
+
+    # PORSCHE CAYENNE moved buckets between the two endpoints — its
+    # GAMYBOS_METAI=2010 vs PIRM_REG_DATA_LT='2024-03-15'.
+    assert prod_by_bucket["2010"] == 3, (
+        "production-year 2010 must include MERCEDES + FIAT + PORSCHE; "
+        f"got {prod_by_bucket['2010']}"
+    )
+    assert lt_reg_by_bucket["2010"] == 2, (
+        "first-LT-reg-year 2010 must include MERCEDES + FIAT only (PORSCHE "
+        f"moved to 2024 by PIRM_REG_DATA_LT); got {lt_reg_by_bucket['2010']}"
+    )
+    assert lt_reg_by_bucket["2024"] == 2, (
+        "first-LT-reg-year 2024 must include PORSCHE CAYENNE + DACIA "
+        f"SANDERO; got {lt_reg_by_bucket['2024']}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_stats_by_first_lt_reg_year_zero_count_buckets_included(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-2 — buckets with ``count == 0`` ARE INCLUDED.
+
+    The fixture's PIRM_REG_DATA_LT distribution: 1995 (1, → >30 yrs),
+    2006-2024 inclusive distributed across ~18 years, with several gaps.
+    The remaining in-window-year buckets MUST be present with count=0.
+    """
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _ingest_fixture(async_db_session)
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_BY_FIRST_LT_REG_YEAR)
+    assert response.status_code == 200
+    body = response.json()
+    by_bucket = {item["bucket"]: item["count"] for item in body["items"]}
+
+    # Sanity: at least some in-window years with count=0 must exist
+    # (e.g. 1996, 1997, 1998 are not in the fixture).
+    zero_buckets = [
+        year
+        for year_int in range(_SNAPSHOT_YEAR - 30, _SNAPSHOT_YEAR + 1)
+        for year in [str(year_int)]
+        if by_bucket.get(year) == 0
+    ]
+    assert len(zero_buckets) >= 1, (
+        "at least one in-window year bucket must have count=0; "
+        f"all populated: {by_bucket!r}"
+    )
+
+    # ALFA ROMEO 159 PIRM_REG_DATA_LT=1995-04-10 → >30 yrs.
+    assert by_bucket[">30 yrs"] == 1, (
+        "ALFA ROMEO 159 (PIRM_REG_DATA_LT=1995-04-10) must collapse into "
+        f">30 yrs; got count {by_bucket['>30 yrs']}"
+    )
+    # No fixture row has NULL PIRM_REG_DATA_LT → Unknown bucket = 0
+    # (zero-count buckets are still INCLUDED).
+    assert "Unknown" in by_bucket, "Unknown bucket must be present even when zero"
+    assert by_bucket["Unknown"] == 0, (
+        "no fixture row has NULL PIRM_REG_DATA_LT; Unknown count must be 0; "
+        f"got {by_bucket['Unknown']}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_stats_by_first_lt_reg_year_empty_db_returns_404(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-2 — empty-DB → 404 with byte-exact body."""
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_BY_FIRST_LT_REG_YEAR)
+    assert response.status_code == 404, response.text
+    assert response.json() == {"detail": "no snapshots ingested yet"}

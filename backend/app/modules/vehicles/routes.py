@@ -2171,4 +2171,106 @@ async def get_stats_region_composition(
     )
 
 
+# ---------------------------------------------------------------------------
+# dashboard-age-mileage T04 — /stats/by-production-year +
+# /stats/by-first-lt-reg-year (REQ-1, REQ-2).
+# ---------------------------------------------------------------------------
+#
+# Both endpoints return a stable 33-label sequence (31 individual years in
+# chronological order + ``">30 yrs"`` + ``"Unknown"``). Empty-DB-404
+# contract is identical to :func:`get_stats_by_age` — fires only when no
+# successful import exists yet AND no explicit ``snapshot_date`` was
+# supplied. An explicit pin to a non-existent date returns 200 with all 33
+# zero-count buckets.
+#
+# Late import of the per-endpoint schemas to keep the file's import-block
+# scoped to feature deltas (mirrors the brand-model T04..T07 precedent on
+# this same module).
+
+from app.modules.vehicles.schemas import (  # noqa: E402
+    BucketCountItem,
+    StatsByFirstLtRegYear,
+    StatsByProductionYear,
+)
+
+
+@router.get("/stats/by-production-year", response_model=StatsByProductionYear)
+async def get_stats_by_production_year(
+    snapshot_date: date | None = None,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsByProductionYear:
+    """REQ-1: production-year histogram for the resolved snapshot.
+
+    Returns ``{snapshot_date, items: [{bucket, count}, ...]}`` where
+    items is ALWAYS a 33-element list in chronological order: 31
+    individual year buckets ``[snapshot_year - 30 .. snapshot_year]``
+    (oldest first), then ``">30 yrs"``, then ``"Unknown"``. Buckets
+    with ``count == 0`` ARE INCLUDED so the client renders a stable bar
+    chart without padding the response on the frontend.
+
+    Bucketing rules (per REQ-1 acceptance):
+
+    * Individual year ``Y'`` for rows with ``GAMYBOS_METAI = Y'`` where
+      ``snapshot_year - 30 <= Y' <= snapshot_year``.
+    * ``">30 yrs"`` for rows with ``GAMYBOS_METAI < snapshot_year - 30``.
+    * ``"Unknown"`` for rows with NULL ``GAMYBOS_METAI``.
+
+    Empty-DB-404 contract: same as :func:`get_stats_by_age` — 404 with
+    body ``{"detail": "no snapshots ingested yet"}`` only when no
+    explicit ``snapshot_date`` was supplied AND no successful imports
+    exist; an explicit pin to a non-existent date returns 200 with all
+    33 zero-count buckets.
+    """
+
+    resolved = await services.resolve_snapshot_date(session, snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+
+    rows = await stats.stats_by_production_year(session, resolved)
+    return StatsByProductionYear(
+        snapshot_date=resolved,
+        items=[BucketCountItem(**row) for row in rows],
+    )
+
+
+@router.get("/stats/by-first-lt-reg-year", response_model=StatsByFirstLtRegYear)
+async def get_stats_by_first_lt_reg_year(
+    snapshot_date: date | None = None,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsByFirstLtRegYear:
+    """REQ-2: first-LT-registration-year histogram for the resolved snapshot.
+
+    Same 33-element list shape as :func:`get_stats_by_production_year`,
+    but bucketing on ``EXTRACT(YEAR FROM PIRM_REG_DATA_LT)`` instead of
+    ``GAMYBOS_METAI``. The two endpoints index different real-world
+    events: REQ-1 captures manufacturing waves; REQ-2 captures LT-import
+    waves.
+
+    REQ-2 distinctness: a row with ``GAMYBOS_METAI = 2010`` and
+    ``PIRM_REG_DATA_LT = '2024-03-15'`` lands in ``"2010"`` for REQ-1
+    and in ``"2024"`` here.
+
+    Empty-DB-404 contract: identical to
+    :func:`get_stats_by_production_year`.
+    """
+
+    resolved = await services.resolve_snapshot_date(session, snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+
+    rows = await stats.stats_by_first_lt_reg_year(session, resolved)
+    return StatsByFirstLtRegYear(
+        snapshot_date=resolved,
+        items=[BucketCountItem(**row) for row in rows],
+    )
+
+
 __all__ = ["router"]

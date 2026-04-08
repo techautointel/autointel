@@ -124,7 +124,7 @@
 
 ## T04 — Backend: `/stats/by-production-year` + `/stats/by-first-lt-reg-year`
 
-- **Status**: ⬜ pending
+- **Status**: 🔄 in-progress
 - **Boundary**:
   - `backend/app/modules/vehicles/stats.py`
   - `backend/app/modules/vehicles/routes.py`

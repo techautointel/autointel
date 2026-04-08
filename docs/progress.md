@@ -304,3 +304,13 @@
 - 2026-04-28T13:10Z  dashboard-regional  T13  IMPL  done — auto-commit 56747e0; 4 branch tests + 6 widgets mounted; placeholders for UrbanRuralDonut + TopBrands until T15 wires real data
 - 2026-04-28T13:25Z  dashboard-regional  T14  IMPL  done — orchestrator-applied (1-line nav swap, 2 atomic-swap tests); 18/18 Sidebar tests green; commit 4cc66fb
 - 2026-04-28T13:28Z  dashboard-regional  T15  IMPL  invoking implementer (integration flow + drill-down + granularity toggle)
+- 2026-04-28T13:50Z  dashboard-regional  T15  IMPL  done — auto-commit c4d59ef; 5 flow tests + RadioGroup toggle + filter chip + dual onRegionSelect (RegionBar + RegionalMap converge); 621/621 frontend
+- 2026-04-28T13:52Z  dashboard-regional  T16  IMPL  invoking implementer (cross-endpoint integration smoke)
+- 2026-04-28T14:10Z  dashboard-regional  T16  IMPL  done — auto-commit e65faa2; 3 cross-cutting tests (5 401 + 2 explicit-pin + 1 unit); 26 regional tests, 1106 backend pass
+- 2026-04-28T14:15Z  PROTOCOL  UPDATE  user requested per-task gates run scoped tests only; full make check-* with coverage runs once at end-of-spec (memory feedback_lean_mode_protocol Tier 1 #4 added)
+- 2026-04-28T14:18Z  dashboard-regional  T17  SKIPPED  deferred to T15 -regional-flow integration coverage per Tier 1 #3
+- 2026-04-28T14:20Z  dashboard-regional  EOS-GATE  GREEN  make check-backend (763 pass, 63% cov) + make check-frontend (84% stmt, 66% branch)
+- 2026-04-28T14:20Z  dashboard-regional  LOOP  DONE  17/17 tasks ✅
+- 2026-04-28T14:20Z  CHAIN  PROGRESS  4/6 specs DONE; 2/6 plan-ready not-started: dashboard-age-mileage · dashboard-import-origins
+- 2026-04-28T14:25Z  dashboard-age-mileage  LOOP  STARTED  17 tasks; lean-mode Tier 1 active (skip-reviewer + auto-commit + drop-browser-probe + scoped-tests-per-task)
+- 2026-04-28T14:25Z  dashboard-age-mileage  T01  IMPL  invoking implementer (shared bucket constants in stats.py)

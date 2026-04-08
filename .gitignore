@@ -38,6 +38,7 @@ app-db-data/
 # Coverage
 .coverage
 htmlcov/
+coverage/
 
 # Local-dev tee'd uvicorn / vite logs (qa-engineer agent reads these via
 # `make backend-logs-tail` / `make frontend-logs-tail`). Never committed.
