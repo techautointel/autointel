@@ -433,7 +433,12 @@ async def _grouped_stats_with_lookup(
 # REQ-6 fixed bucket order — load-bearing: the response items list MUST
 # be returned in this exact order with all 7 items present, even when
 # some buckets have zero rows in the snapshot.
-_AGE_BUCKETS_ORDER: tuple[str, ...] = (
+#
+# Public (no leading underscore) so the ``dashboard-age-mileage``
+# endpoints (T04..T09 of that spec) can import the same
+# source-of-truth tuple — keeping the fleet-overview-dashboard and
+# age-mileage-dashboard age bucketing in lockstep.
+AGE_BUCKETS_ORDER: tuple[str, ...] = (
     "<3 yrs",
     "3-5",
     "6-10",
@@ -442,6 +447,27 @@ _AGE_BUCKETS_ORDER: tuple[str, ...] = (
     ">20",
     "unknown",
 )
+
+
+# ``dashboard-age-mileage`` REQ-3 fixed mileage bucket order — load-bearing:
+# the response items list for ``/stats/by-mileage`` MUST always be 7
+# entries in this exact order, including zero-count buckets. The matrix
+# endpoint (REQ-4) reuses the same ordering for its inner axis.
+MILEAGE_BUCKETS_ORDER: tuple[str, ...] = (
+    "<50k",
+    "50-100k",
+    "100-200k",
+    "200-300k",
+    "300-500k",
+    ">500k",
+    "Unknown",
+)
+
+
+# ``dashboard-age-mileage`` REQ-7 — single named constant for the
+# ``RIDA > 200000`` filter so the SQL ``WHERE`` clause and the test
+# expectations cannot drift apart.
+HIGH_MILEAGE_THRESHOLD_KM: int = 200_000
 
 
 async def stats_by_county(
@@ -489,7 +515,7 @@ async def stats_by_age(
     * ``"unknown"`` — ``vehicle_age_years IS NULL``
 
     Returns a list of dicts ``{"age_bucket": str, "count": int}`` in the
-    FIXED order ``_AGE_BUCKETS_ORDER`` — ALWAYS 7 entries, INCLUDING
+    FIXED order ``AGE_BUCKETS_ORDER`` — ALWAYS 7 entries, INCLUDING
     zero-count buckets (the client renders a stable 7-bar chart). The
     SQL ``GROUP BY`` only emits rows for buckets that actually contain
     data; the helper post-fills the missing buckets with ``count=0``.
@@ -520,11 +546,11 @@ async def stats_by_age(
     )
 
     result = await session.execute(stmt)
-    counts: dict[str, int] = dict.fromkeys(_AGE_BUCKETS_ORDER, 0)
+    counts: dict[str, int] = dict.fromkeys(AGE_BUCKETS_ORDER, 0)
     for row in result.all():
         # Defensive: only populate keys that match the spec's fixed labels.
         # If the CASE expression ever drifts out of sync with
-        # ``_AGE_BUCKETS_ORDER`` we'd silently lose rows; surface that as
+        # ``AGE_BUCKETS_ORDER`` we'd silently lose rows; surface that as
         # a KeyError-style mismatch by ignoring (NOT discarding) the
         # unknown label here.
         if row.age_bucket in counts:
@@ -532,7 +558,7 @@ async def stats_by_age(
 
     # Re-shape into the stable list-of-dicts in the FIXED order. Zero-count
     # buckets are INCLUDED per REQ-6 acceptance.
-    return [{"age_bucket": label, "count": counts[label]} for label in _AGE_BUCKETS_ORDER]
+    return [{"age_bucket": label, "count": counts[label]} for label in AGE_BUCKETS_ORDER]
 
 
 # ---------------------------------------------------------------------------
@@ -1976,7 +2002,10 @@ async def stats_by_region(
 
 
 __all__ = [
+    "AGE_BUCKETS_ORDER",
     "CO2_BIN_LABELS",
+    "HIGH_MILEAGE_THRESHOLD_KM",
+    "MILEAGE_BUCKETS_ORDER",
     "stats_by_age",
     "stats_by_category",
     "stats_by_county",

@@ -22,7 +22,7 @@
 
 ## T01 — Backend: shared bucket + threshold constants in `stats.py`
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/stats.py`
   - `backend/tests/vehicles/test_age_mileage_stats.py` (new)
