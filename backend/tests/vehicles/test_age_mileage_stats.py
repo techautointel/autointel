@@ -1007,3 +1007,124 @@ async def test_stats_age_mileage_matrix_empty_db_returns_404(
     response = await http_client.get(_STATS_AGE_MILEAGE_MATRIX)
     assert response.status_code == 404, response.text
     assert response.json() == {"detail": "no snapshots ingested yet"}
+
+
+# ---------------------------------------------------------------------------
+# REQ-5 — /stats/by-body-type populated + empty-DB tests (T07).
+# ---------------------------------------------------------------------------
+#
+# Top-8 by count + a single ``"Other"`` rollup of the long tail + a final
+# ``"Unknown"`` entry for rows with NULL ``KEB_PAVADINIMAS`` (only when its
+# count > 0). Per T03 the fixture has ≥9 distinct body types so the
+# ``"Other"`` rollup is exercised; the fixture has no NULL ``KEB_PAVADINIMAS``
+# values so ``"Unknown"`` is OMITTED from the populated wire payload (REQ-5
+# acceptance — "omit when zero").
+
+_STATS_BY_BODY_TYPE = f"{_API}/vehicles/stats/by-body-type"
+
+
+def _expected_body_type_counts_from_fixture() -> dict[str, int]:
+    """Compute per-body-type counts by parsing the 28-row fixture.
+
+    Pure-stdlib oracle — runs without a DB so the populated test asserts
+    that the SQL helper's grouping on ``KEB_PAVADINIMAS`` is byte-identical
+    to a Python ``Counter`` over the column.
+    """
+
+    import csv
+    from collections import Counter
+
+    counts: Counter[str] = Counter()
+    with _FIXTURE_PATH.open(newline="", encoding="utf-8") as fh:
+        reader = csv.DictReader(fh)
+        for row in reader:
+            v = row["KEB_PAVADINIMAS"].strip()
+            if v:
+                counts[v] += 1
+    return dict(counts)
+
+
+@pytest.mark.asyncio
+async def test_stats_by_body_type_populated_returns_top8_plus_other(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-5 — top-8 named buckets in count-desc order, then a single
+    ``"Other"`` rollup of everything beyond the top 8. ``"Unknown"`` is
+    OMITTED because the fixture has no NULL ``KEB_PAVADINIMAS`` rows.
+    """
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _ingest_fixture(async_db_session)
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_BY_BODY_TYPE)
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    assert body["snapshot_date"] == "2026-01-01"
+    items = body["items"]
+
+    # Fixture has 10 distinct body types, no NULLs → 8 named + 1 ``Other``
+    # = 9 items total (no ``Unknown`` entry).
+    assert len(items) == 9, f"expected 8 named + 1 Other (no Unknown); got {len(items)}"
+
+    expected = _expected_body_type_counts_from_fixture()
+    assert len(expected) >= 9, "fixture must have ≥9 distinct body types per T03"
+
+    # First 8 items are the top-8 by count desc (using the actual
+    # ``KEB_PAVADINIMAS`` string as the bucket label). Counts must be
+    # monotonically non-increasing.
+    named_items = items[:8]
+    counts_in_order = [item["count"] for item in named_items]
+    assert counts_in_order == sorted(counts_in_order, reverse=True), (
+        f"first 8 items must be sorted by count desc; got {counts_in_order!r}"
+    )
+
+    # Bucket strings are pass-through ``KEB_PAVADINIMAS`` values (Lithuanian)
+    # — every named bucket must come from the fixture's body-type set.
+    fixture_body_types = set(expected)
+    for item in named_items:
+        assert item["bucket"] in fixture_body_types, (
+            f"named bucket {item['bucket']!r} must come from fixture KEB_PAVADINIMAS set"
+        )
+        assert item["count"] == expected[item["bucket"]], (
+            f"bucket {item['bucket']!r}: expected {expected[item['bucket']]}, "
+            f"got {item['count']}"
+        )
+
+    # 9th item is the ``Other`` rollup — sum of every body type NOT in the
+    # top-8 named list.
+    other = items[8]
+    assert other["bucket"] == "Other", f"9th item must be the Other rollup; got {other!r}"
+    named_buckets = {item["bucket"] for item in named_items}
+    expected_other_count = sum(
+        count for bucket, count in expected.items() if bucket not in named_buckets
+    )
+    assert other["count"] == expected_other_count, (
+        f"Other count must sum the long tail ({expected_other_count}); "
+        f"got {other['count']}"
+    )
+
+    # ``Unknown`` is OMITTED — fixture has no NULL ``KEB_PAVADINIMAS`` rows
+    # so the bucket count is zero and REQ-5 says "omit when zero".
+    assert all(item["bucket"] != "Unknown" for item in items), (
+        "Unknown must be OMITTED when its count is zero (REQ-5 acceptance)"
+    )
+
+    # Sanity: named + Other counts must equal the 28 fixture rows (no NULL
+    # body types in the fixture).
+    assert sum(item["count"] for item in items) == 28
+
+
+@pytest.mark.asyncio
+async def test_stats_by_body_type_empty_db_returns_404(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-5 — empty-DB → 404 with byte-exact body (mirrors T04 / T05 / T06)."""
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_BY_BODY_TYPE)
+    assert response.status_code == 404, response.text
+    assert response.json() == {"detail": "no snapshots ingested yet"}

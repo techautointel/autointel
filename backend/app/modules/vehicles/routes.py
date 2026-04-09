@@ -2191,6 +2191,7 @@ from app.modules.vehicles.schemas import (  # noqa: E402
     AgeMileageMatrixCell,
     BucketCountItem,
     StatsAgeMileageMatrix,
+    StatsByBodyType,
     StatsByFirstLtRegYear,
     StatsByMileage,
     StatsByProductionYear,
@@ -2385,6 +2386,51 @@ async def get_stats_age_mileage_matrix(
     return StatsAgeMileageMatrix(
         snapshot_date=resolved,
         items=[AgeMileageMatrixCell(**row) for row in rows],
+    )
+
+
+# ---------------------------------------------------------------------------
+# dashboard-age-mileage T07 — /stats/by-body-type (REQ-5).
+# ---------------------------------------------------------------------------
+#
+# Top-8 ``KEB_PAVADINIMAS`` values + a single ``"Other"`` rollup of the long
+# tail + a final ``"Unknown"`` entry for rows with NULL ``KEB_PAVADINIMAS``
+# (only when its count > 0). Empty-DB-404 contract is identical to
+# :func:`get_stats_age_mileage_matrix`.
+
+
+@router.get("/stats/by-body-type", response_model=StatsByBodyType)
+async def get_stats_by_body_type(
+    snapshot_date: date | None = None,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsByBodyType:
+    """REQ-5: per-``KEB_PAVADINIMAS`` counts for the resolved snapshot.
+
+    Returns ``{snapshot_date, items: [{bucket, count}, ...]}`` where items
+    is up to 10 entries: up to 8 named buckets (top-8 ``KEB_PAVADINIMAS``
+    values sorted by ``count`` desc, ties broken by bucket string), an
+    optional ``"Other"`` rollup of the long tail (omitted when ≤8 distinct
+    body types match), and an optional final ``"Unknown"`` entry for rows
+    with NULL ``KEB_PAVADINIMAS`` (omitted when zero).
+
+    Empty-DB-404 contract: identical to
+    :func:`get_stats_age_mileage_matrix` — 404 with body
+    ``{"detail": "no snapshots ingested yet"}`` only when no explicit
+    ``snapshot_date`` was supplied AND no successful imports exist.
+    """
+
+    resolved = await services.resolve_snapshot_date(session, snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+
+    rows = await stats.stats_by_body_type(session, resolved)
+    return StatsByBodyType(
+        snapshot_date=resolved,
+        items=[BucketCountItem(**row) for row in rows],
     )
 
 

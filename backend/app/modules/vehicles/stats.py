@@ -2377,6 +2377,93 @@ async def stats_age_mileage_matrix(
     ]
 
 
+# ---------------------------------------------------------------------------
+# dashboard-age-mileage T07 — /stats/by-body-type (REQ-5).
+# ---------------------------------------------------------------------------
+#
+# Top-8 ``KEB_PAVADINIMAS`` values by count, followed by an ``"Other"`` rollup
+# of the long tail and a final ``"Unknown"`` entry for rows with NULL
+# ``KEB_PAVADINIMAS`` (only when its count > 0). The vehicles model stores
+# ``keb_pavadinimas`` as a denormalized inline string column on
+# ``vehicle_snapshots`` (see :class:`models.VehicleSnapshot`) — there is NO
+# separate ``KEB_PAVADINIMAS`` lookup table in this schema, so the helper
+# groups directly on the string column. The task description's "LEFT JOIN
+# through KEB_PAVADINIMAS lookup" wording is a leftover from a prior design
+# iteration; we implement against the actual model shape.
+#
+# Single round-trip: one ``GROUP BY keb_pavadinimas ORDER BY count DESC,
+# keb_pavadinimas`` query (secondary tiebreaker on the bucket string keeps
+# the response deterministic when multiple body types tie on count). The
+# top-8 + ``Other`` rollup runs in Python after the round-trip — same shape
+# as :func:`stats_top_brands` / :func:`stats_top_models` (dashboard-brand-
+# model T04 / T05).
+
+_TOP_BODY_TYPES_LIMIT: int = 8
+
+
+async def stats_by_body_type(
+    session: AsyncSession,
+    snapshot_date: date,
+) -> list[dict[str, Any]]:
+    """Per-``KEB_PAVADINIMAS`` counts (top-8 + ``Other`` + ``Unknown``) for
+    ``snapshot_date`` (REQ-5).
+
+    Returns a list of dicts ``{"bucket": str, "count": int}`` shaped as:
+
+    * Up to 8 named entries — the top 8 distinct ``KEB_PAVADINIMAS`` values
+      sorted by ``count`` desc (ties broken by the bucket string ascending
+      so the response is deterministic).
+    * Then a single ``{"bucket": "Other", "count": N}`` rolling up every
+      body type beyond the top 8. OMITTED when ≤8 distinct body types
+      match (the rolled-up sum would be zero by construction).
+    * Then a final ``{"bucket": "Unknown", "count": N}`` for rows with
+      NULL ``KEB_PAVADINIMAS``. OMITTED when zero (REQ-5 "omit when zero").
+
+    Single round-trip: one ``SELECT keb_pavadinimas, COUNT(*) FROM
+    vehicle_snapshots WHERE snapshot_date = :d GROUP BY keb_pavadinimas
+    ORDER BY count DESC, keb_pavadinimas`` query. The top-8 + ``Other``
+    rollup logic runs in Python after the round-trip — same shape as
+    :func:`stats_top_brands` (dashboard-brand-model T04).
+    """
+
+    row_count_col = func.count().label("row_count")
+    bucket_col = VehicleSnapshot.keb_pavadinimas
+    stmt = (
+        select(bucket_col.label("bucket"), row_count_col)
+        .where(VehicleSnapshot.snapshot_date == snapshot_date)
+        .group_by(bucket_col)
+        .order_by(desc(row_count_col), bucket_col)
+    )
+
+    result = await session.execute(stmt)
+    rows = result.all()
+
+    # Split NULL-bucket row out so the ``Unknown`` entry can be appended last
+    # regardless of where it sorted in the SQL ORDER BY (NULL ordering is
+    # backend-dependent — Postgres puts NULLs last under DESC by default,
+    # SQLite puts them first; do the split in Python so we don't depend on
+    # either behaviour).
+    named_rows: list[tuple[str, int]] = []
+    unknown_count: int = 0
+    for row in rows:
+        bucket = row.bucket
+        count = int(row.row_count or 0)
+        if bucket is None:
+            unknown_count += count
+        else:
+            named_rows.append((bucket, count))
+
+    items: list[dict[str, Any]] = []
+    top = named_rows[:_TOP_BODY_TYPES_LIMIT]
+    tail = named_rows[_TOP_BODY_TYPES_LIMIT:]
+    items.extend({"bucket": bucket, "count": count} for bucket, count in top)
+    if tail:
+        items.append({"bucket": "Other", "count": sum(count for _, count in tail)})
+    if unknown_count > 0:
+        items.append({"bucket": "Unknown", "count": unknown_count})
+    return items
+
+
 __all__ = [
     "AGE_BUCKETS_ORDER",
     "CO2_BIN_LABELS",
@@ -2384,6 +2471,7 @@ __all__ = [
     "MILEAGE_BUCKETS_ORDER",
     "stats_age_mileage_matrix",
     "stats_by_age",
+    "stats_by_body_type",
     "stats_by_category",
     "stats_by_county",
     "stats_by_emission_standard",

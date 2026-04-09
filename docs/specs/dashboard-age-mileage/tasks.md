@@ -217,7 +217,7 @@
 
 ## T07 — Backend: `/stats/by-body-type` (top 8 + Other + Unknown)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/stats.py`
   - `backend/app/modules/vehicles/routes.py`
@@ -239,6 +239,19 @@
     `KEB_PAVADINIMAS` lookup; the rollup logic runs in Python after the
     round-trip (top 8 by count, sum the tail into `"Other"`).
   - Mount `GET /stats/by-body-type` in `routes.py`.
+
+### T07 notes
+
+- Shipped `stats_by_body_type(session, snapshot_date)` in `stats.py` +
+  mounted `GET /stats/by-body-type`. Single `GROUP BY keb_pavadinimas
+  ORDER BY count DESC, keb_pavadinimas` query; top-8 + `Other` rollup +
+  optional `Unknown` collapse run in Python after the round-trip.
+- Schema reality: `keb_pavadinimas` is a denormalized inline string on
+  `vehicle_snapshots` — there is no `KEB_PAVADINIMAS` lookup table. Task
+  description's "LEFT JOIN" wording was stale; grouped on the column
+  directly. NULL ordering is backend-dependent (PG vs SQLite) so the
+  Python split routes NULLs to `Unknown` regardless of SQL position.
+- 2 new tests (populated + empty-DB-404), both green. Attempts: 1.
 
 ## T08 — Backend: `/stats/avg-mileage-by-age`
 
