@@ -159,7 +159,7 @@
 
 ## T05 — Backend: `/stats/by-mileage`
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/stats.py`
   - `backend/app/modules/vehicles/routes.py`
@@ -687,7 +687,17 @@ Appended by implementer/debugger/qa-engineer. One section per task.
 
 ### T05 notes
 
-- (empty)
+- TDD: 2 tests added — populated (asserts 7 entries in
+  ``MILEAGE_BUCKETS_ORDER`` order; per-bucket counts vs stdlib oracle
+  re-derived from the fixture; total=28) + empty-DB-404. RED first
+  (404 Not Found from FastAPI), GREEN after route mount.
+- ``stats_by_mileage`` uses a single ``case`` over ``RIDA`` with NULL
+  WHEN first; half-open km boundaries verbatim from design.md;
+  zero-count buckets post-filled via ``dict.fromkeys`` mirror of
+  ``_stats_by_year_histogram``.
+- Scoped gate green: pytest -k by_mileage · ruff check · ruff format
+  --check · mypy on the 3 touched files. ``make check-backend``
+  deferred per lean-mode Tier 1 #4.
 
 ### T06 notes
 

@@ -2165,6 +2165,86 @@ async def stats_by_first_lt_reg_year(
     )
 
 
+# ---------------------------------------------------------------------------
+# dashboard-age-mileage T05 — /stats/by-mileage (REQ-3).
+# ---------------------------------------------------------------------------
+#
+# Fixed 7-bucket histogram over ``RIDA`` per the half-open km boundaries
+# pinned in design.md. The response items list is ALWAYS exactly 7 entries
+# in ``MILEAGE_BUCKETS_ORDER`` order — including zero-count buckets — so
+# the bar chart renders 7 stable slots regardless of the snapshot's
+# distribution. Mirrors the post-fill pattern of :func:`stats_by_year` and
+# :func:`_stats_by_year_histogram` (T04 above).
+#
+# NULL detection comes FIRST in the ``case`` projection — otherwise NULL
+# silently falls through to the ``else_`` arm under SQL three-valued logic
+# (no value-comparison WHEN ever matches NULL). The remaining 6 WHENs use
+# the half-open boundaries verbatim from design.md so the SQL ``CASE``
+# can never drift from the spec.
+
+
+async def stats_by_mileage(
+    session: AsyncSession,
+    snapshot_date: date,
+) -> list[dict[str, Any]]:
+    """Mileage histogram for ``snapshot_date`` (REQ-3).
+
+    Returns a list of dicts ``{"bucket": str, "count": int}`` in the
+    fixed 7-label order from :data:`MILEAGE_BUCKETS_ORDER` (``"<50k"``,
+    ``"50-100k"``, ``"100-200k"``, ``"200-300k"``, ``"300-500k"``,
+    ``">500k"``, ``"Unknown"``). Buckets with ``count == 0`` ARE
+    INCLUDED so the bar chart renders 7 stable slots regardless of the
+    snapshot's distribution.
+
+    Half-open km boundaries (per design.md):
+
+    * ``"<50k"``     — ``RIDA < 50000``
+    * ``"50-100k"``  — ``50000 <= RIDA < 100000``
+    * ``"100-200k"`` — ``100000 <= RIDA < 200000``
+    * ``"200-300k"`` — ``200000 <= RIDA < 300000``
+    * ``"300-500k"`` — ``300000 <= RIDA < 500000``
+    * ``">500k"``    — ``RIDA >= 500000``
+    * ``"Unknown"``  — ``RIDA IS NULL``
+
+    Single round-trip: one ``SELECT bucket_label, COUNT(*) ... GROUP BY
+    bucket_label`` query against ``vehicle_snapshots`` using a ``case``
+    projection over ``RIDA``.
+    """
+
+    bucket_expr = case(
+        # NULL detection MUST come first — under SQL three-valued logic,
+        # ``NULL < 50000`` evaluates to UNKNOWN, not TRUE, so NULL would
+        # silently fall through to the ``else_=">500k"`` arm without an
+        # explicit ``is_(None)`` WHEN.
+        (VehicleSnapshot.rida.is_(None), "Unknown"),
+        (VehicleSnapshot.rida < 50_000, "<50k"),
+        (VehicleSnapshot.rida < 100_000, "50-100k"),
+        (VehicleSnapshot.rida < 200_000, "100-200k"),
+        (VehicleSnapshot.rida < 300_000, "200-300k"),
+        (VehicleSnapshot.rida < 500_000, "300-500k"),
+        else_=">500k",
+    ).label("mileage_bucket")
+
+    row_count_col = func.count().label("row_count")
+    stmt = (
+        select(bucket_expr, row_count_col)
+        .where(VehicleSnapshot.snapshot_date == snapshot_date)
+        .group_by(bucket_expr)
+    )
+
+    result = await session.execute(stmt)
+    counts: dict[str, int] = dict.fromkeys(MILEAGE_BUCKETS_ORDER, 0)
+    for row in result.all():
+        # Defensive: only populate keys that match the spec's 7-label
+        # sequence. If the CASE expression ever drifts out of sync with
+        # ``MILEAGE_BUCKETS_ORDER`` we'd silently lose rows; ignore
+        # unknown labels here so the response still has the stable shape.
+        if row.mileage_bucket in counts:
+            counts[row.mileage_bucket] = int(row.row_count or 0)
+
+    return [{"bucket": label, "count": counts[label]} for label in MILEAGE_BUCKETS_ORDER]
+
+
 __all__ = [
     "AGE_BUCKETS_ORDER",
     "CO2_BIN_LABELS",
@@ -2177,6 +2257,7 @@ __all__ = [
     "stats_by_first_lt_reg_year",
     "stats_by_fuel",
     "stats_by_fuel_detail",
+    "stats_by_mileage",
     "stats_by_owner_type",
     "stats_by_powertrain",
     "stats_by_production_year",

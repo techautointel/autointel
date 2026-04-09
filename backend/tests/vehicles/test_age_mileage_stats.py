@@ -431,6 +431,7 @@ def test_fixture_shape() -> None:
 _API = "/api/v1"
 _STATS_BY_PRODUCTION_YEAR = f"{_API}/vehicles/stats/by-production-year"
 _STATS_BY_FIRST_LT_REG_YEAR = f"{_API}/vehicles/stats/by-first-lt-reg-year"
+_STATS_BY_MILEAGE = f"{_API}/vehicles/stats/by-mileage"
 _LOGIN = f"{_API}/auth/login"
 
 _TEST_EMAIL = "vehicles-age-mileage-stats-user@example.com"
@@ -780,5 +781,120 @@ async def test_stats_by_first_lt_reg_year_empty_db_returns_404(
     await _login(http_client)
 
     response = await http_client.get(_STATS_BY_FIRST_LT_REG_YEAR)
+    assert response.status_code == 404, response.text
+    assert response.json() == {"detail": "no snapshots ingested yet"}
+
+
+# ===========================================================================
+# T05 — /stats/by-mileage (REQ-3).
+# ===========================================================================
+#
+# REQ-3: items list MUST always be exactly 7 entries in the
+# ``MILEAGE_BUCKETS_ORDER`` sequence — including zero-count buckets.
+#
+# Half-open km boundaries (per design.md):
+#   <50k        = RIDA < 50000
+#   50-100k     = 50000 <= RIDA < 100000
+#   100-200k    = 100000 <= RIDA < 200000
+#   200-300k    = 200000 <= RIDA < 300000
+#   300-500k    = 300000 <= RIDA < 500000
+#   >500k       = RIDA >= 500000
+#   Unknown     = RIDA IS NULL
+#
+# Per-bucket reference distribution computed via stdlib over the 28-row
+# ``sample-age-mileage.csv`` fixture (oracle, recomputed in the test from
+# the fixture itself so any future fixture edit re-derives the expectation
+# rather than drifting silently).
+
+
+def _expected_mileage_counts_from_fixture() -> dict[str, int]:
+    """Compute the per-bucket reference distribution by parsing the fixture.
+
+    Pure-stdlib oracle — runs without a DB so the populated test asserts
+    that the SQL helper's bucketing is byte-identical to a Python ``if/elif``
+    over ``RIDA`` per the half-open km boundaries in design.md.
+    """
+
+    import csv
+
+    counts: dict[str, int] = dict.fromkeys(MILEAGE_BUCKETS_ORDER, 0)
+    with _FIXTURE_PATH.open(newline="", encoding="utf-8") as fh:
+        reader = csv.DictReader(fh)
+        for row in reader:
+            v = row["RIDA"].strip()
+            rida: int | None = int(v) if v else None
+            if rida is None:
+                counts["Unknown"] += 1
+            elif rida < 50_000:
+                counts["<50k"] += 1
+            elif rida < 100_000:
+                counts["50-100k"] += 1
+            elif rida < 200_000:
+                counts["100-200k"] += 1
+            elif rida < 300_000:
+                counts["200-300k"] += 1
+            elif rida < 500_000:
+                counts["300-500k"] += 1
+            else:
+                counts[">500k"] += 1
+    return counts
+
+
+# Late import so the constant lives next to its consumers — same pattern as
+# the T04 ``_EXPECTED_YEAR_BUCKETS`` literal above.
+from app.modules.vehicles.stats import MILEAGE_BUCKETS_ORDER  # noqa: E402
+
+
+@pytest.mark.asyncio
+async def test_stats_by_mileage_populated_returns_7_buckets_in_order(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-3 — items list is byte-exactly the 7-label sequence in
+    ``MILEAGE_BUCKETS_ORDER`` order, including zero-count buckets, with
+    per-bucket counts matching a Python-computed reference over the
+    fixture.
+    """
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _ingest_fixture(async_db_session)
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_BY_MILEAGE)
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    assert body["snapshot_date"] == "2026-01-01"
+    items = body["items"]
+    assert len(items) == 7, f"items must be exactly 7 entries; got {len(items)}"
+
+    # Byte-exact ordering: the 7 buckets MUST appear in
+    # ``MILEAGE_BUCKETS_ORDER`` order even when some are zero-count.
+    actual_buckets = [item["bucket"] for item in items]
+    assert actual_buckets == list(MILEAGE_BUCKETS_ORDER), (
+        f"mileage buckets must be in MILEAGE_BUCKETS_ORDER; got {actual_buckets!r}"
+    )
+
+    # Per-bucket counts match the stdlib oracle over the fixture.
+    expected = _expected_mileage_counts_from_fixture()
+    actual_by_bucket = {item["bucket"]: item["count"] for item in items}
+    assert actual_by_bucket == expected, (
+        f"per-bucket counts mismatch fixture oracle: expected {expected!r}, "
+        f"got {actual_by_bucket!r}"
+    )
+
+    # Sanity: total across buckets must equal the 28 fixture rows.
+    assert sum(item["count"] for item in items) == 28
+
+
+@pytest.mark.asyncio
+async def test_stats_by_mileage_empty_db_returns_404(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-3 — empty-DB → 404 with byte-exact body (mirrors T04)."""
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_BY_MILEAGE)
     assert response.status_code == 404, response.text
     assert response.json() == {"detail": "no snapshots ingested yet"}

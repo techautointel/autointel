@@ -2190,6 +2190,7 @@ async def get_stats_region_composition(
 from app.modules.vehicles.schemas import (  # noqa: E402
     BucketCountItem,
     StatsByFirstLtRegYear,
+    StatsByMileage,
     StatsByProductionYear,
 )
 
@@ -2268,6 +2269,63 @@ async def get_stats_by_first_lt_reg_year(
 
     rows = await stats.stats_by_first_lt_reg_year(session, resolved)
     return StatsByFirstLtRegYear(
+        snapshot_date=resolved,
+        items=[BucketCountItem(**row) for row in rows],
+    )
+
+
+# ---------------------------------------------------------------------------
+# dashboard-age-mileage T05 — /stats/by-mileage (REQ-3).
+# ---------------------------------------------------------------------------
+#
+# Fixed 7-bucket histogram over ``RIDA``. Empty-DB-404 contract is
+# identical to :func:`get_stats_by_production_year` — fires only when no
+# successful import exists yet AND no explicit ``snapshot_date`` was
+# supplied. Items list is ALWAYS exactly 7 entries in
+# ``MILEAGE_BUCKETS_ORDER`` order, including zero-count buckets.
+
+
+@router.get("/stats/by-mileage", response_model=StatsByMileage)
+async def get_stats_by_mileage(
+    snapshot_date: date | None = None,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsByMileage:
+    """REQ-3: mileage histogram for the resolved snapshot.
+
+    Returns ``{snapshot_date, items: [{bucket, count}, ...]}`` where
+    items is ALWAYS a 7-element list in ``MILEAGE_BUCKETS_ORDER`` order
+    (``"<50k"``, ``"50-100k"``, ``"100-200k"``, ``"200-300k"``,
+    ``"300-500k"``, ``">500k"``, ``"Unknown"``). Buckets with ``count
+    == 0`` ARE INCLUDED so the client renders a stable bar chart without
+    padding the response on the frontend.
+
+    Bucketing rules (half-open km boundaries, per REQ-3 acceptance):
+
+    * ``"<50k"``     — ``RIDA < 50000``
+    * ``"50-100k"``  — ``50000 <= RIDA < 100000``
+    * ``"100-200k"`` — ``100000 <= RIDA < 200000``
+    * ``"200-300k"`` — ``200000 <= RIDA < 300000``
+    * ``"300-500k"`` — ``300000 <= RIDA < 500000``
+    * ``">500k"``    — ``RIDA >= 500000``
+    * ``"Unknown"``  — ``RIDA IS NULL``
+
+    Empty-DB-404 contract: same as :func:`get_stats_by_production_year`
+    — 404 with body ``{"detail": "no snapshots ingested yet"}`` only
+    when no explicit ``snapshot_date`` was supplied AND no successful
+    imports exist; an explicit pin to a non-existent date returns 200
+    with all 7 zero-count buckets.
+    """
+
+    resolved = await services.resolve_snapshot_date(session, snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+
+    rows = await stats.stats_by_mileage(session, resolved)
+    return StatsByMileage(
         snapshot_date=resolved,
         items=[BucketCountItem(**row) for row in rows],
     )
