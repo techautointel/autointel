@@ -2245,11 +2245,144 @@ async def stats_by_mileage(
     return [{"bucket": label, "count": counts[label]} for label in MILEAGE_BUCKETS_ORDER]
 
 
+# ---------------------------------------------------------------------------
+# dashboard-age-mileage T06 — /stats/age-mileage-matrix (REQ-4).
+# ---------------------------------------------------------------------------
+#
+# Two-axis aggregate: ``vehicle_age_years`` x ``RIDA``. Single round-trip:
+# one ``SELECT age_bucket, mileage_bucket, COUNT(*) ... GROUP BY (age_bucket,
+# mileage_bucket)`` query against ``vehicle_snapshots``. Post-process the
+# 0..42 grouped rows into the rectangular 42-cell list (zero-fill missing
+# cells).
+#
+# Inner-axis (mileage) is the 6 KNOWN mileage labels — i.e.
+# ``MILEAGE_BUCKETS_ORDER`` minus the trailing ``"Unknown"`` — so the
+# spec's REQ-4 acceptance ``len(items) == 42`` (= 7 age x 6 mileage)
+# holds. NULL ``RIDA`` rows are filtered out at the SQL ``WHERE`` stage
+# (no ``Unknown`` mileage column in the matrix); the corresponding age
+# rows still appear (the age axis includes its own ``"unknown"`` bucket
+# row regardless of mileage).
+#
+# CASE-WHEN ordering for mileage MIRRORS :func:`stats_by_mileage` —
+# ``rida.is_(None)`` would normally come first, but here we filter NULL
+# rows out at the ``WHERE`` clause instead so the projection only sees
+# non-NULL ``RIDA``. The age CASE mirrors :func:`stats_by_age` verbatim
+# (NULL falls through to ``else_="unknown"`` because no value-comparison
+# WHEN matches NULL under SQL three-valued logic).
+#
+# Note: T08 of this spec is where the shared ``_age_bucket_case_expr()``
+# helper extraction lives — DO NOT extract it here; duplicate the case
+# expression inline so T08 has scope to refactor.
+
+
+# Inner mileage axis for the matrix — 6 KNOWN labels (no ``"Unknown"``).
+# Module-private: only :func:`stats_age_mileage_matrix` consumes this and
+# the spec's REQ-4 wire shape is what consumers depend on, not this
+# constant.
+_MATRIX_MILEAGE_AXIS: tuple[str, ...] = (
+    "<50k",
+    "50-100k",
+    "100-200k",
+    "200-300k",
+    "300-500k",
+    ">500k",
+)
+
+
+async def stats_age_mileage_matrix(
+    session: AsyncSession,
+    snapshot_date: date,
+) -> list[dict[str, Any]]:
+    """Age x mileage matrix for ``snapshot_date`` (REQ-4).
+
+    Returns a list of dicts ``{"age_bucket": str, "mileage_bucket": str,
+    "count": int}`` of length EXACTLY 42 — the rectangular Cartesian
+    product of :data:`AGE_BUCKETS_ORDER` (7 entries, including
+    ``"unknown"``) x the 6 KNOWN mileage labels (``"<50k"`` .. ``">500k"``,
+    omitting ``"Unknown"`` so the spec's REQ-4 ``7 x 6 = 42`` arithmetic
+    holds). Cells with ``count == 0`` ARE INCLUDED so the client can
+    render a stable matrix.
+
+    Order is stable: outer loop = age bucket in :data:`AGE_BUCKETS_ORDER`
+    order, inner loop = mileage bucket in :data:`_MATRIX_MILEAGE_AXIS`
+    order. The first 6 items are all ``"<3 yrs"``, the next 6 all
+    ``"3-5"``, etc.
+
+    NULL ``RIDA`` rows are excluded at the SQL ``WHERE`` stage — they
+    would otherwise have no mileage column to land in (the matrix
+    intentionally omits the ``"Unknown"`` mileage column to satisfy
+    REQ-4's 42-cell acceptance).
+
+    Single round-trip: one ``SELECT age_bucket, mileage_bucket, COUNT(*)
+    ... GROUP BY (age_bucket, mileage_bucket)`` query against
+    ``vehicle_snapshots``.
+    """
+
+    # Age bucket projection — mirrors :func:`stats_by_age` verbatim. T08
+    # of this spec is where the shared helper extraction lives; DO NOT
+    # extract here.
+    age_bucket_expr = case(
+        (VehicleSnapshot.vehicle_age_years < 3, "<3 yrs"),
+        (VehicleSnapshot.vehicle_age_years <= 5, "3-5"),
+        (VehicleSnapshot.vehicle_age_years <= 10, "6-10"),
+        (VehicleSnapshot.vehicle_age_years <= 15, "11-15"),
+        (VehicleSnapshot.vehicle_age_years <= 20, "16-20"),
+        (VehicleSnapshot.vehicle_age_years > 20, ">20"),
+        else_="unknown",
+    ).label("age_bucket")
+
+    # Mileage bucket projection — mirrors :func:`stats_by_mileage` minus
+    # the ``rida.is_(None)`` WHEN (NULL is filtered out at the WHERE
+    # stage so the projection only sees non-NULL ``RIDA``). The half-open
+    # km boundaries match design.md verbatim.
+    mileage_bucket_expr = case(
+        (VehicleSnapshot.rida < 50_000, "<50k"),
+        (VehicleSnapshot.rida < 100_000, "50-100k"),
+        (VehicleSnapshot.rida < 200_000, "100-200k"),
+        (VehicleSnapshot.rida < 300_000, "200-300k"),
+        (VehicleSnapshot.rida < 500_000, "300-500k"),
+        else_=">500k",
+    ).label("mileage_bucket")
+
+    row_count_col = func.count().label("row_count")
+    stmt = (
+        select(age_bucket_expr, mileage_bucket_expr, row_count_col)
+        .where(VehicleSnapshot.snapshot_date == snapshot_date)
+        .where(VehicleSnapshot.rida.is_not(None))
+        .group_by(age_bucket_expr, mileage_bucket_expr)
+    )
+
+    result = await session.execute(stmt)
+    counts: dict[tuple[str, str], int] = {
+        (age, mileage): 0 for age in AGE_BUCKETS_ORDER for mileage in _MATRIX_MILEAGE_AXIS
+    }
+    for row in result.all():
+        key = (row.age_bucket, row.mileage_bucket)
+        # Defensive: only populate keys that match the rectangular axis
+        # tuples. If either CASE expression ever drifts out of sync with
+        # AGE_BUCKETS_ORDER / _MATRIX_MILEAGE_AXIS we'd silently lose
+        # rows; ignore unknown labels here so the response keeps its
+        # stable 42-cell shape.
+        if key in counts:
+            counts[key] = int(row.row_count or 0)
+
+    return [
+        {
+            "age_bucket": age,
+            "mileage_bucket": mileage,
+            "count": counts[(age, mileage)],
+        }
+        for age in AGE_BUCKETS_ORDER
+        for mileage in _MATRIX_MILEAGE_AXIS
+    ]
+
+
 __all__ = [
     "AGE_BUCKETS_ORDER",
     "CO2_BIN_LABELS",
     "HIGH_MILEAGE_THRESHOLD_KM",
     "MILEAGE_BUCKETS_ORDER",
+    "stats_age_mileage_matrix",
     "stats_by_age",
     "stats_by_category",
     "stats_by_county",

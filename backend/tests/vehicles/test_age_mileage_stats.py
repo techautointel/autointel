@@ -898,3 +898,112 @@ async def test_stats_by_mileage_empty_db_returns_404(
     response = await http_client.get(_STATS_BY_MILEAGE)
     assert response.status_code == 404, response.text
     assert response.json() == {"detail": "no snapshots ingested yet"}
+
+
+# ---------------------------------------------------------------------------
+# REQ-4 — /stats/age-mileage-matrix populated + empty-DB tests (T06).
+# ---------------------------------------------------------------------------
+#
+# REQ-4 acceptance pins the matrix to ``len(items) == 42`` (= 7 age x 6
+# mileage). The inner mileage axis is ``MILEAGE_BUCKETS_ORDER`` minus the
+# trailing ``"Unknown"`` bucket — the spec's "7 x 6 = 42" arithmetic only
+# closes when the ``"Unknown"`` mileage column is omitted from the wire
+# payload. Outer loop = ``AGE_BUCKETS_ORDER`` (incl. ``"unknown"`` age row),
+# inner loop = the 6 known mileage labels in their fixed order.
+
+_STATS_AGE_MILEAGE_MATRIX = f"{_API}/vehicles/stats/age-mileage-matrix"
+
+# 6-element inner axis = MILEAGE_BUCKETS_ORDER without the trailing
+# ``"Unknown"`` so 7 age x 6 mileage = 42 (REQ-4 acceptance).
+_MATRIX_MILEAGE_AXIS: tuple[str, ...] = (
+    "<50k",
+    "50-100k",
+    "100-200k",
+    "200-300k",
+    "300-500k",
+    ">500k",
+)
+
+
+@pytest.mark.asyncio
+async def test_stats_age_mileage_matrix_populated_returns_42_cells(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-4 — items list is byte-exactly 42 cells covering the
+    Cartesian product of ``AGE_BUCKETS_ORDER`` x 6 known mileage buckets,
+    in stable outer=age / inner=mileage order, with sum(count) == fixture
+    row count.
+    """
+    from app.modules.vehicles.stats import AGE_BUCKETS_ORDER
+
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _ingest_fixture(async_db_session)
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_AGE_MILEAGE_MATRIX)
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    assert body["snapshot_date"] == "2026-01-01"
+    items = body["items"]
+    assert len(items) == 42, (
+        f"matrix must be exactly 42 cells (7 age x 6 mileage); got {len(items)}"
+    )
+
+    # Cartesian-product coverage — the 42 (age, mileage) tuples MUST be
+    # exactly ``AGE_BUCKETS_ORDER x _MATRIX_MILEAGE_AXIS`` with no
+    # duplicates and no extras (set comparison so order is checked
+    # separately below).
+    actual_pairs: set[tuple[str, str]] = {
+        (item["age_bucket"], item["mileage_bucket"]) for item in items
+    }
+    expected_pairs: set[tuple[str, str]] = {
+        (age, mileage) for age in AGE_BUCKETS_ORDER for mileage in _MATRIX_MILEAGE_AXIS
+    }
+    missing = expected_pairs - actual_pairs
+    extra = actual_pairs - expected_pairs
+    assert actual_pairs == expected_pairs, (
+        f"matrix cells must cover full Cartesian product exactly once; "
+        f"missing={missing!r}, extra={extra!r}"
+    )
+
+    # Stable ordering — outer loop = AGE_BUCKETS_ORDER, inner loop =
+    # _MATRIX_MILEAGE_AXIS — so the first 6 items are all "<3 yrs",
+    # the next 6 are all "3-5", etc.
+    expected_sequence = [
+        (age, mileage) for age in AGE_BUCKETS_ORDER for mileage in _MATRIX_MILEAGE_AXIS
+    ]
+    actual_sequence = [(item["age_bucket"], item["mileage_bucket"]) for item in items]
+    assert actual_sequence == expected_sequence, (
+        f"matrix order must be outer=AGE_BUCKETS_ORDER inner=_MATRIX_MILEAGE_AXIS; "
+        f"got first 8 = {actual_sequence[:8]!r}"
+    )
+
+    # Sum of counts equals the fraction of fixture rows whose RIDA is NOT
+    # NULL (Unknown mileage column is omitted from the matrix). Compute
+    # the oracle from the fixture itself so future fixture edits re-derive
+    # the expectation rather than drifting silently.
+    expected_total = sum(
+        1
+        for count_bucket, count in _expected_mileage_counts_from_fixture().items()
+        if count_bucket != "Unknown"
+        for _ in range(count)
+    )
+    assert sum(item["count"] for item in items) == expected_total, (
+        f"sum(count) must equal non-Unknown-mileage fixture rows = {expected_total}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_stats_age_mileage_matrix_empty_db_returns_404(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-4 — empty-DB → 404 with byte-exact body (mirrors T04 / T05)."""
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_AGE_MILEAGE_MATRIX)
+    assert response.status_code == 404, response.text
+    assert response.json() == {"detail": "no snapshots ingested yet"}

@@ -179,7 +179,7 @@
 
 ## T06 — Backend: `/stats/age-mileage-matrix` (the 42-cell endpoint)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/stats.py`
   - `backend/app/modules/vehicles/routes.py`
@@ -202,6 +202,18 @@
     `case` projections, post-processed into the rectangular 42-item
     list (zero-fill missing cells).
   - Mount `GET /stats/age-mileage-matrix` in `routes.py`.
+
+### T06 notes
+
+- Shipped `stats_age_mileage_matrix(session, snapshot_date)` in `stats.py`
+  + mounted `GET /stats/age-mileage-matrix` route. Single `GROUP BY
+  (age_bucket, mileage_bucket)` query, NULL RIDA filtered at WHERE,
+  rectangular 42-cell zero-fill in Python.
+- Spec arithmetic resolution: REQ-4 acceptance is 42 cells (7 age x 6
+  mileage). Inner axis = `MILEAGE_BUCKETS_ORDER` minus "Unknown" via a
+  module-private `_MATRIX_MILEAGE_AXIS`. Schema docstring's "49 on the
+  wire" line from T02 is now stale; harmless.
+- 2 new tests (populated + empty-DB-404), both green. Attempts: 1.
 
 ## T07 — Backend: `/stats/by-body-type` (top 8 + Other + Unknown)
 

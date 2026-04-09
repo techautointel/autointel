@@ -2188,7 +2188,9 @@ async def get_stats_region_composition(
 # this same module).
 
 from app.modules.vehicles.schemas import (  # noqa: E402
+    AgeMileageMatrixCell,
     BucketCountItem,
+    StatsAgeMileageMatrix,
     StatsByFirstLtRegYear,
     StatsByMileage,
     StatsByProductionYear,
@@ -2328,6 +2330,61 @@ async def get_stats_by_mileage(
     return StatsByMileage(
         snapshot_date=resolved,
         items=[BucketCountItem(**row) for row in rows],
+    )
+
+
+# ---------------------------------------------------------------------------
+# dashboard-age-mileage T06 — /stats/age-mileage-matrix (REQ-4).
+# ---------------------------------------------------------------------------
+#
+# Two-axis aggregate (age x mileage). Items list is ALWAYS exactly 42
+# entries — 7 age (incl. ``"unknown"``) x 6 known mileage labels. The
+# ``"Unknown"`` mileage column is omitted so the spec's REQ-4
+# ``7 x 6 = 42`` arithmetic holds. Empty-DB-404 contract is identical
+# to :func:`get_stats_by_mileage`.
+
+
+@router.get("/stats/age-mileage-matrix", response_model=StatsAgeMileageMatrix)
+async def get_stats_age_mileage_matrix(
+    snapshot_date: date | None = None,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsAgeMileageMatrix:
+    """REQ-4: age x mileage matrix for the resolved snapshot.
+
+    Returns ``{snapshot_date, items: [{age_bucket, mileage_bucket, count},
+    ...]}`` where items is ALWAYS a 42-element list — outer loop = age
+    bucket in ``AGE_BUCKETS_ORDER`` order (7 entries incl. ``"unknown"``),
+    inner loop = the 6 known mileage labels in their fixed order
+    (``"<50k"``, ``"50-100k"``, ``"100-200k"``, ``"200-300k"``,
+    ``"300-500k"``, ``">500k"``). Cells with ``count == 0`` ARE INCLUDED
+    so the client renders a stable matrix.
+
+    The ``"Unknown"`` mileage column from
+    :data:`app.modules.vehicles.stats.MILEAGE_BUCKETS_ORDER` is
+    intentionally omitted: REQ-4 acceptance pins ``len(items) == 42`` (=
+    7 age x 6 mileage) and the spec's "INCLUDING the Unknown mileage
+    column" line is internally inconsistent with the 42-cell arithmetic.
+    NULL ``RIDA`` rows are filtered out at the SQL ``WHERE`` stage.
+
+    Empty-DB-404 contract: same as :func:`get_stats_by_mileage` — 404
+    with body ``{"detail": "no snapshots ingested yet"}`` only when no
+    explicit ``snapshot_date`` was supplied AND no successful imports
+    exist; an explicit pin to a non-existent date returns 200 with all
+    42 zero-count cells.
+    """
+
+    resolved = await services.resolve_snapshot_date(session, snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+
+    rows = await stats.stats_age_mileage_matrix(session, resolved)
+    return StatsAgeMileageMatrix(
+        snapshot_date=resolved,
+        items=[AgeMileageMatrixCell(**row) for row in rows],
     )
 
 
