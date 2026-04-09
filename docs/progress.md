@@ -314,3 +314,8 @@
 - 2026-04-28T14:20Z  CHAIN  PROGRESS  4/6 specs DONE; 2/6 plan-ready not-started: dashboard-age-mileage · dashboard-import-origins
 - 2026-04-28T14:25Z  dashboard-age-mileage  LOOP  STARTED  17 tasks; lean-mode Tier 1 active (skip-reviewer + auto-commit + drop-browser-probe + scoped-tests-per-task)
 - 2026-04-28T14:25Z  dashboard-age-mileage  T01  IMPL  invoking implementer (shared bucket constants in stats.py)
+- 2026-04-28T14:35Z  dashboard-age-mileage  T01  IMPL  done — auto-commit cea753e (lean Tier 1 #4: scoped tests only); rename _AGE_BUCKETS_ORDER→public + 2 new constants
+- 2026-04-28T14:42Z  dashboard-age-mileage  T02  IMPL  done — auto-commit cb3f50c; 7 envelope schemas + BucketCountItem (shared by 4 single-axis envelopes)
+- 2026-04-28T14:46Z  dashboard-age-mileage  T03  IMPL  done — auto-commit cbec5a7; 28-row fixture covering 21 high-mileage pairs + all 7 mileage bins + REQ-2 distinctness row
+- 2026-04-28T14:52Z  dashboard-age-mileage  T04  IMPL  done — commit d0cfe47 (status flip; bulk in 07bcb6e); _year_histogram_buckets shared helper + REQ-2 distinctness verified
+- 2026-04-28T14:55Z  CHAIN  PAUSED  user requested session restart for token-cost (coverage HTML removed; restart cleaner than compact); HANDOFF.md updated; resume at dashboard-age-mileage T05

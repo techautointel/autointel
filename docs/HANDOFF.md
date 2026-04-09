@@ -1,106 +1,84 @@
 # Chain handoff — 6-spec dashboard build
 
-Snapshot: **2026-04-28T10:50Z**. Orchestrator paused mid-chain by user; this doc captures resume state and proposed token-cost reductions for the next session.
+Snapshot: **2026-04-28T14:50Z**. User-initiated session restart for token-cost reasons. Resume state captured below.
 
-## Chain status (2.5 / 6 specs done)
+## Chain status (4 / 6 specs DONE)
 
 | # | Spec | Status | Tasks | Notes |
 |---|---|---|---|---|
-| 1 | `fleet-overview-emissions-widgets` | ✅ DONE | 8 + Tdesign-1 | design-review CAPPED iter 2; 1 outstanding human-follow-up: PowertrainChart `<Legend>` AA-contrast fix |
-| 2 | `dashboard-fuel-emissions` | ✅ DONE | 12 + Tcleanup-1 + Tdesign-1 | design-review CAPPED iter 2; 5 human-follow-up cosmetic items |
-| 3 | `dashboard-brand-model` | ✅ DONE | 15 + Tcleanup-1 + Tdesign-1 | design-review CAPPED iter 2; 6/7 fixes resolved + pagination wired post-cap; 7 human-follow-up cosmetic items |
-| 4 | `dashboard-regional` | 🔄 IN-FLIGHT | 7/17 done | T01–T07 ✅ (backend complete except T16 e2e); T08–T17 pending. URL re-prefixed to `/stats/regional/*` to avoid collision with brand-model T06 |
-| 5 | `dashboard-age-mileage` | ⬜ NOT STARTED | 0/17 | Plan-ready |
-| 6 | `dashboard-import-origins` | ⬜ NOT STARTED | 0/17 | Plan-ready |
+| 1 | `fleet-overview-emissions-widgets` | ✅ DONE | 8 + Tdesign-1 | design-review CAPPED iter 2; 1 outstanding human-follow-up: PowertrainChart `<Legend>` AA-contrast |
+| 2 | `dashboard-fuel-emissions` | ✅ DONE | 12 + Tcleanup-1 + Tdesign-1 | design-review CAPPED iter 2; 5 cosmetic items |
+| 3 | `dashboard-brand-model` | ✅ DONE | 15 + Tcleanup-1 + Tdesign-1 | design-review CAPPED iter 2; 7 cosmetic items |
+| 4 | `dashboard-regional` | ✅ DONE | 17/17 | URL re-prefixed to `/stats/regional/*` to avoid collision with brand-model T06; license corrected to ODbL after upstream 404. End-of-spec gate green. No design-review run yet. |
+| 5 | `dashboard-age-mileage` | 🔄 IN-FLIGHT | **4/17 done (T01–T04)** | T05 `/stats/by-mileage` is the next ⬜. Backend track. |
+| 6 | `dashboard-import-origins` | ⬜ NOT STARTED | 0/17 | Plan-ready. |
 
-**Remaining:** ~44 tasks across 3 specs.
+## Resume point — `dashboard-age-mileage` T05
+
+Read `docs/specs/dashboard-age-mileage/tasks.md` T05 entry. T01–T04 ✅:
+- T01 — bucket constants (`AGE_BUCKETS_ORDER`, `MILEAGE_BUCKETS_ORDER`, `HIGH_MILEAGE_THRESHOLD_KM`)
+- T02 — 7 envelope schemas + `BucketCountItem`
+- T03 — 28-row fixture CSV
+- T04 — `/stats/by-production-year` + `/stats/by-first-lt-reg-year` + 7 tests
+
+Remaining: T05 `/stats/by-mileage`, T06 age-mileage matrix, T07 by-body-type, T08 avg-mileage-by-age, T09 high-mileage-segments, T10 empty-DB matrix, T11–T15 frontend, T16 integration flow, T17 qa-engineer (skip per Tier 1 #3).
+
+## Active protocol — lean-mode (memory `feedback_lean_mode_protocol.md`)
+
+**Tier 1 (default):**
+1. **Skip reviewer agent** for ≤2-file non-hot-spot tasks. Implementer's report + scoped gate is sufficient.
+2. **Auto-commit ON** per task with format `<slug>: T<N> <summary>` + co-author trailer.
+3. **Drop browser-probe** (qa-engineer) — defer to integration tests in `-flow.test.tsx`.
+4. **Per-task gate = scoped tests only** — `cd backend && uv run pytest <new files>` or `cd frontend && npx vitest run <new files>` + `ruff check` / `mypy` on touched files. **Full `make check-*` with coverage runs once at end-of-spec.**
+
+User-confirmed 2026-04-28: coverage HTML generation removed from gate, so coverage runs are cheaper but per-task scoped tests still preferred.
 
 ## Working tree state
 
-- ~150 dirty files across all specs (per the standing no-auto-commit rule).
-- `make check-backend` GREEN (1085 tests pass).
-- `make check-frontend` GREEN at last full run (527 tests).
-- Dev DB: 2,333,665 rows at snapshot `2026-01-01` — **DO NOT TRUNCATE** (project memory `feedback_qa_engineer_dev_db.md`).
+- Clean (auto-commit per task).
+- Latest commit: `d0cfe47 dashboard-age-mileage: T04 ...`
+- Backend tests at last gate: 1106 pass.
+- Frontend tests at last gate: 621 pass; 84% statement coverage.
 
-## Outstanding cosmetic / non-blocking items (all human-follow-up)
+## Outstanding cosmetic / non-blocking items (deferred to human follow-up)
 
 ### `fleet-overview-emissions-widgets`
-- 1 AA-contrast fix on PowertrainChart `<Legend>` text (capped iter 2). Concrete fix in that spec's `design-review.md` — wrap legend text in `var(--chakra-colors-ui-text-secondary)`.
+- 1 AA-contrast fix on PowertrainChart `<Legend>` text (capped iter 2).
 
 ### `dashboard-fuel-emissions`
-- 5 items in iter 2 design-review.md:
-  - FuelDetail/EuroByFuel X-axis still overlap at lg-2 width
-  - EuroByFuel `Unknown=gray.100` too pale → bump to `gray.300`
-  - EmissionStandard Other/Unknown ~10px overlap
-  - "Welcome, admin@example.com" subhead duplicates topbar
-  - EuroByFuel `--` fuel-code sentinel still rendered
-- Spec drift: CO₂ histogram bin count (spec says 23, backend authoritative is 22) — needs `/refine`.
+- FuelDetail/EuroByFuel X-axis still overlap at lg-2 width
+- EuroByFuel `Unknown=gray.100` too pale → bump to `gray.300`
+- EmissionStandard Other/Unknown ~10px overlap
+- "Welcome, admin@example.com" subhead duplicates topbar
+- EuroByFuel `--` fuel-code sentinel still rendered
+- Spec drift: CO₂ histogram bin count (spec says 23, backend authoritative is 22)
 
 ### `dashboard-brand-model`
-- 7 items in iter 2 design-review.md (mostly cosmetic):
-  - layout-asymmetry on row 2/3
-  - data-cleanup (`Nuasmeninta Nuasmeninta` model-label dedup, `- L` / `- Č` / `- J` / `- K` / `- B` apskritis-code sentinels)
-  - single-category-bar-size on filtered views
-  - backend-latency: `/stats/top-models` 2.0s, `/stats/top-brands` 1.9s (above the 500ms p95 single-filter target — needs index/EXPLAIN measurement)
-  - "Welcome, admin@example.com" carry-over
+- Layout asymmetry on rows 2/3
+- Data-cleanup: `Nuasmeninta Nuasmeninta` model dedup, apskritis `- L` / `- Č` / `- J` / `- K` / `- B` sentinels
+- Single-category bar size on filtered views
+- Backend latency: `/stats/top-models` 2.0s, `/stats/top-brands` 1.9s (>500ms p95 target — needs index/EXPLAIN)
+- "Welcome, admin@example.com" carry-over
 
 ### `dashboard-regional`
-- T01 originally blocked on URL collision with brand-model `/stats/by-region`; resolved by re-prefixing the entire regional spec to `/stats/regional/*` and renaming schemas (`StatsByRegion` → `StatsRegionalByRegion`, etc.). spec.md, design.md, tasks.md, notes.md all reflect this.
+- Design-review iter 1 has NOT been run yet. After spec is done end-to-end, optionally run `design-reviewer` (cap iter 2 per Tier 2 #4 lean-mode escalation).
 
-## Resume instructions
+## Resume instructions for next session
 
-1. **Re-read** `docs/progress.md` (chronological log) and `docs/specs/dashboard-regional/{tasks.md,notes.md}`.
-2. **Next ⬜ task**: T08 (frontend Leaflet GeoJSON vendor + size verification). Depends on T03 ✅.
-3. **Next 4 tasks (T08, T09, T10, T11)** are all frontend/independent of remaining backend work — could run in parallel via separate orchestration threads if desired.
-4. **T16 backend e2e** depends on T01–T07 ✅ (all done).
-5. **T17 qa-engineer browser-probe** runs MANUALLY against live dev stack — defer Pass 2 to integration test (T15) per project memory.
-6. After dashboard-regional's design-review iter 2 cap, move to dashboard-age-mileage then dashboard-import-origins.
+1. Read this file (`docs/HANDOFF.md`) + `docs/progress.md` last 50 lines + memory `MEMORY.md`.
+2. Verify gate state: `git log --oneline -5` should show recent `dashboard-age-mileage: T<N>` commits. `cd backend && uv run pytest tests/vehicles/test_age_mileage_stats.py -q` should pass (10 tests as of T04).
+3. Find next ⬜ pending task in `docs/specs/dashboard-age-mileage/tasks.md`. As of restart: **T05**.
+4. Apply lean-mode Tier 1 protocol per implementer prompt. Auto-commit each task.
+5. After dashboard-age-mileage is 17/17 ✅: run end-of-spec full gate (`make check-backend` + `make check-frontend`). Optional design-review.
+6. Move to `dashboard-import-origins`. Same lean-mode protocol.
+7. After all 6 specs: final summary commit + report.
 
-## Token-cost reduction proposal (next session)
+## Lessons learned this run
 
-The current protocol uses ~150k–250k tokens per task (implementer + reviewer agent invocations). For ~44 tasks remaining that's a lot. Proposed lean-mode adjustments — pick which to apply:
-
-### Tier 1 — high-leverage, low-risk
-1. **Skip reviewer for trivial single-file edits** (constant additions, sidebar-entry renames, dependency installs). Implementer's gate-green report is sufficient when:
-   - Boundary is 1–2 files
-   - No hot-spot file (`routes.py`, `schemas.py`, `services.py`, `lib/dashboard.ts`)
-   - Test coverage is ≥1 new test asserting the contract
-2. **Authorize one commit per ✅ task** (re-enable the standing CLAUDE.md protocol). Sinks dirty state out of context window after each task. The user retains the no-force-push rule via `.claude/settings.local.json`.
-3. **Drop QA browser-probe (T14/T17)** entirely — defer Pass 1 + Pass 2 to integration tests already shipped in each spec's `-flow.test.tsx`. Saves ~500k tokens per spec from qa-engineer + Playwright spawns + screenshots.
-
-### Tier 2 — moderate savings
-4. **Cap design-review at iter 1 (not iter 2)** for non-hero routes. The cosmetic-fix-then-re-review cycle costs 2 design-reviewer + 1 implementer invocation per spec.
-5. **Skip Tdesign-1 entirely** if iter 1 returns POLISHED or NEEDS-WORK with only cosmetic fixes (move them straight to human-follow-up).
-
-### Tier 3 — aggressive
-6. **Skip the per-task reviewer agent** entirely. Implementer is the only verifier; the gate (`make check-*`) is the contract. Reviewer's value is independent correctness/security — relying on tests + gate covers ~80% of that for these spec-driven dashboards.
-7. **Batch related tasks** in single implementer invocation (e.g. T08+T09+T10 as "build the frontend regional surface" rather than 3 separate task-loops). Trades fine-grained boundaries for fewer agent spawns.
-
-### Recommendation
-Apply **Tier 1** before resuming. Estimated savings: ~40-50% per task. Tier 2 + Tier 3 are escalations if Tier 1 isn't enough.
-
-## How to resume
-
-```bash
-# Verify gate state
-make check-backend     # should be green at 1085 tests
-make check-frontend    # should be green at 527 tests
-
-# Optional: catch up the working tree by committing the 4 done specs
-# (apply Tier-1 #2 retroactively if desired before continuing)
-git add -A             # ~150 files
-# ... split into per-spec commits per the slug convention
-
-# Resume the chain
-# Open docs/specs/dashboard-regional/tasks.md, find next ⬜ task (T08)
-# Invoke implementer with the lean-mode protocol agreed above
-```
-
-## Lessons learned during this run
-
-- **URL collisions** between sibling specs are a real risk. Plan with `git grep '@router\.get'` BEFORE writing tasks.md. Two more potential collisions remain (`/stats/by-region` resolved by re-prefixing; brand-model + regional both touched the same test file once).
-- **Implementer agents hit ~38–40 min stream-idle timeouts** on tasks touching ≥10 files. For Tdesign tasks that span the whole UI surface, **break the boundary into chunks** (e.g. "fix charts only" + "fix route layout only") rather than asking one agent to do everything.
-- **jsdom doesn't compute SVG layout**, so Recharts axis tests need to query `.recharts-cartesian-axis-tick-value` (any axis) not `.recharts-yAxis ...`. Confirmed empirically during dashboard-brand-model Tdesign-1.
-- **TanStack Router's `stringifySearch` is router-level only** — no per-route override. `main.tsx` must wire `qss.encode` for repeated-key URL params (`?brand=BMW&brand=AUDI`). Captured in `dashboard-brand-model` notes § Tcleanup-1.
-- **Design-reviewer's "POLISHED" verdict is rare** at iter 1 against production data — there's always something. Cap at iter 2 + accept human-follow-up is the right protocol; a 3rd iter is diminishing returns.
-- **Skill collision on the name `loop`** — `Skill({skill:"loop"})` routes to the generic recurring-task skill, not the project's `/loop`. Orchestrate manually via Agent tool (memory `feedback_loop_skill_collision.md`).
+- **URL collisions** between sibling specs are real. Plan with `git grep '@router\.get'` before tasks.md.
+- **Implementer agents hit ~38–40 min stream-idle timeouts** on >10-file tasks. Break Tdesign tasks into chunks.
+- **jsdom doesn't compute SVG layout**, so Recharts axis tests need `.recharts-cartesian-axis-tick-value` (any axis); jsdom strips inter-word whitespace from multi-tspan text — normalise via `replace(/\s+/g, "")`.
+- **TanStack Router `stringifySearch`** is router-level only. `main.tsx` must wire `qss.encode` for repeated-key URL params.
+- **Skill collision** on the name `loop` — orchestrate manually via Agent tool.
+- **Coverage runs** dominate per-task gate time. Lean-mode Tier 1 #4 moves them to end-of-spec only.
+- **Vendor sources can 404**. Always allow a fallback per REQ — captured in dashboard-regional T08 (AlgimantasZilinskas → seporaitis/lt-geojson swap, license caption follow-up).
