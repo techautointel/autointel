@@ -449,6 +449,37 @@ AGE_BUCKETS_ORDER: tuple[str, ...] = (
 )
 
 
+def _age_bucket_case_expr() -> Any:
+    """Single source of truth for the REQ-6 age-bucket SQL projection.
+
+    Returns a SQLAlchemy ``case(...)`` expression that maps each row's
+    ``vehicle_age_years`` to the corresponding label from
+    :data:`AGE_BUCKETS_ORDER`. NULL ``vehicle_age_years`` falls into the
+    ``else_="unknown"`` arm because no value-comparison WHEN matches NULL
+    under SQL three-valued logic.
+
+    Extracted for ``dashboard-age-mileage`` T08 so :func:`stats_by_age`,
+    :func:`stats_age_mileage_matrix` and :func:`stats_avg_mileage_by_age`
+    share one CASE ladder — the bucket labels and boundaries are
+    load-bearing across multiple endpoints and a drift here would silently
+    re-bucket rows for one endpoint but not the others.
+
+    The label is appended by the caller (``.label("age_bucket")``) so the
+    helper composes cleanly into ``SELECT ... GROUP BY`` clauses without
+    forcing a particular column alias on every call site.
+    """
+
+    return case(
+        (VehicleSnapshot.vehicle_age_years < 3, "<3 yrs"),
+        (VehicleSnapshot.vehicle_age_years <= 5, "3-5"),
+        (VehicleSnapshot.vehicle_age_years <= 10, "6-10"),
+        (VehicleSnapshot.vehicle_age_years <= 15, "11-15"),
+        (VehicleSnapshot.vehicle_age_years <= 20, "16-20"),
+        (VehicleSnapshot.vehicle_age_years > 20, ">20"),
+        else_="unknown",
+    )
+
+
 # ``dashboard-age-mileage`` REQ-3 fixed mileage bucket order — load-bearing:
 # the response items list for ``/stats/by-mileage`` MUST always be 7
 # entries in this exact order, including zero-count buckets. The matrix
@@ -527,16 +558,11 @@ async def stats_by_age(
     # Project each row to its bucket label via a single CASE expression.
     # NULL ``vehicle_age_years`` falls into the ``else_="unknown"`` arm
     # because no WHEN matches NULL (SQL three-valued logic: NULL < 3 is
-    # NULL, never True).
-    bucket_expr = case(
-        (VehicleSnapshot.vehicle_age_years < 3, "<3 yrs"),
-        (VehicleSnapshot.vehicle_age_years <= 5, "3-5"),
-        (VehicleSnapshot.vehicle_age_years <= 10, "6-10"),
-        (VehicleSnapshot.vehicle_age_years <= 15, "11-15"),
-        (VehicleSnapshot.vehicle_age_years <= 20, "16-20"),
-        (VehicleSnapshot.vehicle_age_years > 20, ">20"),
-        else_="unknown",
-    ).label("age_bucket")
+    # NULL, never True). The CASE ladder is shared with
+    # :func:`stats_age_mileage_matrix` and :func:`stats_avg_mileage_by_age`
+    # via :func:`_age_bucket_case_expr` so the bucket boundaries cannot
+    # drift across endpoints.
+    bucket_expr = _age_bucket_case_expr().label("age_bucket")
 
     row_count_col = func.count().label("row_count")
     stmt = (
@@ -2270,9 +2296,10 @@ async def stats_by_mileage(
 # (NULL falls through to ``else_="unknown"`` because no value-comparison
 # WHEN matches NULL under SQL three-valued logic).
 #
-# Note: T08 of this spec is where the shared ``_age_bucket_case_expr()``
-# helper extraction lives — DO NOT extract it here; duplicate the case
-# expression inline so T08 has scope to refactor.
+# Note: T08 of this spec extracted the shared ``_age_bucket_case_expr()``
+# helper next to :data:`AGE_BUCKETS_ORDER`; this function and
+# :func:`stats_by_age` / :func:`stats_avg_mileage_by_age` all consume it
+# so the bucket boundaries cannot drift across endpoints.
 
 
 # Inner mileage axis for the matrix — 6 KNOWN labels (no ``"Unknown"``).
@@ -2318,18 +2345,10 @@ async def stats_age_mileage_matrix(
     ``vehicle_snapshots``.
     """
 
-    # Age bucket projection — mirrors :func:`stats_by_age` verbatim. T08
-    # of this spec is where the shared helper extraction lives; DO NOT
-    # extract here.
-    age_bucket_expr = case(
-        (VehicleSnapshot.vehicle_age_years < 3, "<3 yrs"),
-        (VehicleSnapshot.vehicle_age_years <= 5, "3-5"),
-        (VehicleSnapshot.vehicle_age_years <= 10, "6-10"),
-        (VehicleSnapshot.vehicle_age_years <= 15, "11-15"),
-        (VehicleSnapshot.vehicle_age_years <= 20, "16-20"),
-        (VehicleSnapshot.vehicle_age_years > 20, ">20"),
-        else_="unknown",
-    ).label("age_bucket")
+    # Age bucket projection — shared with :func:`stats_by_age` and
+    # :func:`stats_avg_mileage_by_age` via :func:`_age_bucket_case_expr`
+    # so the bucket boundaries cannot drift across endpoints.
+    age_bucket_expr = _age_bucket_case_expr().label("age_bucket")
 
     # Mileage bucket projection — mirrors :func:`stats_by_mileage` minus
     # the ``rida.is_(None)`` WHEN (NULL is filtered out at the WHERE
@@ -2464,12 +2483,102 @@ async def stats_by_body_type(
     return items
 
 
+# ---------------------------------------------------------------------------
+# dashboard-age-mileage T08 — /stats/avg-mileage-by-age (REQ-6).
+# ---------------------------------------------------------------------------
+#
+# Per-age-bucket mean of ``RIDA`` (km), with a companion ``count_with_rida``
+# field reporting the number of contributing rows so clients can spot
+# statistically thin buckets. SQL ``AVG(RIDA)`` and ``COUNT(RIDA)`` both
+# IGNORE NULL by definition (3VL: aggregate functions skip NULL inputs),
+# which matches REQ-6's "exclude NULL ``RIDA`` from the mean" semantics
+# without an explicit WHERE filter — keeping the response shape stable
+# (every age bucket still appears, possibly with ``count_with_rida=0``)
+# instead of dropping rows whose age bucket has only NULL-RIDA members.
+#
+# Round-trip: one ``SELECT age_bucket, AVG(RIDA), COUNT(RIDA) FROM
+# vehicle_snapshots WHERE snapshot_date = :d GROUP BY age_bucket`` query.
+# Post-fills the AGE_BUCKETS_ORDER 7-label list in Python so zero-count
+# buckets carry ``avg_rida_km=None`` (REQ-6 acceptance) — same stable-list
+# shape as :func:`stats_by_age`.
+
+
+async def stats_avg_mileage_by_age(
+    session: AsyncSession,
+    snapshot_date: date,
+) -> list[dict[str, Any]]:
+    """Per-age-bucket mean ``RIDA`` (km) for ``snapshot_date`` (REQ-6).
+
+    Returns a list of dicts ``{"age_bucket": str, "avg_rida_km": float |
+    None, "count_with_rida": int}`` of length EXACTLY 7, in
+    :data:`AGE_BUCKETS_ORDER` order — INCLUDING zero-count buckets, where
+    ``avg_rida_km`` is ``None`` and ``count_with_rida`` is ``0``.
+
+    Semantics:
+
+    * ``avg_rida_km`` = SQL ``AVG(RIDA)`` over rows in this age bucket
+      with non-NULL ``RIDA``; ``None`` when no contributing rows.
+    * ``count_with_rida`` = SQL ``COUNT(RIDA)``; both NULL ``RIDA`` rows
+      and rows in age buckets with no non-NULL ``RIDA`` produce zero.
+
+    Age-bucket projection shares :func:`_age_bucket_case_expr` with
+    :func:`stats_by_age` and :func:`stats_age_mileage_matrix` so the
+    bucket boundaries cannot drift across endpoints.
+
+    Single round-trip: one ``SELECT age_bucket, AVG(RIDA), COUNT(RIDA)
+    ... GROUP BY age_bucket`` query against ``vehicle_snapshots``.
+    """
+
+    bucket_expr = _age_bucket_case_expr().label("age_bucket")
+    # ``func.avg(RIDA)`` and ``func.count(RIDA)`` both IGNORE NULL inputs
+    # at the SQL level — that's the REQ-6 contract, no WHERE filter
+    # needed. The returned avg type is float | None depending on whether
+    # the bucket had any non-NULL RIDA rows.
+    avg_col = func.avg(VehicleSnapshot.rida).label("avg_rida_km")
+    count_col = func.count(VehicleSnapshot.rida).label("count_with_rida")
+
+    stmt = (
+        select(bucket_expr, avg_col, count_col)
+        .where(VehicleSnapshot.snapshot_date == snapshot_date)
+        .group_by(bucket_expr)
+    )
+
+    result = await session.execute(stmt)
+    aggregates: dict[str, tuple[float | None, int]] = dict.fromkeys(
+        AGE_BUCKETS_ORDER, (None, 0)
+    )
+    for row in result.all():
+        # Defensive: only populate keys that match the spec's fixed labels.
+        # If the CASE expression ever drifts out of sync with
+        # AGE_BUCKETS_ORDER we'd silently lose rows; ignore unknown labels
+        # here so the response keeps its stable 7-entry shape.
+        if row.age_bucket not in aggregates:
+            continue
+        count = int(row.count_with_rida or 0)
+        avg: float | None
+        if row.avg_rida_km is not None and count > 0:
+            avg = float(row.avg_rida_km)
+        else:
+            avg = None
+        aggregates[row.age_bucket] = (avg, count)
+
+    return [
+        {
+            "age_bucket": label,
+            "avg_rida_km": aggregates[label][0],
+            "count_with_rida": aggregates[label][1],
+        }
+        for label in AGE_BUCKETS_ORDER
+    ]
+
+
 __all__ = [
     "AGE_BUCKETS_ORDER",
     "CO2_BIN_LABELS",
     "HIGH_MILEAGE_THRESHOLD_KM",
     "MILEAGE_BUCKETS_ORDER",
     "stats_age_mileage_matrix",
+    "stats_avg_mileage_by_age",
     "stats_by_age",
     "stats_by_body_type",
     "stats_by_category",

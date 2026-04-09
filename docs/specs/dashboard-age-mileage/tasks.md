@@ -255,7 +255,7 @@
 
 ## T08 — Backend: `/stats/avg-mileage-by-age`
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/stats.py`
   - `backend/app/modules/vehicles/routes.py`
@@ -279,6 +279,19 @@
     the existing `stats_by_age` (extract a private
     `_age_bucket_case_expr()` helper to avoid duplication).
   - Mount `GET /stats/avg-mileage-by-age` in `routes.py`.
+
+### T08 notes
+
+- Shipped `stats_avg_mileage_by_age` + mounted `GET /stats/avg-mileage-by-age`.
+  Single `GROUP BY age_bucket` using `func.avg(RIDA)` / `func.count(RIDA)` —
+  both ignore NULL inputs by SQL definition (REQ-6 "exclude NULL RIDA"
+  contract holds without an extra WHERE filter).
+- Extracted `_age_bucket_case_expr()` next to `AGE_BUCKETS_ORDER`; refactored
+  `stats_by_age` AND `stats_age_mileage_matrix` to consume it (the matrix
+  had a "DO NOT extract here; T08 will refactor" comment that this task
+  fulfilled). Existing `tests/modules/vehicles/test_stats.py` (16 tests) +
+  full `test_age_mileage_stats.py` (18 tests) all green — no behaviour drift.
+- 2 new tests (populated + empty-DB-404), both green. Attempts: 1.
 
 ## T09 — Backend: `/stats/high-mileage-segments` (top 20 by `RIDA > 200000`)
 

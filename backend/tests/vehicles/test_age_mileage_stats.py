@@ -1128,3 +1128,162 @@ async def test_stats_by_body_type_empty_db_returns_404(
     response = await http_client.get(_STATS_BY_BODY_TYPE)
     assert response.status_code == 404, response.text
     assert response.json() == {"detail": "no snapshots ingested yet"}
+
+
+# ---------------------------------------------------------------------------
+# T08 — ``/stats/avg-mileage-by-age`` populated + empty-DB tests (REQ-6).
+# ---------------------------------------------------------------------------
+#
+# The populated test asserts:
+#   * 7 items in :data:`AGE_BUCKETS_ORDER` order, INCLUDING zero-count
+#     buckets (``avg_rida_km=None``, ``count_with_rida=0``).
+#   * Each ``avg_rida_km`` matches a Python-computed reference (mean over
+#     non-NULL ``RIDA`` rows in that bucket — fixture rows where ``RIDA``
+#     is NULL are excluded from the mean and from ``count_with_rida``,
+#     mirroring SQL ``AVG(RIDA)`` / ``COUNT(RIDA)`` semantics).
+#   * ``count_with_rida`` is the number of contributing rows.
+#   * ``avg_rida_km`` is ``None`` when ``count_with_rida == 0``.
+#
+# Age derivation mirrors :func:`services.derive_age_metrics` exactly:
+# tier 1 = ``GAMYBOS_METAI``, tier 2 = ``PIRM_REG_DATA``, tier 3 =
+# ``PIRM_REG_DATA_LT``, else NULL → ``"unknown"`` bucket. Snapshot pinned
+# to 2026-01-01 so ``snapshot.year - source_year`` is deterministic.
+
+_STATS_AVG_MILEAGE_BY_AGE = f"{_API}/vehicles/stats/avg-mileage-by-age"
+
+
+def _expected_avg_mileage_by_age_from_fixture() -> dict[str, tuple[float | None, int]]:
+    """Compute per-age-bucket ``(avg_rida_km, count_with_rida)`` from the fixture.
+
+    Pure-stdlib oracle — runs without a DB so the populated test asserts
+    that the SQL helper's ``AVG(RIDA) / COUNT(RIDA) GROUP BY age_bucket``
+    is byte-identical to a Python mean+count over the column. Mirrors
+    :func:`app.modules.vehicles.services.derive_age_metrics` for the age
+    fallback ladder so the oracle stays in lockstep with the ingestion
+    code path.
+    """
+
+    import csv
+    from collections import defaultdict
+
+    snap_year = _SNAPSHOT_YEAR
+
+    def _bucket(age: int | None) -> str:
+        if age is None:
+            return "unknown"
+        if age < 3:
+            return "<3 yrs"
+        if age <= 5:
+            return "3-5"
+        if age <= 10:
+            return "6-10"
+        if age <= 15:
+            return "11-15"
+        if age <= 20:
+            return "16-20"
+        return ">20"
+
+    ridas: dict[str, list[int]] = defaultdict(list)
+    # Pre-seed every bucket so zero-count buckets show up in the oracle
+    # with an empty list (the populated assertion requires ALL 7 bucket
+    # keys to be present).
+    from app.modules.vehicles.stats import AGE_BUCKETS_ORDER
+
+    for label in AGE_BUCKETS_ORDER:
+        ridas[label] = []
+
+    with _FIXTURE_PATH.open(newline="", encoding="utf-8") as fh:
+        reader = csv.DictReader(fh)
+        for row in reader:
+            gm = row["GAMYBOS_METAI"].strip()
+            pr = row["PIRM_REG_DATA"].strip()
+            prl = row["PIRM_REG_DATA_LT"].strip()
+            if gm:
+                age: int | None = snap_year - int(gm)
+            elif pr:
+                age = snap_year - int(pr.split("-")[0])
+            elif prl:
+                age = snap_year - int(prl.split("-")[0])
+            else:
+                age = None
+            rida = row["RIDA"].strip()
+            if rida:
+                ridas[_bucket(age)].append(int(rida))
+
+    out: dict[str, tuple[float | None, int]] = {}
+    for label, values in ridas.items():
+        if values:
+            out[label] = (sum(values) / len(values), len(values))
+        else:
+            out[label] = (None, 0)
+    return out
+
+
+@pytest.mark.asyncio
+async def test_stats_avg_mileage_by_age_populated_returns_7_buckets_with_avg(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-6 — 7 items in :data:`AGE_BUCKETS_ORDER` order; each
+    ``avg_rida_km`` matches a Python-computed mean over non-NULL ``RIDA``
+    rows in that bucket; ``count_with_rida`` matches the contributing-row
+    count; ``avg_rida_km`` is ``None`` for zero-count buckets.
+    """
+    from app.modules.vehicles.stats import AGE_BUCKETS_ORDER
+
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _ingest_fixture(async_db_session)
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_AVG_MILEAGE_BY_AGE)
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    assert body["snapshot_date"] == "2026-01-01"
+    items = body["items"]
+
+    # Exactly 7 items in fixed AGE_BUCKETS_ORDER (REQ-6 — zero-count
+    # buckets are INCLUDED).
+    assert len(items) == 7, f"expected 7 items in AGE_BUCKETS_ORDER; got {len(items)}"
+    assert tuple(item["age_bucket"] for item in items) == AGE_BUCKETS_ORDER
+
+    expected = _expected_avg_mileage_by_age_from_fixture()
+    for item in items:
+        bucket = item["age_bucket"]
+        exp_avg, exp_count = expected[bucket]
+        assert item["count_with_rida"] == exp_count, (
+            f"{bucket}: count_with_rida expected {exp_count}, "
+            f"got {item['count_with_rida']}"
+        )
+        if exp_avg is None:
+            assert item["avg_rida_km"] is None, (
+                f"{bucket}: avg_rida_km must be None when count_with_rida=0; "
+                f"got {item['avg_rida_km']!r}"
+            )
+            assert item["count_with_rida"] == 0
+        else:
+            assert item["avg_rida_km"] is not None
+            assert item["avg_rida_km"] == pytest.approx(exp_avg), (
+                f"{bucket}: avg_rida_km expected {exp_avg}, got {item['avg_rida_km']}"
+            )
+
+    # Sanity: sum of count_with_rida across buckets equals the number of
+    # fixture rows with non-NULL RIDA (the fixture has exactly one NULL
+    # RIDA row — MITSUBISHI LANCER, row 25 — so 27 contribute).
+    assert sum(item["count_with_rida"] for item in items) == 27, (
+        "sum(count_with_rida) must equal fixture rows with non-NULL RIDA = 27"
+    )
+
+
+@pytest.mark.asyncio
+async def test_stats_avg_mileage_by_age_empty_db_returns_404(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-6 — empty-DB → 404 with byte-exact body (mirrors T04..T07)."""
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_AVG_MILEAGE_BY_AGE)
+    assert response.status_code == 404, response.text
+    assert response.json() == {"detail": "no snapshots ingested yet"}

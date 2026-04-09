@@ -2189,8 +2189,10 @@ async def get_stats_region_composition(
 
 from app.modules.vehicles.schemas import (  # noqa: E402
     AgeMileageMatrixCell,
+    AvgMileageByAgeItem,
     BucketCountItem,
     StatsAgeMileageMatrix,
+    StatsAvgMileageByAge,
     StatsByBodyType,
     StatsByFirstLtRegYear,
     StatsByMileage,
@@ -2431,6 +2433,53 @@ async def get_stats_by_body_type(
     return StatsByBodyType(
         snapshot_date=resolved,
         items=[BucketCountItem(**row) for row in rows],
+    )
+
+
+# ---------------------------------------------------------------------------
+# dashboard-age-mileage T08 — /stats/avg-mileage-by-age (REQ-6).
+# ---------------------------------------------------------------------------
+#
+# Per-age-bucket mean ``RIDA`` for the resolved snapshot. Items list is
+# ALWAYS 7 entries in :data:`stats.AGE_BUCKETS_ORDER` order — same stable
+# shape as ``/stats/by-age``, with ``avg_rida_km=None`` for buckets that
+# have no contributing rows (zero non-NULL ``RIDA``). Empty-DB-404
+# contract is identical to :func:`get_stats_age_mileage_matrix`.
+
+
+@router.get("/stats/avg-mileage-by-age", response_model=StatsAvgMileageByAge)
+async def get_stats_avg_mileage_by_age(
+    snapshot_date: date | None = None,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsAvgMileageByAge:
+    """REQ-6: per-age-bucket mean ``RIDA`` (km) for the resolved snapshot.
+
+    Returns ``{snapshot_date, items: [{age_bucket, avg_rida_km,
+    count_with_rida}, ...]}`` where items is ALWAYS 7 entries in
+    :data:`stats.AGE_BUCKETS_ORDER` order, including zero-count buckets
+    (``avg_rida_km=None``, ``count_with_rida=0``). The mean excludes NULL
+    ``RIDA`` rows (SQL ``AVG``/``COUNT`` ignore NULL by definition);
+    ``count_with_rida`` reports the contributing-row count so clients can
+    spot statistically thin buckets.
+
+    Empty-DB-404 contract: identical to :func:`get_stats_by_age` — 404
+    with body ``{"detail": "no snapshots ingested yet"}`` only when no
+    explicit ``snapshot_date`` was supplied AND no successful imports
+    exist.
+    """
+
+    resolved = await services.resolve_snapshot_date(session, snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+
+    rows = await stats.stats_avg_mileage_by_age(session, resolved)
+    return StatsAvgMileageByAge(
+        snapshot_date=resolved,
+        items=[AvgMileageByAgeItem(**row) for row in rows],
     )
 
 
