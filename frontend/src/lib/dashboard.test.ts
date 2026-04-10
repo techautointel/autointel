@@ -12,24 +12,34 @@ import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest"
 
 import { AuthNetworkError, AuthUnauthorizedError } from "./auth"
 import {
+  type AgeMileageMatrixCell,
   type AgeStatItem,
+  type AvgMileageByAgeItem,
+  type BodyTypeItem,
   type CategoryStatItem,
   type Co2BinItem,
   type Co2ByCountyItem,
   type CountyStatItem,
+  dashboardStatsAgeMileageMatrixQueryOptions,
+  dashboardStatsAvgMileageByAgeQueryOptions,
   dashboardStatsByAgeQueryOptions,
+  dashboardStatsByBodyTypeQueryOptions,
   dashboardStatsByCategoryQueryOptions,
   dashboardStatsByCountyQueryOptions,
   dashboardStatsByEmissionStandardQueryOptions,
+  dashboardStatsByFirstLtRegYearQueryOptions,
   dashboardStatsByFuelDetailQueryOptions,
   dashboardStatsByFuelQueryOptions,
+  dashboardStatsByMileageQueryOptions,
   dashboardStatsByOwnerTypeQueryOptions,
   dashboardStatsByPowertrainQueryOptions,
+  dashboardStatsByProductionYearQueryOptions,
   dashboardStatsCo2ByCountyQueryOptions,
   dashboardStatsCo2DistributionQueryOptions,
   dashboardStatsCo2TotalQueryOptions,
   dashboardStatsEuroByFuelQueryOptions,
   dashboardStatsEvAdoptionByYearQueryOptions,
+  dashboardStatsHighMileageSegmentsQueryOptions,
   dashboardStatsQueryKeyPrefix,
   dashboardStatsTotalQueryOptions,
   DashboardEmptyError,
@@ -40,38 +50,56 @@ import {
   type EuroByFuelItem,
   type EvAdoptionItem,
   fetchSnapshotPointer,
+  fetchStatsAgeMileageMatrix,
+  fetchStatsAvgMileageByAge,
   fetchStatsByAge,
+  fetchStatsByBodyType,
   fetchStatsByCategory,
   fetchStatsByCounty,
   fetchStatsByEmissionStandard,
+  fetchStatsByFirstLtRegYear,
   fetchStatsByFuel,
   fetchStatsByFuelDetail,
+  fetchStatsByMileage,
   fetchStatsByOwnerType,
   fetchStatsByPowertrain,
+  fetchStatsByProductionYear,
   fetchStatsCo2ByCounty,
   fetchStatsCo2Distribution,
   fetchStatsCo2Total,
   fetchStatsEuroByFuel,
   fetchStatsEvAdoptionByYear,
+  fetchStatsHighMileageSegments,
   fetchStatsTotal,
+  type FirstLtRegYearItem,
   type FuelDetailStatItem,
   type FuelStatItem,
+  type HighMileageSegmentItem,
   type LatestSnapshotPointer,
+  type MileageItem,
   type OwnerTypeStatItem,
   type PowertrainStatItem,
+  type ProductionYearItem,
+  type StatsAgeMileageMatrix,
+  type StatsAvgMileageByAge,
   type StatsByAge,
+  type StatsByBodyType,
   type StatsByCategory,
   type StatsByCounty,
   type StatsByEmissionStandard,
+  type StatsByFirstLtRegYear,
   type StatsByFuel,
   type StatsByFuelDetail,
+  type StatsByMileage,
   type StatsByOwnerType,
   type StatsByPowertrain,
+  type StatsByProductionYear,
   type StatsCo2ByCounty,
   type StatsCo2Distribution,
   type StatsCo2Total,
   type StatsEuroByFuel,
   type StatsEvAdoptionByYear,
+  type StatsHighMileageSegments,
   type StatsTotal,
 } from "./dashboard"
 
@@ -327,6 +355,128 @@ const endpoints: EndpointCase[] = [
       covered_vehicle_count: 8,
     },
   },
+  // dashboard-age-mileage T11 — 7 new owned endpoints. Same per-endpoint
+  // shape (200 happy / 401 / 404 / network error) covered by the parametrized
+  // assertions above. Backend Pydantic models use a shared `BucketCountItem`
+  // (`{bucket, count}`) for the four single-axis envelopes — the TS surface
+  // exposes 4 distinct interface names per the spec.
+  {
+    name: "fetchStatsByProductionYear",
+    url: "/api/v1/vehicles/stats/by-production-year",
+    fetcher: fetchStatsByProductionYear,
+    samplePayload: {
+      snapshot_date: "2026-01-01",
+      items: [
+        { bucket: "1996", count: 0 },
+        { bucket: "2010", count: 4 },
+        { bucket: "2024", count: 2 },
+        { bucket: ">30 yrs", count: 1 },
+        { bucket: "Unknown", count: 0 },
+      ],
+    },
+  },
+  {
+    name: "fetchStatsByFirstLtRegYear",
+    url: "/api/v1/vehicles/stats/by-first-lt-reg-year",
+    fetcher: fetchStatsByFirstLtRegYear,
+    samplePayload: {
+      snapshot_date: "2026-01-01",
+      items: [
+        { bucket: "1996", count: 0 },
+        { bucket: "2024", count: 5 },
+        { bucket: ">30 yrs", count: 0 },
+        { bucket: "Unknown", count: 1 },
+      ],
+    },
+  },
+  {
+    name: "fetchStatsByMileage",
+    url: "/api/v1/vehicles/stats/by-mileage",
+    fetcher: fetchStatsByMileage,
+    samplePayload: {
+      snapshot_date: "2026-01-01",
+      items: [
+        { bucket: "<50k", count: 1 },
+        { bucket: "50-100k", count: 2 },
+        { bucket: "100-200k", count: 4 },
+        { bucket: "200-300k", count: 2 },
+        { bucket: "300-500k", count: 1 },
+        { bucket: ">500k", count: 0 },
+        { bucket: "Unknown", count: 0 },
+      ],
+    },
+  },
+  {
+    name: "fetchStatsAgeMileageMatrix",
+    url: "/api/v1/vehicles/stats/age-mileage-matrix",
+    fetcher: fetchStatsAgeMileageMatrix,
+    samplePayload: {
+      snapshot_date: "2026-01-01",
+      // 7×7 = 49 cells on the wire (rectangular Cartesian product).
+      // Sample includes one non-zero cell + a couple of zero cells.
+      items: [
+        { age_bucket: "<3 yrs", mileage_bucket: "<50k", count: 1 },
+        { age_bucket: "<3 yrs", mileage_bucket: "50-100k", count: 0 },
+        { age_bucket: "6-10", mileage_bucket: "100-200k", count: 3 },
+        { age_bucket: "unknown", mileage_bucket: "Unknown", count: 0 },
+      ],
+    },
+  },
+  {
+    name: "fetchStatsByBodyType",
+    url: "/api/v1/vehicles/stats/by-body-type",
+    fetcher: fetchStatsByBodyType,
+    samplePayload: {
+      snapshot_date: "2026-01-01",
+      items: [
+        { bucket: "Sedan", count: 7 },
+        { bucket: "Hatchback", count: 3 },
+        { bucket: "Other", count: 1 },
+        { bucket: "Unknown", count: 0 },
+      ],
+    },
+  },
+  {
+    name: "fetchStatsAvgMileageByAge",
+    url: "/api/v1/vehicles/stats/avg-mileage-by-age",
+    fetcher: fetchStatsAvgMileageByAge,
+    samplePayload: {
+      snapshot_date: "2026-01-01",
+      items: [
+        { age_bucket: "<3 yrs", avg_rida_km: 12000.0, count_with_rida: 2 },
+        { age_bucket: "3-5", avg_rida_km: 45000.0, count_with_rida: 4 },
+        { age_bucket: "6-10", avg_rida_km: 130000.0, count_with_rida: 8 },
+        { age_bucket: "11-15", avg_rida_km: null, count_with_rida: 0 },
+        { age_bucket: "16-20", avg_rida_km: null, count_with_rida: 0 },
+        { age_bucket: ">20", avg_rida_km: null, count_with_rida: 0 },
+        { age_bucket: "unknown", avg_rida_km: null, count_with_rida: 0 },
+      ],
+    },
+  },
+  {
+    name: "fetchStatsHighMileageSegments",
+    url: "/api/v1/vehicles/stats/high-mileage-segments",
+    fetcher: fetchStatsHighMileageSegments,
+    samplePayload: {
+      snapshot_date: "2026-01-01",
+      items: [
+        {
+          marke: "TOYOTA",
+          komercinis_pav: "Avensis",
+          count_high_mileage: 3,
+          avg_rida_km: 250000.0,
+          avg_age_years: 12.5,
+        },
+        {
+          marke: "VOLVO",
+          komercinis_pav: "V70",
+          count_high_mileage: 1,
+          avg_rida_km: 220000.0,
+          avg_age_years: null,
+        },
+      ],
+    },
+  },
 ]
 
 describe.each(endpoints)("$name()", ({ url, fetcher, samplePayload }) => {
@@ -534,6 +684,49 @@ describe("stats *QueryOptions() factories", () => {
       expectedKey: ["vehicles", "stats", "co2-total"],
       expectedUrl: "/api/v1/vehicles/stats/co2-total",
     },
+    // dashboard-age-mileage T11 — 7 new owned factories.
+    {
+      name: "dashboardStatsByProductionYearQueryOptions",
+      factory: dashboardStatsByProductionYearQueryOptions,
+      expectedKey: ["vehicles", "stats", "by-production-year"],
+      expectedUrl: "/api/v1/vehicles/stats/by-production-year",
+    },
+    {
+      name: "dashboardStatsByFirstLtRegYearQueryOptions",
+      factory: dashboardStatsByFirstLtRegYearQueryOptions,
+      expectedKey: ["vehicles", "stats", "by-first-lt-reg-year"],
+      expectedUrl: "/api/v1/vehicles/stats/by-first-lt-reg-year",
+    },
+    {
+      name: "dashboardStatsByMileageQueryOptions",
+      factory: dashboardStatsByMileageQueryOptions,
+      expectedKey: ["vehicles", "stats", "by-mileage"],
+      expectedUrl: "/api/v1/vehicles/stats/by-mileage",
+    },
+    {
+      name: "dashboardStatsAgeMileageMatrixQueryOptions",
+      factory: dashboardStatsAgeMileageMatrixQueryOptions,
+      expectedKey: ["vehicles", "stats", "age-mileage-matrix"],
+      expectedUrl: "/api/v1/vehicles/stats/age-mileage-matrix",
+    },
+    {
+      name: "dashboardStatsByBodyTypeQueryOptions",
+      factory: dashboardStatsByBodyTypeQueryOptions,
+      expectedKey: ["vehicles", "stats", "by-body-type"],
+      expectedUrl: "/api/v1/vehicles/stats/by-body-type",
+    },
+    {
+      name: "dashboardStatsAvgMileageByAgeQueryOptions",
+      factory: dashboardStatsAvgMileageByAgeQueryOptions,
+      expectedKey: ["vehicles", "stats", "avg-mileage-by-age"],
+      expectedUrl: "/api/v1/vehicles/stats/avg-mileage-by-age",
+    },
+    {
+      name: "dashboardStatsHighMileageSegmentsQueryOptions",
+      factory: dashboardStatsHighMileageSegmentsQueryOptions,
+      expectedKey: ["vehicles", "stats", "high-mileage-segments"],
+      expectedUrl: "/api/v1/vehicles/stats/high-mileage-segments",
+    },
   ]
 
   it.each(cases)(
@@ -630,6 +823,18 @@ describe("public type surface", () => {
     expectTypeOf(fetchStatsCo2ByCounty).returns.resolves.toEqualTypeOf<StatsCo2ByCounty>()
     expectTypeOf(fetchStatsEuroByFuel).returns.resolves.toEqualTypeOf<StatsEuroByFuel>()
     expectTypeOf(fetchStatsCo2Total).returns.resolves.toEqualTypeOf<StatsCo2Total>()
+    // dashboard-age-mileage T11 — 7 new owned fetchers.
+    expectTypeOf(fetchStatsByProductionYear).returns.resolves.toEqualTypeOf<StatsByProductionYear>()
+    expectTypeOf(
+      fetchStatsByFirstLtRegYear,
+    ).returns.resolves.toEqualTypeOf<StatsByFirstLtRegYear>()
+    expectTypeOf(fetchStatsByMileage).returns.resolves.toEqualTypeOf<StatsByMileage>()
+    expectTypeOf(fetchStatsAgeMileageMatrix).returns.resolves.toEqualTypeOf<StatsAgeMileageMatrix>()
+    expectTypeOf(fetchStatsByBodyType).returns.resolves.toEqualTypeOf<StatsByBodyType>()
+    expectTypeOf(fetchStatsAvgMileageByAge).returns.resolves.toEqualTypeOf<StatsAvgMileageByAge>()
+    expectTypeOf(
+      fetchStatsHighMileageSegments,
+    ).returns.resolves.toEqualTypeOf<StatsHighMileageSegments>()
   })
 
   it("item-row interfaces match the documented snake_case wire shape", () => {
@@ -685,6 +890,28 @@ describe("public type surface", () => {
       active_vehicle_count: 11,
       covered_vehicle_count: 8,
     }
+    // dashboard-age-mileage T11 — 7 new owned item shapes.
+    const productionYear: ProductionYearItem = { bucket: "2010", count: 4 }
+    const firstLtRegYear: FirstLtRegYearItem = { bucket: "2024", count: 5 }
+    const mileage: MileageItem = { bucket: "100-200k", count: 4 }
+    const matrixCell: AgeMileageMatrixCell = {
+      age_bucket: "6-10",
+      mileage_bucket: "100-200k",
+      count: 3,
+    }
+    const bodyType: BodyTypeItem = { bucket: "Sedan", count: 7 }
+    const avgMileageByAge: AvgMileageByAgeItem = {
+      age_bucket: "6-10",
+      avg_rida_km: 130000.0,
+      count_with_rida: 8,
+    }
+    const highMileage: HighMileageSegmentItem = {
+      marke: "TOYOTA",
+      komercinis_pav: "Avensis",
+      count_high_mileage: 3,
+      avg_rida_km: 250000.0,
+      avg_age_years: 12.5,
+    }
 
     expect(cat.kategorija_klase_code).toBe("M1")
     expect(fuel.fuel_category).toBe("diesel")
@@ -699,6 +926,15 @@ describe("public type surface", () => {
     expect(co2County.apskritis_code).toBe("VIL")
     expect(euroByFuel.emission_standard).toBe("Euro 6")
     expect(co2Total.total_co2_tonnes_per_km).toBe(0.0)
+    expect(productionYear.bucket).toBe("2010")
+    expect(firstLtRegYear.bucket).toBe("2024")
+    expect(mileage.bucket).toBe("100-200k")
+    expect(matrixCell.age_bucket).toBe("6-10")
+    expect(matrixCell.mileage_bucket).toBe("100-200k")
+    expect(bodyType.bucket).toBe("Sedan")
+    expect(avgMileageByAge.avg_rida_km).toBe(130000.0)
+    expect(highMileage.marke).toBe("TOYOTA")
+    expect(highMileage.avg_age_years).toBe(12.5)
   })
 })
 

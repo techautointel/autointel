@@ -368,7 +368,7 @@
 
 ## T11 — Frontend: extend `lib/dashboard.ts` with 7 query options + types
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/lib/dashboard.ts`
   - `frontend/src/lib/dashboard.test.ts`
@@ -397,6 +397,19 @@
   - DO NOT change the existing `dashboardStatsQueryKeyPrefix` — both
     dashboards share `["vehicles", "stats"]` so the Retry button
     prefix-invalidates both.
+
+### T11 notes
+
+- Appended 14 type interfaces + 7 fetchers + 7 `*QueryOptions()` factories
+  to `lib/dashboard.ts` after the dashboard-fuel-emissions block; preserved
+  append-only ordering. Backend Pydantic uses a single shared
+  `BucketCountItem` for the four `{bucket, count}` envelopes — exposed 4
+  distinct TS interface names (`ProductionYearItem`, `FirstLtRegYearItem`,
+  `MileageItem`, `BodyTypeItem`) per the spec for consumption-site clarity.
+- Extended the parametrized `endpoints` table + the `*QueryOptions` cases
+  in `dashboard.test.ts`; reused the existing 200/401/404/network coverage
+  loop so each new endpoint gets 5 assertions for free (43 new tests, all
+  green; 146 total). Scoped gate green (vitest + eslint + tsc). Attempts: 1.
 
 ## T12 — Frontend: 6 chart widget components (5 Recharts + 1 segment table)
 

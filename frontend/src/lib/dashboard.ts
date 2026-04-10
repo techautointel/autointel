@@ -708,3 +708,305 @@ export function dashboardStatsCo2TotalQueryOptions() {
     retry: dashboardRetry,
   })
 }
+
+// ---------------------------------------------------------------------------
+// dashboard-age-mileage T11 — 7 new owned endpoints. Append-only on this
+// file per the parallel-edit hot-spot rule (see notes.md): never reorder or
+// modify the sibling-owned exports above. Each new factory:
+//
+//   - reuses `dashboardStatsQueryKeyPrefix` (so the existing Retry button
+//     invalidates them via prefix-match);
+//   - pins `staleTime: 30_000` (matches the rest of the dashboard surface);
+//   - uses `dashboardRetry` (no retry on 401 / 404).
+//
+// Throws `DashboardUnauthorizedError` on 401, `DashboardNetworkError` on
+// network failure, `DashboardEmptyError` on 404 — reuses the helpers above.
+//
+// Backend Pydantic uses a single shared `BucketCountItem` (`{bucket, count}`)
+// for the four single-axis envelopes (production-year, first-LT-reg-year,
+// by-mileage, by-body-type). We expose four distinct TS interface names per
+// the spec — they are structurally identical but carry per-domain semantics
+// at the consumption site (T12 chart components).
+// ---------------------------------------------------------------------------
+
+// -- Types: response shapes (mirror backend Pydantic models verbatim) -------
+
+/**
+ * Row in `StatsByProductionYear.items` (REQ-1). The `bucket` string IS the
+ * semantic identifier — one of 33 stable labels: 31 individual production-
+ * year buckets within the 30-year cap window, plus `">30 yrs"` (rolling up
+ * older vehicles) and `"Unknown"` (NULL `GAMYBOS_METAI`). Zero-count buckets
+ * ARE included so the bar chart is deterministic.
+ */
+export interface ProductionYearItem {
+  bucket: string
+  count: number
+}
+
+/** `GET /api/v1/vehicles/stats/by-production-year` 200 body. */
+export interface StatsByProductionYear {
+  snapshot_date: string
+  items: ProductionYearItem[]
+}
+
+/**
+ * Row in `StatsByFirstLtRegYear.items` (REQ-2). Same 33-label sequence as
+ * `ProductionYearItem`, but bucketing on `PIRM_REG_DATA_LT` (year of first
+ * Lithuanian registration) instead of `GAMYBOS_METAI`. The two endpoints'
+ * buckets diverge for re-registered vehicles (e.g. produced 2010, first
+ * LT-registered 2024 → `"2010"` for REQ-1 vs `"2024"` here).
+ */
+export interface FirstLtRegYearItem {
+  bucket: string
+  count: number
+}
+
+/** `GET /api/v1/vehicles/stats/by-first-lt-reg-year` 200 body. */
+export interface StatsByFirstLtRegYear {
+  snapshot_date: string
+  items: FirstLtRegYearItem[]
+}
+
+/**
+ * Row in `StatsByMileage.items` (REQ-3). `bucket` is one of the FIXED 7
+ * `MILEAGE_BUCKETS_ORDER` labels: `<50k`, `50-100k`, `100-200k`, `200-300k`,
+ * `300-500k`, `>500k`, `Unknown`. Zero-count buckets ARE included.
+ */
+export interface MileageItem {
+  bucket: string
+  count: number
+}
+
+/**
+ * `GET /api/v1/vehicles/stats/by-mileage` 200 body. `items` is ALWAYS 7
+ * elements in the FIXED `MILEAGE_BUCKETS_ORDER` order, including zero-count
+ * buckets — same stability rule as `StatsByAge`.
+ */
+export interface StatsByMileage {
+  snapshot_date: string
+  items: MileageItem[]
+}
+
+/**
+ * One cell in `StatsAgeMileageMatrix.items` (REQ-4). Two-axis aggregate:
+ * `age_bucket` is one of the 7 `AGE_BUCKETS_ORDER` labels, `mileage_bucket`
+ * is one of the 7 `MILEAGE_BUCKETS_ORDER` labels. Backend emits the
+ * rectangular Cartesian product (7 × 7 = 49 cells on the wire) including
+ * zero-count cells.
+ */
+export interface AgeMileageMatrixCell {
+  age_bucket: string
+  mileage_bucket: string
+  count: number
+}
+
+/**
+ * `GET /api/v1/vehicles/stats/age-mileage-matrix` 200 body. The frontend
+ * may project the 49-cell wire shape onto a 7×6 visual grid per spec REQ-4
+ * (e.g. omitting an `Unknown × Unknown` cell) — that projection lives in
+ * T13's `<AgeMileageMatrix>` component, NOT here.
+ */
+export interface StatsAgeMileageMatrix {
+  snapshot_date: string
+  items: AgeMileageMatrixCell[]
+}
+
+/**
+ * Row in `StatsByBodyType.items` (REQ-5). Up to 10 items: top-8 body types
+ * by count, an `"Other"` rollup of the remaining body types, and an
+ * `"Unknown"` bucket for NULL `keb_pavadinimas_id` (only emitted when its
+ * count > 0).
+ */
+export interface BodyTypeItem {
+  bucket: string
+  count: number
+}
+
+/** `GET /api/v1/vehicles/stats/by-body-type` 200 body. */
+export interface StatsByBodyType {
+  snapshot_date: string
+  items: BodyTypeItem[]
+}
+
+/**
+ * Row in `StatsAvgMileageByAge.items` (REQ-6). `avg_rida_km` is the SQL
+ * `AVG(RIDA)` over rows in this age bucket with non-NULL `RIDA` — `null`
+ * when `count_with_rida == 0`. `count_with_rida` lets clients flag
+ * statistically thin buckets at the consumption site.
+ */
+export interface AvgMileageByAgeItem {
+  age_bucket: string
+  avg_rida_km: number | null
+  count_with_rida: number
+}
+
+/**
+ * `GET /api/v1/vehicles/stats/avg-mileage-by-age` 200 body. `items` is
+ * ALWAYS 7 elements in the FIXED `AGE_BUCKETS_ORDER` order, including
+ * zero-count buckets (`avg_rida_km=null`) — same stability rule as
+ * `StatsByAge`.
+ */
+export interface StatsAvgMileageByAge {
+  snapshot_date: string
+  items: AvgMileageByAgeItem[]
+}
+
+/**
+ * Row in `StatsHighMileageSegments.items` (REQ-7). Aggregate over rows
+ * where `RIDA > HIGH_MILEAGE_THRESHOLD_KM` (200_000), grouped by `(marke,
+ * komercinis_pav)`. `avg_*` fields are computed within the filtered subset
+ * only; `avg_age_years` is `null` when every contributing row has NULL
+ * `vehicle_age_years`.
+ */
+export interface HighMileageSegmentItem {
+  marke: string
+  komercinis_pav: string
+  count_high_mileage: number
+  avg_rida_km: number
+  avg_age_years: number | null
+}
+
+/**
+ * `GET /api/v1/vehicles/stats/high-mileage-segments` 200 body. Top-20
+ * `(marke, komercinis_pav)` segments by `count_high_mileage` (descending),
+ * tie-broken by `marke` then `komercinis_pav` ascending.
+ */
+export interface StatsHighMileageSegments {
+  snapshot_date: string
+  items: HighMileageSegmentItem[]
+}
+
+// -- Endpoint URL constants --------------------------------------------------
+
+const URL_STATS_BY_PRODUCTION_YEAR = "/api/v1/vehicles/stats/by-production-year"
+const URL_STATS_BY_FIRST_LT_REG_YEAR = "/api/v1/vehicles/stats/by-first-lt-reg-year"
+const URL_STATS_BY_MILEAGE = "/api/v1/vehicles/stats/by-mileage"
+const URL_STATS_AGE_MILEAGE_MATRIX = "/api/v1/vehicles/stats/age-mileage-matrix"
+const URL_STATS_BY_BODY_TYPE = "/api/v1/vehicles/stats/by-body-type"
+const URL_STATS_AVG_MILEAGE_BY_AGE = "/api/v1/vehicles/stats/avg-mileage-by-age"
+const URL_STATS_HIGH_MILEAGE_SEGMENTS = "/api/v1/vehicles/stats/high-mileage-segments"
+
+// -- Public fetch functions --------------------------------------------------
+
+export async function fetchStatsByProductionYear(): Promise<StatsByProductionYear> {
+  return fetchJson<StatsByProductionYear>(URL_STATS_BY_PRODUCTION_YEAR)
+}
+
+export async function fetchStatsByFirstLtRegYear(): Promise<StatsByFirstLtRegYear> {
+  return fetchJson<StatsByFirstLtRegYear>(URL_STATS_BY_FIRST_LT_REG_YEAR)
+}
+
+export async function fetchStatsByMileage(): Promise<StatsByMileage> {
+  return fetchJson<StatsByMileage>(URL_STATS_BY_MILEAGE)
+}
+
+export async function fetchStatsAgeMileageMatrix(): Promise<StatsAgeMileageMatrix> {
+  return fetchJson<StatsAgeMileageMatrix>(URL_STATS_AGE_MILEAGE_MATRIX)
+}
+
+export async function fetchStatsByBodyType(): Promise<StatsByBodyType> {
+  return fetchJson<StatsByBodyType>(URL_STATS_BY_BODY_TYPE)
+}
+
+export async function fetchStatsAvgMileageByAge(): Promise<StatsAvgMileageByAge> {
+  return fetchJson<StatsAvgMileageByAge>(URL_STATS_AVG_MILEAGE_BY_AGE)
+}
+
+export async function fetchStatsHighMileageSegments(): Promise<StatsHighMileageSegments> {
+  return fetchJson<StatsHighMileageSegments>(URL_STATS_HIGH_MILEAGE_SEGMENTS)
+}
+
+// -- Cache-key constants -----------------------------------------------------
+
+const dashboardStatsByProductionYearQueryKey = [
+  "vehicles",
+  "stats",
+  "by-production-year",
+] as const
+const dashboardStatsByFirstLtRegYearQueryKey = [
+  "vehicles",
+  "stats",
+  "by-first-lt-reg-year",
+] as const
+const dashboardStatsByMileageQueryKey = ["vehicles", "stats", "by-mileage"] as const
+const dashboardStatsAgeMileageMatrixQueryKey = [
+  "vehicles",
+  "stats",
+  "age-mileage-matrix",
+] as const
+const dashboardStatsByBodyTypeQueryKey = ["vehicles", "stats", "by-body-type"] as const
+const dashboardStatsAvgMileageByAgeQueryKey = [
+  "vehicles",
+  "stats",
+  "avg-mileage-by-age",
+] as const
+const dashboardStatsHighMileageSegmentsQueryKey = [
+  "vehicles",
+  "stats",
+  "high-mileage-segments",
+] as const
+
+// -- queryOptions factories --------------------------------------------------
+
+export function dashboardStatsByProductionYearQueryOptions() {
+  return queryOptions<StatsByProductionYear, Error>({
+    queryKey: dashboardStatsByProductionYearQueryKey as unknown as string[],
+    queryFn: fetchStatsByProductionYear,
+    staleTime: 30_000,
+    retry: dashboardRetry,
+  })
+}
+
+export function dashboardStatsByFirstLtRegYearQueryOptions() {
+  return queryOptions<StatsByFirstLtRegYear, Error>({
+    queryKey: dashboardStatsByFirstLtRegYearQueryKey as unknown as string[],
+    queryFn: fetchStatsByFirstLtRegYear,
+    staleTime: 30_000,
+    retry: dashboardRetry,
+  })
+}
+
+export function dashboardStatsByMileageQueryOptions() {
+  return queryOptions<StatsByMileage, Error>({
+    queryKey: dashboardStatsByMileageQueryKey as unknown as string[],
+    queryFn: fetchStatsByMileage,
+    staleTime: 30_000,
+    retry: dashboardRetry,
+  })
+}
+
+export function dashboardStatsAgeMileageMatrixQueryOptions() {
+  return queryOptions<StatsAgeMileageMatrix, Error>({
+    queryKey: dashboardStatsAgeMileageMatrixQueryKey as unknown as string[],
+    queryFn: fetchStatsAgeMileageMatrix,
+    staleTime: 30_000,
+    retry: dashboardRetry,
+  })
+}
+
+export function dashboardStatsByBodyTypeQueryOptions() {
+  return queryOptions<StatsByBodyType, Error>({
+    queryKey: dashboardStatsByBodyTypeQueryKey as unknown as string[],
+    queryFn: fetchStatsByBodyType,
+    staleTime: 30_000,
+    retry: dashboardRetry,
+  })
+}
+
+export function dashboardStatsAvgMileageByAgeQueryOptions() {
+  return queryOptions<StatsAvgMileageByAge, Error>({
+    queryKey: dashboardStatsAvgMileageByAgeQueryKey as unknown as string[],
+    queryFn: fetchStatsAvgMileageByAge,
+    staleTime: 30_000,
+    retry: dashboardRetry,
+  })
+}
+
+export function dashboardStatsHighMileageSegmentsQueryOptions() {
+  return queryOptions<StatsHighMileageSegments, Error>({
+    queryKey: dashboardStatsHighMileageSegmentsQueryKey as unknown as string[],
+    queryFn: fetchStatsHighMileageSegments,
+    staleTime: 30_000,
+    retry: dashboardRetry,
+  })
+}
