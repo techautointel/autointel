@@ -413,7 +413,7 @@
 
 ## T12 — Frontend: 6 chart widget components (5 Recharts + 1 segment table)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/components/AgeMileage/ProductionYearChart.tsx` (new)
   - `frontend/src/components/AgeMileage/FirstLtRegYearChart.tsx` (new)
@@ -800,7 +800,21 @@ Appended by implementer/debugger/qa-engineer. One section per task.
 
 ### T12 notes
 
-- (empty)
+- Shipped 6 components in `frontend/src/components/AgeMileage/` with the
+  five spec-pinned `data-testid`s (`prod-year-chart`, `first-lt-reg-chart`,
+  `mileage-chart`, `body-type-chart`, `avg-mileage-line`) plus the new
+  `high-mileage-segments-table` test-id (T15 will query it).
+- Architecture call: `HighMileageSegmentsTable` does NOT wrap
+  `<DataTable>` from `components/DataTable/` because that primitive is
+  server-driven (owns its own `useQuery` against an `endpoint` prop). The
+  proven precedent from `components/BrandModel/ResultsTable.tsx` is to
+  render Chakra `<Table.Root>` directly when receiving a typed `data`
+  prop. Same column order + sort guarantee as the spec requires.
+- All charts follow CLAUDE.md hot-rules: `cursor="default"` on chart
+  cards, `system.token.var("colors.ui.primary")` not hex, tabular-nums
+  inline-style on numeric cells, em-dash NULL fallback in the table.
+- Scoped gates green: vitest 13/13 passed across 6 files, eslint clean,
+  `tsc --noEmit` clean. Attempts: 1.
 
 ### T13 notes
 

@@ -1,0 +1,63 @@
+// FirstLtRegYearChart — bar chart of the 33-bucket first-LT-registration-year
+// histogram (`PIRM_REG_DATA_LT`).
+//
+// REQ-2 acceptance: same 33-label sequence as production-year, but bucketed
+// on the year of first Lithuanian registration. Backend preserves stable
+// ordering — the chart MUST NOT re-sort.
+
+import { Card } from "@chakra-ui/react"
+import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
+
+import type { StatsByFirstLtRegYear } from "@/lib/dashboard"
+import { system } from "@/theme"
+
+const PRIMARY_FILL = system.token.var("colors.ui.primary")
+const BORDER_STROKE = system.token.var("colors.ui.border")
+
+const formatTick = (v: number): string =>
+  v >= 1_000_000
+    ? `${(v / 1_000_000).toFixed(1)}M`
+    : v >= 1_000
+      ? `${Math.round(v / 1_000)}k`
+      : `${v}`
+
+interface FirstLtRegYearChartProps {
+  data: StatsByFirstLtRegYear
+}
+
+export function FirstLtRegYearChart({ data }: FirstLtRegYearChartProps) {
+  const chartData = data.items.map((item) => ({
+    name: item.bucket,
+    value: item.count,
+  }))
+
+  return (
+    <Card.Root
+      bg="ui.surface"
+      borderWidth="1px"
+      borderColor="ui.border"
+      borderRadius="card"
+      cursor="default"
+      data-testid="first-lt-reg-chart"
+      role="region"
+      aria-label="Vehicles by year of first Lithuanian registration"
+    >
+      <Card.Header>
+        <Card.Title as="h2" fontSize="md" color="ui.text.primary">
+          First LT registration year
+        </Card.Title>
+      </Card.Header>
+      <Card.Body p={4}>
+        <ResponsiveContainer width="100%" height={300}>
+          <BarChart data={chartData} margin={{ top: 8, right: 16, left: 0, bottom: 0 }}>
+            <CartesianGrid horizontal vertical={false} stroke={BORDER_STROKE} />
+            <XAxis dataKey="name" interval={0} />
+            <YAxis tickFormatter={formatTick} />
+            <Tooltip />
+            <Bar dataKey="value" fill={PRIMARY_FILL} isAnimationActive={false} />
+          </BarChart>
+        </ResponsiveContainer>
+      </Card.Body>
+    </Card.Root>
+  )
+}
