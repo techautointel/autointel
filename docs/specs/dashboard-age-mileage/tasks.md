@@ -452,7 +452,7 @@
 
 ## T13 — Frontend: `<AgeMileageMatrix>` Chakra-Grid heatmap component
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/components/AgeMileage/AgeMileageMatrix.tsx` (new)
   - `frontend/src/components/AgeMileage/AgeMileageMatrix.test.tsx` (new)
@@ -498,6 +498,19 @@
       prop; missing cells are NOT a possibility — the backend
       guarantees rectangularity, but defensively zero-fill in the
       transform if a cell is absent.
+
+### T13 notes
+
+- Built `<AgeMileageMatrix>` as a Chakra `Grid` with leading age-label
+  column + 6 mileage columns; defensively zero-fills via a
+  `(age|mileage) → count` Map so a missing wire cell renders tier 0.
+- Single-hue ramp implemented as `bg="ui.primary"` + inline
+  `style={{ opacity }}` keyed off tier 0..4 (per CLAUDE.md, no hex
+  literals). `data-color-tier` exposed for jsdom-stable assertions.
+- Locally defined `AGE_BUCKETS_ORDER` (7) and `MILEAGE_BUCKETS_VISIBLE`
+  (6, drops trailing `Unknown`) — `frontend/src/lib/dashboard.ts` does
+  not export the bucket tuples yet; no boundary expansion needed.
+- Scoped gate green: vitest 5/5, eslint clean, tsc clean. 1 attempt.
 
 ## T14 — Frontend: route shell + 4 frozen UI strings + sidebar repoint
 
