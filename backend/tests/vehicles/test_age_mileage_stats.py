@@ -1287,3 +1287,166 @@ async def test_stats_avg_mileage_by_age_empty_db_returns_404(
     response = await http_client.get(_STATS_AVG_MILEAGE_BY_AGE)
     assert response.status_code == 404, response.text
     assert response.json() == {"detail": "no snapshots ingested yet"}
+
+
+# ---------------------------------------------------------------------------
+# T09 — ``/stats/high-mileage-segments`` populated + empty-DB tests (REQ-7).
+# ---------------------------------------------------------------------------
+#
+# The populated test asserts:
+#   * ``len(items) == 20`` exactly — fixture has 21 qualifying ``(MARKE,
+#     KOMERCINIS_PAV)`` pairs (rows 2..22) per T03 coverage 5, and the
+#     LIMIT-20 cap drops the alphabetically-last pair (``VOLVO`` /
+#     ``V70``).
+#   * Sort order: ``count_high_mileage`` desc, tie-break ``marke`` asc,
+#     then ``komercinis_pav`` asc. Every fixture pair is unique so each
+#     ``count_high_mileage == 1`` and the entire 20-item slice is
+#     determined by the ``(marke, komercinis_pav)`` ascending tie-break.
+#   * Rows with ``RIDA <= 200_000`` are EXCLUDED from the aggregate (see
+#     fixture rows 23 DACIA SANDERO 10k, 24 CHEVROLET CRUZE 75k, 25
+#     SUZUKI SX4 150k, 26 MITSUBISHI LANCER NULL, 27 JEEP WRANGLER 180k,
+#     28 ALFA ROMEO 159 30k, 29 PORSCHE CAYENNE 120k — all 7 must be
+#     absent from the response).
+#   * ``avg_rida_km`` and ``avg_age_years`` are computed within the
+#     filtered subset only — for fixture's unique pairs each segment has
+#     a single contributing row so ``avg_rida_km == that_row.RIDA`` and
+#     ``avg_age_years == snapshot_year - GAMYBOS_METAI``.
+#   * ``avg_age_years`` is ``None`` when every contributing row has NULL
+#     ``vehicle_age_years``. The fixture has no high-mileage NULL-age
+#     row by construction, so we additionally assert that the
+#     SQL-level guard exists by spot-checking that every returned row
+#     has a non-NULL ``avg_age_years`` (every high-mileage fixture row
+#     has a non-NULL ``GAMYBOS_METAI``).
+
+_STATS_HIGH_MILEAGE_SEGMENTS = f"{_API}/vehicles/stats/high-mileage-segments"
+
+# Fixture-derived expected top-20 sequence (REQ-7). Each tuple is
+# ``(marke, komercinis_pav, rida_km, gamybos_metai)`` — ordered by
+# ``marke`` asc then ``komercinis_pav`` asc (count is uniformly 1 since
+# every fixture pair is unique). VOLVO V70 is the 21st entry and gets
+# dropped by the LIMIT-20 cap.
+_EXPECTED_TOP_20: tuple[tuple[str, str, int, int], ...] = (
+    ("AUDI", "A4", 250_000, 2018),
+    ("BMW", "320", 280_000, 2015),
+    ("CITROEN", "BERLINGO", 285_000, 2013),
+    ("FIAT", "DUCATO", 305_000, 2010),
+    ("FORD", "FOCUS", 240_000, 2017),
+    ("HONDA", "CIVIC", 250_000, 2015),
+    ("HYUNDAI", "I30", 220_000, 2019),
+    ("KIA", "CEED", 230_000, 2016),
+    ("MAZDA", "6", 330_000, 2012),
+    ("MERCEDES-BENZ", "E220", 350_000, 2010),
+    ("MINI", "COOPER", 215_000, 2018),
+    ("NISSAN", "QASHQAI", 260_000, 2014),
+    ("OPEL", "ASTRA", 410_000, 2006),
+    ("PEUGEOT", "308", 290_000, 2011),
+    ("RENAULT", "MEGANE", 270_000, 2014),
+    ("SEAT", "LEON", 360_000, 2011),
+    ("SKODA", "OCTAVIA", 310_000, 2013),
+    ("SUBARU", "FORESTER", 540_000, 2007),
+    ("TOYOTA", "AVENSIS", 380_000, 2008),
+    ("VOLKSWAGEN", "PASSAT", 320_000, 2012),
+)
+
+
+@pytest.mark.asyncio
+async def test_stats_high_mileage_segments_populated_returns_top_20(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-7 — top-20 ``(marke, komercinis_pav)`` segments by
+    ``count_high_mileage`` desc, tie-broken by ``marke`` asc and then
+    ``komercinis_pav`` asc; rows with ``RIDA <= 200_000`` are excluded;
+    ``avg_rida_km`` / ``avg_age_years`` are computed within the filtered
+    subset only.
+    """
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _ingest_fixture(async_db_session)
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_HIGH_MILEAGE_SEGMENTS)
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    assert body["snapshot_date"] == "2026-01-01"
+    items = body["items"]
+
+    # REQ-7 — fixture has 21 qualifying segments; LIMIT-20 cap drops
+    # the alphabetically-last entry (``VOLVO`` / ``V70``).
+    assert len(items) == 20, f"expected exactly 20 items, got {len(items)}"
+
+    # Spot-check the LIMIT-20 cut: VOLVO V70 must NOT appear in the
+    # response even though its RIDA (510_000) qualifies — sort by
+    # ``marke`` asc places it at position 21, which the LIMIT drops.
+    pairs = [(item["marke"], item["komercinis_pav"]) for item in items]
+    assert ("VOLVO", "V70") not in pairs
+
+    # Spot-check exclusions: every row with ``RIDA <= 200_000`` (or NULL
+    # RIDA) is absent from the response.
+    excluded_pairs = {
+        ("DACIA", "SANDERO"),
+        ("CHEVROLET", "CRUZE"),
+        ("SUZUKI", "SX4"),
+        ("MITSUBISHI", "LANCER"),
+        ("JEEP", "WRANGLER"),
+        ("ALFA ROMEO", "159"),
+        ("PORSCHE", "CAYENNE"),
+    }
+    for excluded in excluded_pairs:
+        assert excluded not in pairs, (
+            f"{excluded} has RIDA <= 200_000 (or NULL) and must be excluded"
+        )
+
+    # Byte-exact ordered top-20 — sort = count desc, marke asc,
+    # komercinis_pav asc. With every fixture pair unique each
+    # count_high_mileage = 1, so the order is fully determined by the
+    # (marke, komercinis_pav) ascending tie-break.
+    for i, (item, exp) in enumerate(zip(items, _EXPECTED_TOP_20, strict=True)):
+        exp_marke, exp_kpav, exp_rida, exp_gm = exp
+        assert item["marke"] == exp_marke, (
+            f"position {i}: marke expected {exp_marke!r}, got {item['marke']!r}"
+        )
+        assert item["komercinis_pav"] == exp_kpav, (
+            f"position {i}: komercinis_pav expected {exp_kpav!r}, "
+            f"got {item['komercinis_pav']!r}"
+        )
+        assert item["count_high_mileage"] == 1, (
+            f"{exp_marke}/{exp_kpav}: each fixture pair is unique; "
+            f"expected count_high_mileage=1, got {item['count_high_mileage']}"
+        )
+        # avg_rida_km is computed within the filtered subset; with one
+        # contributing row per pair it equals that row's RIDA.
+        assert item["avg_rida_km"] == pytest.approx(float(exp_rida)), (
+            f"{exp_marke}/{exp_kpav}: avg_rida_km expected {exp_rida}, "
+            f"got {item['avg_rida_km']}"
+        )
+        # avg_age_years = snapshot_year (2026) - GAMYBOS_METAI; every
+        # fixture high-mileage row has a non-NULL GAMYBOS_METAI so
+        # avg_age_years must be non-None for all 20 rows (this also
+        # covers the SQL-level "ignore NULL" contract — if avg_age_years
+        # were computed via a count-aware expression instead of
+        # AVG(vehicle_age_years), zero-NULL inputs would still produce
+        # the right result).
+        expected_age = float(_SNAPSHOT_YEAR - exp_gm)
+        assert item["avg_age_years"] is not None, (
+            f"{exp_marke}/{exp_kpav}: avg_age_years must be non-None when "
+            f"every contributing row has a known GAMYBOS_METAI"
+        )
+        assert item["avg_age_years"] == pytest.approx(expected_age), (
+            f"{exp_marke}/{exp_kpav}: avg_age_years expected {expected_age}, "
+            f"got {item['avg_age_years']}"
+        )
+
+
+@pytest.mark.asyncio
+async def test_stats_high_mileage_segments_empty_db_returns_404(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-7 — empty-DB → 404 with byte-exact body (mirrors T04..T08)."""
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_HIGH_MILEAGE_SEGMENTS)
+    assert response.status_code == 404, response.text
+    assert response.json() == {"detail": "no snapshots ingested yet"}

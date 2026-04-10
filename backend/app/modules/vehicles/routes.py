@@ -2191,12 +2191,14 @@ from app.modules.vehicles.schemas import (  # noqa: E402
     AgeMileageMatrixCell,
     AvgMileageByAgeItem,
     BucketCountItem,
+    HighMileageSegmentItem,
     StatsAgeMileageMatrix,
     StatsAvgMileageByAge,
     StatsByBodyType,
     StatsByFirstLtRegYear,
     StatsByMileage,
     StatsByProductionYear,
+    StatsHighMileageSegments,
 )
 
 
@@ -2480,6 +2482,55 @@ async def get_stats_avg_mileage_by_age(
     return StatsAvgMileageByAge(
         snapshot_date=resolved,
         items=[AvgMileageByAgeItem(**row) for row in rows],
+    )
+
+
+# ---------------------------------------------------------------------------
+# dashboard-age-mileage T09 — /stats/high-mileage-segments (REQ-7).
+# ---------------------------------------------------------------------------
+#
+# Top-20 ``(MARKE, KOMERCINIS_PAV)`` segments where ``RIDA > 200_000``,
+# sorted by ``count_high_mileage`` desc, tie-broken by ``marke`` then
+# ``komercinis_pav`` asc. Empty-DB-404 contract is identical to
+# :func:`get_stats_age_mileage_matrix` — the response items list is
+# allowed to be empty (e.g. when no row in the resolved snapshot has
+# ``RIDA > 200_000``) but a missing snapshot still 404s.
+
+
+@router.get("/stats/high-mileage-segments", response_model=StatsHighMileageSegments)
+async def get_stats_high_mileage_segments(
+    snapshot_date: date | None = None,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsHighMileageSegments:
+    """REQ-7: top-20 high-mileage ``(marke, komercinis_pav)`` segments.
+
+    Returns ``{snapshot_date, items: [{marke, komercinis_pav,
+    count_high_mileage, avg_rida_km, avg_age_years}, ...]}`` where items
+    is at most 20 entries. Filter: only rows where ``RIDA >
+    HIGH_MILEAGE_THRESHOLD_KM`` (200_000 km) contribute. Sort:
+    ``count_high_mileage`` desc, tie-break ``marke`` asc, then
+    ``komercinis_pav`` asc. ``avg_rida_km`` and ``avg_age_years`` are
+    computed within the filtered subset only; ``avg_age_years`` is
+    ``None`` when every contributing row has NULL ``vehicle_age_years``.
+
+    Empty-DB-404 contract: identical to :func:`get_stats_by_age` — 404
+    with body ``{"detail": "no snapshots ingested yet"}`` only when no
+    explicit ``snapshot_date`` was supplied AND no successful imports
+    exist.
+    """
+
+    resolved = await services.resolve_snapshot_date(session, snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+
+    rows = await stats.stats_high_mileage_segments(session, resolved)
+    return StatsHighMileageSegments(
+        snapshot_date=resolved,
+        items=[HighMileageSegmentItem(**row) for row in rows],
     )
 
 

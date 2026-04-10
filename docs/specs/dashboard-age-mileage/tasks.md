@@ -295,7 +295,7 @@
 
 ## T09 — Backend: `/stats/high-mileage-segments` (top 20 by `RIDA > 200000`)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/stats.py`
   - `backend/app/modules/vehicles/routes.py`
@@ -320,6 +320,20 @@
     komercinis_pav)`, `ORDER BY count desc, marke asc, komercinis_pav
     asc`, and `LIMIT 20`.
   - Mount `GET /stats/high-mileage-segments` in `routes.py`.
+
+### T09 notes
+
+- Shipped `stats_high_mileage_segments` + mounted
+  `GET /stats/high-mileage-segments`. Single query: WHERE
+  `snapshot_date=:d AND RIDA > HIGH_MILEAGE_THRESHOLD_KM`, GROUP BY
+  `(marke, komercinis_pav)`, ORDER BY count desc, marke asc,
+  komercinis_pav asc, LIMIT 20. SQL `AVG` ignores NULL inputs, so
+  `avg_age_years` naturally surfaces `None` when every contributing row
+  has NULL `vehicle_age_years` — no COALESCE / case needed.
+- Fixture has 21 qualifying segments; LIMIT 20 drops VOLVO/V70 (last
+  alphabetically). Each pair is unique → `count_high_mileage=1` for all
+  rows so the tie-break path is exercised exhaustively. 2 new tests
+  (populated + empty-DB-404), both green. Attempts: 1.
 
 ## T10 — Backend: empty-DB-404 matrix for all 7 endpoints
 

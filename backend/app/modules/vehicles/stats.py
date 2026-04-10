@@ -2572,6 +2572,107 @@ async def stats_avg_mileage_by_age(
     ]
 
 
+# ---------------------------------------------------------------------------
+# dashboard-age-mileage T09 — /stats/high-mileage-segments (REQ-7).
+# ---------------------------------------------------------------------------
+#
+# Top-20 ``(MARKE, KOMERCINIS_PAV)`` segments by ``count_high_mileage``
+# (= count of rows in the snapshot whose ``RIDA > HIGH_MILEAGE_THRESHOLD_KM``)
+# desc, tie-broken by ``MARKE`` then ``KOMERCINIS_PAV`` ascending. The
+# ``RIDA > 200_000`` filter is applied BEFORE the GROUP BY so that
+# ``avg_rida_km`` and ``avg_age_years`` are computed within the filtered
+# subset only — REQ-7's contract is that the avg fields describe the
+# high-mileage cohort itself, not the segment-as-a-whole. ``func.avg`` and
+# ``func.count`` ignore NULL inputs at the SQL level (3VL aggregate
+# semantics), which lets us implement REQ-7's "``avg_age_years`` is None
+# when every contributing row has NULL ``vehicle_age_years``" guarantee
+# without an explicit COALESCE — SQL ``AVG`` over an all-NULL column
+# returns NULL, which we surface as ``None`` to the client.
+#
+# Single round-trip: one ``SELECT marke, komercinis_pav, COUNT(*),
+# AVG(RIDA), AVG(vehicle_age_years) FROM vehicle_snapshots WHERE
+# snapshot_date = :d AND RIDA > 200_000 GROUP BY (marke, komercinis_pav)
+# ORDER BY count desc, marke asc, komercinis_pav asc LIMIT 20`` query.
+
+
+async def stats_high_mileage_segments(
+    session: AsyncSession,
+    snapshot_date: date,
+) -> list[dict[str, Any]]:
+    """Top-20 high-mileage ``(marke, komercinis_pav)`` segments (REQ-7).
+
+    Returns a list of dicts ``{"marke": str, "komercinis_pav": str,
+    "count_high_mileage": int, "avg_rida_km": float, "avg_age_years":
+    float | None}`` of length AT MOST 20, sorted by:
+
+    1. ``count_high_mileage`` descending,
+    2. ``marke`` ascending (tie-break),
+    3. ``komercinis_pav`` ascending (final tie-break).
+
+    Filter: only rows where ``RIDA > HIGH_MILEAGE_THRESHOLD_KM``
+    (200_000 km) contribute. ``avg_rida_km`` and ``avg_age_years`` are
+    computed over the FILTERED subset only — they describe the high-
+    mileage cohort within each segment, not the segment as a whole.
+
+    NULL handling: SQL ``AVG`` ignores NULL inputs by definition, so
+    ``avg_age_years`` is ``None`` when every contributing row has NULL
+    ``vehicle_age_years``. ``avg_rida_km`` is always non-NULL because
+    the ``RIDA > 200_000`` predicate already excludes NULL ``RIDA``
+    rows (3VL: ``NULL > 200_000`` is NULL, never True).
+
+    Single round-trip: one ``SELECT ... GROUP BY (marke, komercinis_pav)
+    ORDER BY ... LIMIT 20`` query.
+    """
+
+    count_col = func.count().label("count_high_mileage")
+    avg_rida_col = func.avg(VehicleSnapshot.rida).label("avg_rida_km")
+    avg_age_col = func.avg(VehicleSnapshot.vehicle_age_years).label("avg_age_years")
+
+    stmt = (
+        select(
+            VehicleSnapshot.marke,
+            VehicleSnapshot.komercinis_pav,
+            count_col,
+            avg_rida_col,
+            avg_age_col,
+        )
+        .where(VehicleSnapshot.snapshot_date == snapshot_date)
+        .where(VehicleSnapshot.rida > HIGH_MILEAGE_THRESHOLD_KM)
+        .group_by(VehicleSnapshot.marke, VehicleSnapshot.komercinis_pav)
+        .order_by(
+            desc(count_col),
+            VehicleSnapshot.marke.asc(),
+            VehicleSnapshot.komercinis_pav.asc(),
+        )
+        .limit(20)
+    )
+
+    result = await session.execute(stmt)
+    rows: list[dict[str, Any]] = []
+    for row in result.all():
+        # ``func.avg(rida)`` is guaranteed non-NULL here because the
+        # WHERE clause already filtered to rows with RIDA > 200_000 —
+        # but cast defensively to satisfy mypy on the float | None
+        # return type from ``func.avg``.
+        avg_rida = float(row.avg_rida_km) if row.avg_rida_km is not None else 0.0
+        # ``avg_age_years`` is None when every contributing row had a
+        # NULL ``vehicle_age_years`` — SQL AVG ignores NULL inputs and
+        # returns NULL when there are no non-NULL inputs.
+        avg_age: float | None = (
+            float(row.avg_age_years) if row.avg_age_years is not None else None
+        )
+        rows.append(
+            {
+                "marke": row.marke,
+                "komercinis_pav": row.komercinis_pav,
+                "count_high_mileage": int(row.count_high_mileage),
+                "avg_rida_km": avg_rida,
+                "avg_age_years": avg_age,
+            }
+        )
+    return rows
+
+
 __all__ = [
     "AGE_BUCKETS_ORDER",
     "CO2_BIN_LABELS",
@@ -2598,6 +2699,7 @@ __all__ = [
     "stats_co2_total",
     "stats_euro_by_fuel",
     "stats_ev_adoption_by_year",
+    "stats_high_mileage_segments",
     "stats_top_brands",
     "stats_top_models",
     "stats_total",
