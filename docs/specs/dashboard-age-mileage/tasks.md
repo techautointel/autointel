@@ -337,7 +337,7 @@
 
 ## T10 — Backend: empty-DB-404 matrix for all 7 endpoints
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/tests/vehicles/test_age_mileage_stats.py`
 - **Depends**: T09
@@ -355,6 +355,16 @@
     this task tightens that coverage into a single parametrized matrix
     so a future regression can't slip a single endpoint past the gate.
   - No code changes outside the test file.
+
+### T10 notes
+
+- Added `test_empty_db_404` parametrized over the 7 endpoint URL
+  constants (already declared earlier in the module by T04..T09); ids
+  carry the URL slug so failures point straight at the endpoint.
+- Kept the 7 individual empty-DB tests untouched — they belong to the
+  prior tasks' `-k` filters and add defense-in-depth at zero cost.
+- Scoped `-k empty_db` selection now collects 14 (7 old + 7 new), all
+  green against testcontainers Postgres. Attempts: 1.
 
 ## T11 — Frontend: extend `lib/dashboard.ts` with 7 query options + types
 

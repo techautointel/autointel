@@ -1450,3 +1450,58 @@ async def test_stats_high_mileage_segments_empty_db_returns_404(
     response = await http_client.get(_STATS_HIGH_MILEAGE_SEGMENTS)
     assert response.status_code == 404, response.text
     assert response.json() == {"detail": "no snapshots ingested yet"}
+
+
+# ===========================================================================
+# T10 — Empty-DB-404 matrix for all 7 endpoints (REQ-1..REQ-7).
+# ===========================================================================
+#
+# Parametrized regression-guard: a single test that hits each of the 7
+# stats endpoints against a clean DB (no ``import_log`` rows) and asserts
+# the byte-exact 404 contract pinned by the spec.  Each of T04..T09 ships
+# its own empty-DB test that targets one endpoint individually; this
+# matrix collapses the 7 endpoints into a single parametrized sweep so a
+# future regression on any single endpoint can't slip past the gate just
+# because someone forgot to update the per-task test.
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        _STATS_BY_PRODUCTION_YEAR,
+        _STATS_BY_FIRST_LT_REG_YEAR,
+        _STATS_BY_MILEAGE,
+        _STATS_AGE_MILEAGE_MATRIX,
+        _STATS_BY_BODY_TYPE,
+        _STATS_AVG_MILEAGE_BY_AGE,
+        _STATS_HIGH_MILEAGE_SEGMENTS,
+    ],
+    ids=[
+        "by-production-year",
+        "by-first-lt-reg-year",
+        "by-mileage",
+        "age-mileage-matrix",
+        "by-body-type",
+        "avg-mileage-by-age",
+        "high-mileage-segments",
+    ],
+)
+async def test_empty_db_404(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+    endpoint: str,
+) -> None:
+    """REQ-1..REQ-7 — every stats endpoint returns the same 404 body when
+    no ``import_log`` rows exist.
+
+    Byte-exact assertion on ``{"detail": "no snapshots ingested yet"}``
+    so any drift in error wording (singular/plural, capitalization,
+    punctuation) trips this matrix immediately.
+    """
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _login(http_client)
+
+    response = await http_client.get(endpoint)
+    assert response.status_code == 404, response.text
+    assert response.json() == {"detail": "no snapshots ingested yet"}
