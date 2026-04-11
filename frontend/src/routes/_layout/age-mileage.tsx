@@ -28,10 +28,26 @@
 // is the gate for the whole tree; refetching it would race with the stats
 // refetch.
 
-import { Button, Container, Heading, HStack, Spinner, Text, VStack } from "@chakra-ui/react"
+import {
+  Button,
+  Container,
+  Heading,
+  HStack,
+  SimpleGrid,
+  Spinner,
+  Text,
+  VStack,
+} from "@chakra-ui/react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { createFileRoute } from "@tanstack/react-router"
 
+import { AgeMileageMatrix } from "@/components/AgeMileage/AgeMileageMatrix"
+import { AvgMileageByAgeLine } from "@/components/AgeMileage/AvgMileageByAgeLine"
+import { BodyTypeChart } from "@/components/AgeMileage/BodyTypeChart"
+import { FirstLtRegYearChart } from "@/components/AgeMileage/FirstLtRegYearChart"
+import { HighMileageSegmentsTable } from "@/components/AgeMileage/HighMileageSegmentsTable"
+import { MileageChart } from "@/components/AgeMileage/MileageChart"
+import { ProductionYearChart } from "@/components/AgeMileage/ProductionYearChart"
 import {
   DashboardEmptyError,
   dashboardSnapshotPointerQueryOptions,
@@ -174,13 +190,35 @@ export function AgeMileagePage() {
       return <Spinner aria-label={LOADING_ARIA_LABEL} />
     }
 
+    // TS-narrow each query result. The aggregate-loading branch above
+    // guarantees `q.isPending` is false for every stats query at this point,
+    // and the aggregate-error branch guarantees `q.isError` is false — so
+    // `q.data` is defined. The non-null assertion is safe and intentional.
+    const productionYearData = productionYearQuery.data!
+    const firstLtRegYearData = firstLtRegYearQuery.data!
+    const byMileageData = byMileageQuery.data!
+    const ageMileageMatrixData = ageMileageMatrixQuery.data!
+    const byBodyTypeData = byBodyTypeQuery.data!
+    const avgMileageByAgeData = avgMileageByAgeQuery.data!
+    const highMileageSegmentsData = highMileageSegmentsQuery.data!
+
     return (
       <VStack align="stretch" gap={6}>
         <Heading as="h1" size="2xl" color="ui.text.primary">
           {HEADER_PATTERN(pointer.snapshot_date)}
         </Heading>
 
-        <div data-testid="widgets-grid" />
+        <VStack data-testid="widgets-grid" align="stretch" gap={4}>
+          <SimpleGrid columns={{ base: 1, lg: 2 }} gap={4}>
+            <ProductionYearChart data={productionYearData} />
+            <FirstLtRegYearChart data={firstLtRegYearData} />
+            <MileageChart data={byMileageData} />
+            <BodyTypeChart data={byBodyTypeData} />
+            <AvgMileageByAgeLine data={avgMileageByAgeData} />
+          </SimpleGrid>
+          <AgeMileageMatrix data={ageMileageMatrixData} />
+          <HighMileageSegmentsTable data={highMileageSegmentsData} />
+        </VStack>
       </VStack>
     )
   })()

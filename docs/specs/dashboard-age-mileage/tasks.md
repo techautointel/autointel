@@ -574,7 +574,7 @@
 
 ## T15 — Frontend: assemble 7 widgets into the route grid
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/routes/_layout/age-mileage.tsx` (extend — replace the
     `data-testid="widgets-grid"` placeholder)
@@ -598,6 +598,22 @@
     matching `useQuery` result.
   - Verify the 4 frozen UI strings remain byte-exact (no regression on
     T14's tests).
+
+### T15 notes
+
+- Replaced the T14 placeholder `<div data-testid="widgets-grid" />` with
+  a `VStack data-testid="widgets-grid"` keeping the testid stable; inside
+  it: a `SimpleGrid columns={{ base: 1, lg: 2 }}` for the 5 chart
+  widgets, then `AgeMileageMatrix` and `HighMileageSegmentsTable`
+  full-width below — same pattern as `routes/_layout/index.tsx` (where
+  `CategoryChart` sits above the SimpleGrid).
+- Each widget receives its full schema object (`StatsByProductionYear`,
+  etc.) — not `.items` — matching the T07–T13 prop signatures.
+- Used `q.data!` non-null assertion (TS-narrow) since the loading and
+  error branches above guarantee every stats query has settled with
+  data; mirrors the safe pattern used elsewhere in the route.
+- Scoped gate green: vitest 5/5 (4 T14 + 1 T15), eslint clean, tsc
+  clean. 1 attempt.
 
 ## T16 — Frontend: integration flow test (REQ-15)
 

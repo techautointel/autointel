@@ -299,3 +299,34 @@ describe("AgeMileagePage (/_layout/age-mileage) — T14 shell", () => {
     ).toBeInTheDocument()
   })
 })
+
+describe("AgeMileagePage (/_layout/age-mileage) — T15 populated grid", () => {
+  it("renders all 7 widgets by data-testid when every fetch resolves happy-path", async () => {
+    mockUrl("/api/v1/vehicles/snapshots/latest", { status: 200, body: SNAPSHOT_PAYLOAD })
+    mockAllStatsHappy()
+
+    const queryClient = makeClient()
+    queryClient.setQueryData(["currentUser"], PRIMED_USER)
+    renderWithProviders(<AgeMileagePage />, { queryClient })
+
+    // Wait for the header to confirm we're past the loading branch, then
+    // assert each of the 7 widget data-testids is present in the DOM.
+    expect(
+      await screen.findByText("Vehicle age and mileage — data as of 2026-01-01"),
+    ).toBeInTheDocument()
+
+    await waitFor(() => {
+      for (const testId of [
+        "prod-year-chart",
+        "first-lt-reg-chart",
+        "mileage-chart",
+        "age-mileage-matrix",
+        "body-type-chart",
+        "avg-mileage-line",
+        "high-mileage-segments-table",
+      ]) {
+        expect(screen.getByTestId(testId)).toBeInTheDocument()
+      }
+    })
+  })
+})
