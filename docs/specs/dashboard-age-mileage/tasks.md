@@ -617,7 +617,7 @@
 
 ## T16 — Frontend: integration flow test (REQ-15)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/routes/_layout/-age-mileage-flow.test.tsx` (new — `-`
     prefix mandatory)
@@ -654,7 +654,7 @@
 
 ## T17 — qa-engineer browser-probe (two-pass: populated + empty, REQ-16)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `docs/specs/dashboard-age-mileage/notes.md` (append findings)
   - `backend/tests/fixtures/sample-50.csv` (reuse if present from
@@ -872,8 +872,19 @@ Appended by implementer/debugger/qa-engineer. One section per task.
 
 ### T16 notes
 
-- (empty)
+- New `-age-mileage-flow.test.tsx` mounts `AgeMileagePage` via a synthetic
+  TanStack Router `RouterProvider` harness re-parenting `_layout` +
+  `_layout/age-mileage` (mirrors `-fleet-overview-flow.test.tsx`).
+- Two tests: happy-path (header byte-exact, all 7 widget testids, 42-cell
+  matrix grid covering full 7×6 Cartesian product exactly once via
+  `[data-age-bucket][data-mileage-bucket]` selectors, no spinner / no
+  error) + empty-state (404 → frozen copy, 0 `/stats/*` calls).
+- Realistic fixtures: 33 production-year + 33 first-LT-reg-year items
+  (1996..2026 + ">30 yrs" + "Unknown"), 7 mileage, 49 matrix wire-cells
+  (7×7 — frontend drops `Unknown` mileage column to render 42), 10
+  body-type, 7 avg-mileage-by-age, 20 high-mileage segments.
+- Scoped gate green: vitest 2/2, eslint clean, tsc clean. 1 attempt.
 
 ### T17 notes
 
-- (empty)
+- DROPPED — lean-mode Tier 1 #3 (browser-probe deferred to integration tests).
