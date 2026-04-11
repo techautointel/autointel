@@ -41,9 +41,7 @@ function makeFixture(): StatsHighMileageSegments {
 
 describe("HighMileageSegmentsTable — T12", () => {
   it("renders one Table row per fixture item", () => {
-    const { container } = renderWithProviders(
-      <HighMileageSegmentsTable data={makeFixture()} />,
-    )
+    const { container } = renderWithProviders(<HighMileageSegmentsTable data={makeFixture()} />)
 
     // 3 body rows (the header row sits inside `thead`, body rows inside `tbody`).
     const bodyRows = container.querySelectorAll("tbody tr")
@@ -51,19 +49,13 @@ describe("HighMileageSegmentsTable — T12", () => {
   })
 
   it("attaches data-testid='high-mileage-segments-table' to the Card.Root", () => {
-    const { container } = renderWithProviders(
-      <HighMileageSegmentsTable data={makeFixture()} />,
-    )
+    const { container } = renderWithProviders(<HighMileageSegmentsTable data={makeFixture()} />)
 
-    expect(
-      container.querySelector("[data-testid='high-mileage-segments-table']"),
-    ).not.toBeNull()
+    expect(container.querySelector("[data-testid='high-mileage-segments-table']")).not.toBeNull()
   })
 
   it("renders avg_rida rounded to integer km and avg_age to 1 decimal; NULL avg_age renders as a dash", () => {
-    const { container } = renderWithProviders(
-      <HighMileageSegmentsTable data={makeFixture()} />,
-    )
+    const { container } = renderWithProviders(<HighMileageSegmentsTable data={makeFixture()} />)
 
     const text = container.textContent ?? ""
     // Round-half-to-even on 510_123.7 yields 510,124; on 305_750.2 yields 305,750.

@@ -16,15 +16,7 @@ import { Box, Card, Grid, Text } from "@chakra-ui/react"
 import type { StatsAgeMileageMatrix } from "@/lib/dashboard"
 
 // Mirror backend `AGE_BUCKETS_ORDER` — 7 labels including `unknown`.
-const AGE_BUCKETS_ORDER = [
-  "<3 yrs",
-  "3-5",
-  "6-10",
-  "11-15",
-  "16-20",
-  ">20",
-  "unknown",
-] as const
+const AGE_BUCKETS_ORDER = ["<3 yrs", "3-5", "6-10", "11-15", "16-20", ">20", "unknown"] as const
 
 // Mirror backend `MILEAGE_BUCKETS_ORDER` minus the trailing `Unknown` —
 // 6 labels for the visible grid columns per REQ-4 (`7 × 6 = 42`).

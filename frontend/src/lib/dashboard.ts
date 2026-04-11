@@ -918,28 +918,16 @@ export async function fetchStatsHighMileageSegments(): Promise<StatsHighMileageS
 
 // -- Cache-key constants -----------------------------------------------------
 
-const dashboardStatsByProductionYearQueryKey = [
-  "vehicles",
-  "stats",
-  "by-production-year",
-] as const
+const dashboardStatsByProductionYearQueryKey = ["vehicles", "stats", "by-production-year"] as const
 const dashboardStatsByFirstLtRegYearQueryKey = [
   "vehicles",
   "stats",
   "by-first-lt-reg-year",
 ] as const
 const dashboardStatsByMileageQueryKey = ["vehicles", "stats", "by-mileage"] as const
-const dashboardStatsAgeMileageMatrixQueryKey = [
-  "vehicles",
-  "stats",
-  "age-mileage-matrix",
-] as const
+const dashboardStatsAgeMileageMatrixQueryKey = ["vehicles", "stats", "age-mileage-matrix"] as const
 const dashboardStatsByBodyTypeQueryKey = ["vehicles", "stats", "by-body-type"] as const
-const dashboardStatsAvgMileageByAgeQueryKey = [
-  "vehicles",
-  "stats",
-  "avg-mileage-by-age",
-] as const
+const dashboardStatsAvgMileageByAgeQueryKey = ["vehicles", "stats", "avg-mileage-by-age"] as const
 const dashboardStatsHighMileageSegmentsQueryKey = [
   "vehicles",
   "stats",

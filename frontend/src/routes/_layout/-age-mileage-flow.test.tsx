@@ -303,8 +303,7 @@ const AGE_BUCKETS_ORDER: readonly string[] = [
 // 49-cell wire shape: full Cartesian product of 7 × 7 (including
 // `Unknown` mileage column). Frontend drops `Unknown` mileage column so
 // the rendered grid is 7×6 = 42.
-const AGE_MILEAGE_MATRIX_ITEMS: { age_bucket: string; mileage_bucket: string; count: number }[] =
-  []
+const AGE_MILEAGE_MATRIX_ITEMS: { age_bucket: string; mileage_bucket: string; count: number }[] = []
 for (const age of AGE_BUCKETS_ORDER) {
   for (const mileage of MILEAGE_BUCKETS_ORDER) {
     AGE_MILEAGE_MATRIX_ITEMS.push({
@@ -464,9 +463,7 @@ describe("Age & Mileage integration flow — T16", () => {
     const cells = matrix.querySelectorAll<HTMLElement>("[data-age-bucket][data-mileage-bucket]")
     expect(cells).toHaveLength(42)
 
-    const VISIBLE_MILEAGE: readonly string[] = MILEAGE_BUCKETS_ORDER.filter(
-      (m) => m !== "Unknown",
-    )
+    const VISIBLE_MILEAGE: readonly string[] = MILEAGE_BUCKETS_ORDER.filter((m) => m !== "Unknown")
     expect(VISIBLE_MILEAGE).toHaveLength(6)
 
     const seen = new Set<string>()

@@ -12,15 +12,7 @@ import { renderWithProviders } from "@/test/renderWithProviders"
 import { AgeMileageMatrix } from "./AgeMileageMatrix"
 import type { StatsAgeMileageMatrix } from "@/lib/dashboard"
 
-const AGE_BUCKETS_ORDER = [
-  "<3 yrs",
-  "3-5",
-  "6-10",
-  "11-15",
-  "16-20",
-  ">20",
-  "unknown",
-] as const
+const AGE_BUCKETS_ORDER = ["<3 yrs", "3-5", "6-10", "11-15", "16-20", ">20", "unknown"] as const
 
 const MILEAGE_BUCKETS_VISIBLE = [
   "<50k",

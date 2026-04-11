@@ -825,9 +825,7 @@ describe("public type surface", () => {
     expectTypeOf(fetchStatsCo2Total).returns.resolves.toEqualTypeOf<StatsCo2Total>()
     // dashboard-age-mileage T11 — 7 new owned fetchers.
     expectTypeOf(fetchStatsByProductionYear).returns.resolves.toEqualTypeOf<StatsByProductionYear>()
-    expectTypeOf(
-      fetchStatsByFirstLtRegYear,
-    ).returns.resolves.toEqualTypeOf<StatsByFirstLtRegYear>()
+    expectTypeOf(fetchStatsByFirstLtRegYear).returns.resolves.toEqualTypeOf<StatsByFirstLtRegYear>()
     expectTypeOf(fetchStatsByMileage).returns.resolves.toEqualTypeOf<StatsByMileage>()
     expectTypeOf(fetchStatsAgeMileageMatrix).returns.resolves.toEqualTypeOf<StatsAgeMileageMatrix>()
     expectTypeOf(fetchStatsByBodyType).returns.resolves.toEqualTypeOf<StatsByBodyType>()
