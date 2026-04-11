@@ -67,9 +67,9 @@ function buildRouter({ initialPath }: { initialPath: string }) {
     path: "/fuel-emissions",
     component: () => null,
   })
-  const ageRoute = createRoute({
+  const ageMileageRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "/age",
+    path: "/age-mileage",
     component: () => null,
   })
   const originsRoute = createRoute({
@@ -102,7 +102,7 @@ function buildRouter({ initialPath }: { initialPath: string }) {
     brandModelRoute,
     regionsRoute,
     fuelEmissionsRoute,
-    ageRoute,
+    ageMileageRoute,
     originsRoute,
     analyticsRoute,
     settingsRoute,
@@ -215,7 +215,7 @@ describe("Sidebar — Fuel & Emissions dashboard entry (dashboard-fuel-emissions
       // so it points at the dashboard-brand-model T11 route.
       ["Brand & Model", "/brand-model"],
       ["Regional Distribution", "/regional"],
-      ["Age & Mileage", "/age"],
+      ["Age & Mileage", "/age-mileage"],
       ["Import Origins", "/origins"],
       ["Analytics", "/analytics"],
       ["Settings", "/settings"],

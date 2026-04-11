@@ -24,7 +24,7 @@ const navItems: NavItem[] = [
   { label: "Fuel & Emissions", icon: FiActivity, to: "/fuel-emissions" },
   { label: "Brand & Model", icon: FiTruck, to: "/brand-model" },
   { label: "Regional Distribution", icon: FiMap, to: "/regional" },
-  { label: "Age & Mileage", icon: FiClock, to: "/age" },
+  { label: "Age & Mileage", icon: FiClock, to: "/age-mileage" },
   { label: "Import Origins", icon: FiGlobe, to: "/origins" },
   { label: "Analytics", icon: FiBarChart2, to: "/analytics" },
   { label: "Settings", icon: FiSettings, to: "/settings" },

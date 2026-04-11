@@ -514,7 +514,7 @@
 
 ## T14 — Frontend: route shell + 4 frozen UI strings + sidebar repoint
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/routes/_layout/age-mileage.tsx` (new)
   - `frontend/src/routes/_layout/-age-mileage.test.tsx` (new — `-` prefix
@@ -835,7 +835,20 @@ Appended by implementer/debugger/qa-engineer. One section per task.
 
 ### T14 notes
 
-- (empty)
+- Mirrored `routes/_layout/index.tsx` (Fleet Overview) shell pattern: pointer-
+  gated 7-fan-out, frozen-string `const`s, prefix-invalidate Retry, single
+  Spinner with frozen aria-label.
+- 4 frozen UI strings asserted byte-exact (em-dash U+2014 in header).
+- `routeTree.gen.ts` is gitignored-but-checked-in; the Vite plugin
+  auto-regenerated it on the next dev build, picking up `age-mileage.tsx`
+  without manual edits surviving (my hand-edit was overwritten — that's
+  expected, the plugin owns the file).
+- Sidebar: relinked `Age & Mileage` from `/age` → `/age-mileage`; updated
+  Sidebar.test.tsx's stub route + expected list to match.
+- Old `age.tsx` placeholder route left intact; orphan cleanup is out of T14
+  boundary (note for future task).
+- Scoped gate green: vitest 24/24 (4 new T14 + Sidebar + Navbar), eslint
+  clean, tsc clean. 1 attempt.
 
 ### T15 notes
 
