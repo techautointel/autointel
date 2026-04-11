@@ -22,7 +22,7 @@
 
 ## T01 — Backend: schemas + sample-origins fixture
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/schemas.py`
   - `backend/tests/vehicles/fixtures/sample-origins.csv` (new)
@@ -491,7 +491,16 @@ Appended by implementer/debugger/qa-engineer. One section per task.
 
 ### T01 notes
 
-- (empty — to be filled by implementer after first attempt)
+- Added 13 Pydantic shapes (envelope + item per REQ-1..REQ-6) to `schemas.py`
+  + extended `__all__`; same `from_attributes=True` ConfigDict pattern as the
+  rest of the module. `BlocBreakdownItem.bloc` uses `Literal["Domestic","EU",
+  "Non-EU","Unknown"]` to lock the 4-bucket vocabulary at the type layer.
+- Hand-crafted `sample-origins.csv` (20 rows, 69 cols) covering 18 distinct
+  KILMES_SALIS codes (10 EU members + LTU + 7 Non-EU + 1 empty), 3 counties
+  (VIL/KAU/KLA), 15 brands, 16 unique PIRM_REG_DATA_LT years, 1 NULL
+  GAMYBOS_METAI. Exceeds the ≥17-distinct-codes bar so REQ-1 "Other" rolls.
+- Ruff RUF002 flagged an ambiguous "x" multiplication sign in a docstring;
+  swapped to ASCII "x" (kept "≤" — that one isn't flagged).
 
 ### T02 notes
 

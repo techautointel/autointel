@@ -1838,11 +1838,217 @@ class StatsHighMileageSegments(BaseModel):
     items: list[HighMileageSegmentItem]
 
 
+# ---------------------------------------------------------------------------
+# dashboard-import-origins — REQ-1..REQ-6
+# ---------------------------------------------------------------------------
+
+
+class OriginStatItem(BaseModel):
+    """One row in :class:`StatsByOrigin.items` (REQ-1).
+
+    ``kilmes_salis_code`` is normally an ISO-3 code (e.g. ``"DEU"``,
+    ``"USA"``); it is the literal string ``"Other"`` for the rolled-up
+    16th bucket and ``"Unknown"`` for the trailing NULL/empty
+    ``KILMES_SALIS`` bucket. ``count`` is ``COUNT(*)`` over rows in that
+    bucket.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    kilmes_salis_code: str
+    count: int
+
+
+class StatsByOrigin(BaseModel):
+    """Response body of ``GET /vehicles/stats/by-origin`` (REQ-1).
+
+    The first ≤15 items are real ISO-3 codes sorted by ``count`` desc;
+    a 16th ``Other`` item appears when rows beyond the top-15 exist; an
+    ``Unknown`` item is appended at the END only when rows with
+    NULL/empty ``KILMES_SALIS`` exist.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    items: list[OriginStatItem]
+
+
+class OriginByYearItem(BaseModel):
+    """One row in :class:`StatsOriginByYear.items` (REQ-2).
+
+    ``year`` is one of the 21 entries in the inclusive 20-year window
+    ``[snapshot_year - 20, snapshot_year]``. ``counts`` has a stable key
+    set: the 5 globally top-origin codes plus the literal key
+    ``"Other"`` (which aggregates everything outside the top-5,
+    including NULL/empty ``KILMES_SALIS``). Years with zero rows still
+    appear with an all-zero ``counts`` mapping so the stacked area
+    renders stably.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    year: int
+    counts: dict[str, int]
+
+
+class StatsOriginByYear(BaseModel):
+    """Response body of ``GET /vehicles/stats/origin-by-year`` (REQ-2).
+
+    ``top_origins`` lists the 5 globally top origin codes by total
+    count over the 20-year window — used by the frontend to drive a
+    deterministic stacked-area series order. ``items`` contains one
+    entry per year in the window (21 entries total).
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    top_origins: list[str]
+    items: list[OriginByYearItem]
+
+
+class OriginByCountyCounty(BaseModel):
+    """One county descriptor in :class:`StatsOriginByCounty.counties` (REQ-3).
+
+    Joined from the ``apskritis`` lookup. ``apskritis_description_en``
+    is nullable (the lookup row may be missing the EN translation).
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    apskritis_code: str
+    apskritis_description_en: str | None
+
+
+class OriginByCountyItem(BaseModel):
+    """One non-zero (county, top-origin) cell (REQ-3).
+
+    Cells with ``count == 0`` MAY be omitted; the frontend treats
+    absence as zero. Origins outside the top-10 are excluded entirely
+    (no ``Other`` column in the heatmap).
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    apskritis_code: str
+    kilmes_salis_code: str
+    count: int
+
+
+class StatsOriginByCounty(BaseModel):
+    """Response body of ``GET /vehicles/stats/origin-by-county`` (REQ-3).
+
+    100-cell origin x county matrix shape: ``top_origins`` has up to
+    10 codes; ``counties`` has all ``APSKRITIS`` codes present in the
+    snapshot (≤10).
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    top_origins: list[str]
+    counties: list[OriginByCountyCounty]
+    items: list[OriginByCountyItem]
+
+
+class BrandByOriginItem(BaseModel):
+    """One row in :class:`StatsBrandByOrigin.items` (REQ-4).
+
+    ``counts`` has a stable key set: the 5 globally top origin codes
+    plus the literal key ``"Other"`` (which aggregates everything else,
+    including NULL/empty ``KILMES_SALIS``). The values sum to ``total``.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    marke_code: str
+    total: int
+    counts: dict[str, int]
+
+
+class StatsBrandByOrigin(BaseModel):
+    """Response body of ``GET /vehicles/stats/brand-by-origin`` (REQ-4).
+
+    The ≤10 items are sorted by ``total`` desc; ``top_origins`` has up
+    to 5 codes (globally top across the snapshot).
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    top_origins: list[str]
+    items: list[BrandByOriginItem]
+
+
+class AvgAgeByOriginItem(BaseModel):
+    """One row in :class:`StatsAvgAgeByOrigin.items` (REQ-5).
+
+    ``avg_age_years`` is ``AVG(vehicle_age_years)`` rounded to 1
+    decimal place; rows with NULL ``vehicle_age_years`` are excluded
+    from the mean (but counted in ``count``). Returns ``None`` when
+    every contributing row has NULL ``vehicle_age_years``.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    kilmes_salis_code: str
+    count: int
+    avg_age_years: float | None
+
+
+class StatsAvgAgeByOrigin(BaseModel):
+    """Response body of ``GET /vehicles/stats/avg-age-by-origin`` (REQ-5).
+
+    The ≤10 items are the top-10 origins by row count (NOT by avg-age
+    — to keep the cross-chart narrative consistent), sorted by
+    ``count`` desc. NULL/empty ``KILMES_SALIS`` is excluded from this
+    endpoint (Unknown is meaningless for an age-by-origin chart).
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    items: list[AvgAgeByOriginItem]
+
+
+class BlocBreakdownItem(BaseModel):
+    """One row in :class:`StatsOriginBlocBreakdown.items` (REQ-6).
+
+    Bucket assignment: ``LTU`` → Domestic; one of the 26
+    ``EU_MEMBER_ISO3`` codes → EU; NULL or empty ``KILMES_SALIS`` →
+    Unknown; everything else → Non-EU.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    bloc: Literal["Domestic", "EU", "Non-EU", "Unknown"]
+    count: int
+
+
+class StatsOriginBlocBreakdown(BaseModel):
+    """Response body of ``GET /vehicles/stats/origin-bloc-breakdown`` (REQ-6).
+
+    ``items`` ALWAYS contains exactly 4 entries in the fixed order
+    ``Domestic`` → ``EU`` → ``Non-EU`` → ``Unknown``, even when a
+    bucket has zero rows. Stable shape lets the frontend donut render
+    a deterministic 4-slice layout.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    items: list[BlocBreakdownItem]
+
+
 __all__ = [
     "AgeMileageMatrixCell",
     "AgeStatItem",
     "ApskritisAggregateRow",
+    "AvgAgeByOriginItem",
     "AvgMileageByAgeItem",
+    "BlocBreakdownItem",
+    "BrandByOriginItem",
     "BrandLookupResponse",
     "BrandLookupRow",
     "BucketCountItem",
@@ -1865,6 +2071,10 @@ __all__ = [
     "MarkeAggregateRow",
     "ModelLookupResponse",
     "ModelLookupRow",
+    "OriginByCountyCounty",
+    "OriginByCountyItem",
+    "OriginByYearItem",
+    "OriginStatItem",
     "OwnerTypeSplit",
     "OwnerTypeStatItem",
     "PowertrainStatItem",
@@ -1874,7 +2084,9 @@ __all__ = [
     "RegionalCountItem",
     "SnapshotSummary",
     "StatsAgeMileageMatrix",
+    "StatsAvgAgeByOrigin",
     "StatsAvgMileageByAge",
+    "StatsBrandByOrigin",
     "StatsByAge",
     "StatsByBodyType",
     "StatsByCategory",
@@ -1884,6 +2096,7 @@ __all__ = [
     "StatsByFuel",
     "StatsByFuelDetail",
     "StatsByMileage",
+    "StatsByOrigin",
     "StatsByOwnerType",
     "StatsByPowertrain",
     "StatsByProductionYear",
@@ -1895,6 +2108,9 @@ __all__ = [
     "StatsEuroByFuel",
     "StatsEvAdoptionByYear",
     "StatsHighMileageSegments",
+    "StatsOriginBlocBreakdown",
+    "StatsOriginByCounty",
+    "StatsOriginByYear",
     "StatsRegionBrands",
     "StatsRegionComposition",
     "StatsRegionalByRegion",
