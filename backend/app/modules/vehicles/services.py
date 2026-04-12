@@ -140,6 +140,65 @@ URBAN_MUNICIPALITIES: frozenset[str] = frozenset(
     }
 )
 
+# Per ``dashboard-import-origins`` REQ-6: the 26 EU member-state ISO-3166
+# alpha-3 codes used by the bloc-CASE in ``stats_origin_bloc_breakdown``
+# (T08). LTU is intentionally excluded — it's the ``Domestic`` bucket, not
+# the ``EU`` bucket. The set is spec-frozen; ``test_eu_member_iso3.py``
+# pins it verbatim so any drift trips the gate and forces a spec/refine
+# cycle.
+EU_MEMBER_ISO3: frozenset[str] = frozenset(
+    {
+        "AUT",
+        "BEL",
+        "BGR",
+        "HRV",
+        "CYP",
+        "CZE",
+        "DNK",
+        "EST",
+        "FIN",
+        "FRA",
+        "DEU",
+        "GRC",
+        "HUN",
+        "IRL",
+        "ITA",
+        "LVA",
+        "LUX",
+        "MLT",
+        "NLD",
+        "POL",
+        "PRT",
+        "ROU",
+        "SVK",
+        "SVN",
+        "ESP",
+        "SWE",
+    }
+)
+
+# Per ``dashboard-import-origins`` top-N caps. Each cap is spec-frozen and
+# pinned by ``test_eu_member_iso3.py``.
+#
+# - ``TOP_N_ORIGIN_BAR`` (REQ-1): top-N origins shown on the bar chart;
+#   rows beyond the cap roll into ``Other``; NULL/empty origin code
+#   becomes the trailing ``Unknown`` bucket.
+# - ``TOP_N_ORIGIN_HEATMAP`` (REQ-3): top-N origins shown on the
+#   county x origin heatmap; cells outside the top-N are absent (zero).
+# - ``TOP_N_ORIGIN_AREA`` (REQ-2 + REQ-4): top-N origins per the stacked
+#   area-by-year chart and the brand-by-origin chart's origin axis;
+#   origins outside the cap roll into ``Other`` per bucket.
+# - ``TOP_N_BRAND`` (REQ-4): top-N brands shown on the brand-by-origin
+#   chart's brand axis.
+# - ``ORIGIN_BY_YEAR_WINDOW`` (REQ-2): width in years (inclusive) of the
+#   sliding window centred on the snapshot year; the chart shows
+#   ``window + 1`` year ticks.
+TOP_N_ORIGIN_BAR: int = 15
+TOP_N_ORIGIN_HEATMAP: int = 10
+TOP_N_ORIGIN_AREA: int = 5
+TOP_N_BRAND: int = 10
+ORIGIN_BY_YEAR_WINDOW: int = 20
+
 # Per REQ-6: forgiving-coercion failures emit a debug log on this logger.
 # Tests assert the log line via ``caplog.set_level(DEBUG, logger=...)``.
 _PARSE_FAILURE_LOGGER = logging.getLogger("vehicles.parse_failure")

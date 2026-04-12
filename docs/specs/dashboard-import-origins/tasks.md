@@ -52,7 +52,7 @@
 
 ## T02 — Backend: `EU_MEMBER_ISO3` constant + top-N caps + dedicated unit test
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/services.py`
   - `backend/tests/vehicles/test_eu_member_iso3.py` (new)
@@ -504,7 +504,13 @@ Appended by implementer/debugger/qa-engineer. One section per task.
 
 ### T02 notes
 
-- (empty)
+- Added `EU_MEMBER_ISO3` (26-member frozenset, LTU excluded) + 5 top-N
+  caps (`TOP_N_ORIGIN_BAR=15`, `_HEATMAP=10`, `_AREA=5`, `TOP_N_BRAND=10`,
+  `ORIGIN_BY_YEAR_WINDOW=20`) as module-level constants in `services.py`,
+  placed beside the existing `URBAN_MUNICIPALITIES` frozenset.
+- 8 drift-pin unit tests in `tests/vehicles/test_eu_member_iso3.py`.
+- Ruff SIM300 forced literal-on-left (`canonical == EU_MEMBER_ISO3`),
+  mirroring the project's `URBAN_MUNICIPALITIES` test pattern.
 
 ### T03 notes
 
