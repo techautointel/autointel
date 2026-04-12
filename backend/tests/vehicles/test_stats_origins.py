@@ -710,3 +710,162 @@ async def test_stats_origin_by_county_empty_db_returns_404(
     response = await http_client.get(_STATS_ORIGIN_BY_COUNTY)
     assert response.status_code == 404, response.text
     assert response.json() == {"detail": "no snapshots ingested yet"}
+
+
+# ===========================================================================
+# T06 — /stats/brand-by-origin (REQ-4) populated + empty-DB.
+# ===========================================================================
+#
+# Top-10 brands x top-5 origins + ``Other`` per brand (REQ-4). The
+# ``sample-origins.csv`` fixture has 15 distinct brands; ties at count=2
+# (AUDI, SKODA, TOYOTA, VOLKSWAGEN, VOLVO) are broken alphabetically, so
+# the top-10 is:
+#
+#   AUDI=2, SKODA=2, TOYOTA=2, VOLKSWAGEN=2, VOLVO=2,
+#   BMW=1, CHEVROLET=1, DACIA=1, FIAT=1, FORD=1.
+#
+# Top-5 origins globally (REQ-1 picker over the whole snapshot, NULL/empty
+# excluded): DEU=2 wins outright; ties at 1 broken by code asc → AUS, CAN,
+# CHE, CZE → top-5 = ["DEU", "AUS", "CAN", "CHE", "CZE"].
+#
+# Per-brand origin rollup (top-5 codes + ``Other``; ``Other`` aggregates
+# everything outside the top-5 INCLUDING NULL/empty ``KILMES_SALIS``):
+#
+#   AUDI       total=2  DEU=0 AUS=0 CAN=0 CHE=1 CZE=0 Other=1  (LTU)
+#   SKODA      total=2  DEU=0 AUS=0 CAN=0 CHE=0 CZE=1 Other=1  (POL)
+#   TOYOTA     total=2  DEU=0 AUS=1 CAN=0 CHE=0 CZE=0 Other=1  (JPN)
+#   VOLKSWAGEN total=2  DEU=1 AUS=0 CAN=0 CHE=0 CZE=0 Other=1  (NLD)
+#   VOLVO      total=2  DEU=0 AUS=0 CAN=0 CHE=0 CZE=0 Other=2  (SWE+NOR)
+#   BMW        total=1  DEU=1 (rest 0)
+#   CHEVROLET  total=1  Other=1 (USA)
+#   DACIA      total=1  Other=1 (ROU)
+#   FIAT       total=1  Other=1 (ITA)
+#   FORD       total=1  CAN=1 (rest 0)
+#
+# OPEL (1 row, empty ``KILMES_SALIS``) is dropped — it falls outside the
+# alpha-sorted top-10 1-count tier (OPEL > FORD).
+
+_STATS_BRAND_BY_ORIGIN = f"{_API}/vehicles/stats/brand-by-origin"
+
+_FIXTURE_TOP5_ORIGINS: list[str] = ["DEU", "AUS", "CAN", "CHE", "CZE"]
+_FIXTURE_BRAND_BY_ORIGIN_EXPECTED: dict[str, dict[str, int]] = {
+    "AUDI": {"DEU": 0, "AUS": 0, "CAN": 0, "CHE": 1, "CZE": 0, "Other": 1},
+    "SKODA": {"DEU": 0, "AUS": 0, "CAN": 0, "CHE": 0, "CZE": 1, "Other": 1},
+    "TOYOTA": {"DEU": 0, "AUS": 1, "CAN": 0, "CHE": 0, "CZE": 0, "Other": 1},
+    "VOLKSWAGEN": {"DEU": 1, "AUS": 0, "CAN": 0, "CHE": 0, "CZE": 0, "Other": 1},
+    "VOLVO": {"DEU": 0, "AUS": 0, "CAN": 0, "CHE": 0, "CZE": 0, "Other": 2},
+    "BMW": {"DEU": 1, "AUS": 0, "CAN": 0, "CHE": 0, "CZE": 0, "Other": 0},
+    "CHEVROLET": {"DEU": 0, "AUS": 0, "CAN": 0, "CHE": 0, "CZE": 0, "Other": 1},
+    "DACIA": {"DEU": 0, "AUS": 0, "CAN": 0, "CHE": 0, "CZE": 0, "Other": 1},
+    "FIAT": {"DEU": 0, "AUS": 0, "CAN": 0, "CHE": 0, "CZE": 0, "Other": 1},
+    "FORD": {"DEU": 0, "AUS": 0, "CAN": 1, "CHE": 0, "CZE": 0, "Other": 0},
+}
+_FIXTURE_BRAND_TOTALS: dict[str, int] = {
+    "AUDI": 2,
+    "SKODA": 2,
+    "TOYOTA": 2,
+    "VOLKSWAGEN": 2,
+    "VOLVO": 2,
+    "BMW": 1,
+    "CHEVROLET": 1,
+    "DACIA": 1,
+    "FIAT": 1,
+    "FORD": 1,
+}
+
+
+@pytest.mark.asyncio
+async def test_stats_brand_by_origin_populated_top10_x_top5_plus_other(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-4 — populated: top-10 brands x top-5 origins + ``Other``.
+
+    Asserts:
+
+    * ``top_origins`` is the top-5 set (by count desc, code asc).
+    * ``items`` is exactly 10 brands.
+    * Every item's ``counts`` mapping has the SAME stable key set: the 5
+      top-origin codes plus the literal key ``"Other"`` (REQ-4 stable
+      key set contract).
+    * Per-brand sums equal ``total``.
+    * Items are sorted by ``total`` desc.
+    * ``Nuasmeninta`` (had it been present) would pass through —
+      asserted indirectly: no per-brand filtering is applied beyond
+      top-10 selection.
+    """
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _ingest_fixture(async_db_session)
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_BRAND_BY_ORIGIN)
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    assert body["snapshot_date"] == "2026-01-01"
+    assert body["top_origins"] == _FIXTURE_TOP5_ORIGINS, (
+        f"top_origins must equal {_FIXTURE_TOP5_ORIGINS}, got {body['top_origins']}"
+    )
+
+    items = body["items"]
+    assert len(items) == 10, f"expected 10 brand items, got {len(items)}"
+
+    # Stable key set across all per-brand counts mappings.
+    expected_keys: frozenset[str] = frozenset([*_FIXTURE_TOP5_ORIGINS, "Other"])
+    for item in items:
+        assert frozenset(item["counts"].keys()) == expected_keys, (
+            f"brand {item['marke_code']!r} has unexpected counts keys: "
+            f"{sorted(item['counts'].keys())}"
+        )
+
+    # Per-brand sums equal ``total``.
+    for item in items:
+        bucket_sum = sum(item["counts"].values())
+        assert bucket_sum == item["total"], (
+            f"brand {item['marke_code']!r}: counts sum {bucket_sum} != total "
+            f"{item['total']}"
+        )
+
+    # Sorted by ``total`` desc.
+    totals = [item["total"] for item in items]
+    assert totals == sorted(totals, reverse=True), (
+        f"items must be sorted by total desc, got totals={totals}"
+    )
+
+    # Brand set must equal the expected top-10.
+    brand_codes = {item["marke_code"] for item in items}
+    assert brand_codes == set(_FIXTURE_BRAND_TOTALS.keys()), (
+        f"brand set mismatch: missing="
+        f"{set(_FIXTURE_BRAND_TOTALS.keys()) - brand_codes}, unexpected="
+        f"{brand_codes - set(_FIXTURE_BRAND_TOTALS.keys())}"
+    )
+
+    # Per-brand totals + per-(brand, origin) cells.
+    items_by_brand = {item["marke_code"]: item for item in items}
+    for brand_code, expected_total in _FIXTURE_BRAND_TOTALS.items():
+        item = items_by_brand[brand_code]
+        assert item["total"] == expected_total, (
+            f"brand {brand_code} total mismatch: expected {expected_total}, "
+            f"got {item['total']}"
+        )
+        expected_counts = _FIXTURE_BRAND_BY_ORIGIN_EXPECTED[brand_code]
+        for origin_code, expected_count in expected_counts.items():
+            actual = item["counts"][origin_code]
+            assert actual == expected_count, (
+                f"brand {brand_code} origin {origin_code}: "
+                f"expected {expected_count}, got {actual}"
+            )
+
+
+@pytest.mark.asyncio
+async def test_stats_brand_by_origin_empty_db_returns_404(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-4 — empty-DB → 404 with byte-exact body."""
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_BRAND_BY_ORIGIN)
+    assert response.status_code == 404, response.text
+    assert response.json() == {"detail": "no snapshots ingested yet"}

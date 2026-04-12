@@ -2678,4 +2678,53 @@ async def get_stats_origin_by_county(
     return await services.stats_origin_by_county(session, resolved)
 
 
+# ---------------------------------------------------------------------------
+# dashboard-import-origins T06 — /stats/brand-by-origin (REQ-4).
+# ---------------------------------------------------------------------------
+#
+# Per-brand origin breakdown for top-10 brands x top-5 origins +
+# ``Other`` per brand. ``Other`` aggregates everything outside the top-5
+# INCLUDING NULL/empty ``KILMES_SALIS``. Per-brand sums equal ``total``.
+# Empty-DB-404 contract identical to :func:`get_stats_by_origin`.
+
+from app.modules.vehicles.schemas import StatsBrandByOrigin  # noqa: E402
+
+
+@router.get("/stats/brand-by-origin", response_model=StatsBrandByOrigin)
+async def get_stats_brand_by_origin(
+    snapshot_date: date | None = None,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsBrandByOrigin:
+    """REQ-4: top-10 brand x top-5 origin breakdown + ``Other``.
+
+    Returns ``{snapshot_date, top_origins: [code, ...], items: [{marke_code,
+    total, counts: {code: int, ..., Other: int}}, ...]}``. The ≤10 items
+    are sorted by ``total`` desc; ``top_origins`` has up to 5 codes
+    (globally top across the snapshot, ties broken by code asc). Each
+    item's ``counts`` mapping has the SAME stable key set: the 5 top
+    origin codes plus the literal key ``"Other"`` (which aggregates
+    everything else, including NULL/empty ``KILMES_SALIS``). Values sum
+    to ``total``.
+
+    ``Nuasmeninta`` brands are pass-through (consistent with
+    fleet-overview-dashboard decision 3) — they may legitimately appear
+    in the top-10.
+
+    Empty-DB-404 contract: identical to :func:`get_stats_by_origin` —
+    404 with body ``{"detail": "no snapshots ingested yet"}`` only when
+    no explicit ``snapshot_date`` was supplied AND no successful imports
+    exist.
+    """
+
+    resolved = await services.resolve_snapshot_date(session, snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+
+    return await services.stats_brand_by_origin(session, resolved)
+
+
 __all__ = ["router"]

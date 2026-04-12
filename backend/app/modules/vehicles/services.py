@@ -113,6 +113,7 @@ if TYPE_CHECKING:
     from app.modules.vehicles.schemas import (
         LookupRow,
         SnapshotSummary,
+        StatsBrandByOrigin,
         StatsByOrigin,
         StatsOriginByCounty,
         StatsOriginByYear,
@@ -3517,6 +3518,167 @@ async def stats_origin_by_county(
     )
 
 
+# ---------------------------------------------------------------------------
+# dashboard-import-origins T06 — /stats/brand-by-origin (REQ-4).
+# ---------------------------------------------------------------------------
+#
+# Per-brand origin breakdown for the top-:data:`TOP_N_BRAND` (10) brands x
+# top-:data:`TOP_N_ORIGIN_AREA` (5) ``KILMES_SALIS`` codes + ``Other`` per
+# brand. Three SQL round-trips (each a single ``GROUP BY``):
+#
+#   1. Top-10 brand picker over the snapshot (count desc, code asc tiebreak).
+#      ``MARKE`` rows that are NULL/empty are excluded; ``Nuasmeninta`` is
+#      pass-through (matches fleet-overview-dashboard decision 3).
+#   2. Top-5 ``KILMES_SALIS`` picker globally over the same snapshot
+#      (NULL/empty excluded — those roll into ``Other`` per brand).
+#   3. Per-(marke, kilmes_salis) GROUP BY filtered to the top-10 brand set;
+#      origins outside the top-5 (incl. NULL/empty) bucket into ``Other``
+#      in the Python rollup.
+#
+# Result is sorted by ``total`` desc; ties broken by code asc (matches the
+# top-10 picker order).
+
+
+async def stats_brand_by_origin(
+    session: AsyncSession,
+    snapshot_date: date,
+) -> StatsBrandByOrigin:
+    """Per-brand top-5 ``KILMES_SALIS`` counts + ``Other`` for the top-10
+    brands at ``snapshot_date`` (REQ-4).
+
+    Returns a :class:`StatsBrandByOrigin` envelope with ``top_origins`` (the
+    5 globally top codes by total count over the snapshot, ties broken by
+    code asc) and ``items`` (one entry per top-10 brand). Each item's
+    ``counts`` mapping has a stable key set: the 5 top origin codes plus
+    the literal key ``"Other"``. ``Other`` aggregates everything outside
+    the top-5 INCLUDING NULL/empty ``KILMES_SALIS``. Per-brand sums equal
+    ``total``.
+
+    ``MARKE`` rows that are NULL/empty are excluded from the brand picker;
+    ``Nuasmeninta`` is pass-through (REQ-4 acceptance — consistent with
+    fleet-overview-dashboard decision 3).
+
+    Three SQL round-trips: (1) top-10 brand picker, (2) top-5 origin
+    picker, (3) per-(marke, kilmes_salis) GROUP BY. The Python
+    post-step buckets out-of-top-5 codes (including NULL/empty
+    ``KILMES_SALIS``) into ``Other`` per brand and pads zero-count cells.
+    """
+
+    # Local imports keep the schemas module out of the ingest hot path
+    # while still giving the route handler typed envelopes to return.
+    from app.modules.vehicles.schemas import (
+        BrandByOriginItem,
+        StatsBrandByOrigin,
+    )
+
+    # Step 1 — pick the top-10 ``MARKE`` codes by total count over the
+    # snapshot. Excludes NULL/empty ``MARKE`` (no useful brand bucket);
+    # ``Nuasmeninta`` is pass-through.
+    brand_picker = (
+        select(
+            VehicleSnapshot.marke.label("code"),
+            func.count().label("total"),
+        )
+        .where(
+            VehicleSnapshot.snapshot_date == snapshot_date,
+            VehicleSnapshot.marke.is_not(None),
+            VehicleSnapshot.marke != "",
+        )
+        .group_by(VehicleSnapshot.marke)
+        # Ties broken by code asc for determinism (matches REQ-1 / REQ-2).
+        .order_by(desc(func.count()), VehicleSnapshot.marke)
+        .limit(TOP_N_BRAND)
+    )
+    brand_rows = (await session.execute(brand_picker)).all()
+    top_brands: list[str] = [str(row.code) for row in brand_rows]
+    brand_totals: dict[str, int] = {
+        str(row.code): int(row.total or 0) for row in brand_rows
+    }
+
+    # Step 2 — pick the top-5 ``KILMES_SALIS`` codes globally over the
+    # snapshot (NULL/empty excluded — those roll into ``Other`` later).
+    origin_picker = (
+        select(
+            VehicleSnapshot.kilmes_salis.label("code"),
+            func.count().label("total"),
+        )
+        .where(
+            VehicleSnapshot.snapshot_date == snapshot_date,
+            VehicleSnapshot.kilmes_salis.is_not(None),
+            VehicleSnapshot.kilmes_salis != "",
+        )
+        .group_by(VehicleSnapshot.kilmes_salis)
+        .order_by(desc(func.count()), VehicleSnapshot.kilmes_salis)
+        .limit(TOP_N_ORIGIN_AREA)
+    )
+    origin_rows = (await session.execute(origin_picker)).all()
+    top_origins: list[str] = [str(row.code) for row in origin_rows]
+    top_origin_set: frozenset[str] = frozenset(top_origins)
+
+    # Empty snapshot → return empty envelope (no rows for either picker).
+    if not top_brands:
+        return StatsBrandByOrigin(
+            snapshot_date=snapshot_date,
+            top_origins=top_origins,
+            items=[],
+        )
+
+    # Step 3 — per-(marke, kilmes_salis) GROUP BY filtered to the top-10
+    # brand set. NULL/empty ``KILMES_SALIS`` retained so ``Other`` picks
+    # them up in the Python rollup.
+    cell_stmt = (
+        select(
+            VehicleSnapshot.marke.label("marke"),
+            VehicleSnapshot.kilmes_salis.label("kilmes_salis"),
+            func.count().label("row_count"),
+        )
+        .where(
+            VehicleSnapshot.snapshot_date == snapshot_date,
+            VehicleSnapshot.marke.in_(top_brands),
+        )
+        .group_by(VehicleSnapshot.marke, VehicleSnapshot.kilmes_salis)
+    )
+    cell_rows = (await session.execute(cell_stmt)).all()
+
+    # Initialise every brand with the full key set at zero so ``Other``
+    # and missing top-5 origins are deterministic.
+    counts_by_brand: dict[str, dict[str, int]] = {}
+    for brand in top_brands:
+        cell: dict[str, int] = dict.fromkeys(top_origins, 0)
+        cell["Other"] = 0
+        counts_by_brand[brand] = cell
+
+    for row in cell_rows:
+        brand = str(row.marke)
+        if brand not in counts_by_brand:
+            # Defensive: filter should already prevent this; belt-and-braces.
+            continue
+        origin_code = row.kilmes_salis
+        is_top = (
+            origin_code is not None
+            and origin_code != ""
+            and origin_code in top_origin_set
+        )
+        bucket = origin_code if is_top else "Other"
+        counts_by_brand[brand][bucket] += int(row.row_count or 0)
+
+    # Build items sorted by ``total`` desc (preserves the brand-picker
+    # order which already respects count desc, code asc).
+    items = [
+        BrandByOriginItem(
+            marke_code=brand,
+            total=brand_totals[brand],
+            counts=counts_by_brand[brand],
+        )
+        for brand in top_brands
+    ]
+    return StatsBrandByOrigin(
+        snapshot_date=snapshot_date,
+        top_origins=top_origins,
+        items=items,
+    )
+
+
 __all__ = [
     "EU_MEMBER_ISO3",
     "LOOKUP_FIELD_MAP",
@@ -3545,6 +3707,7 @@ __all__ = [
     "parse_int",
     "resolve_snapshot_date",
     "search_vehicles",
+    "stats_brand_by_origin",
     "stats_by_origin",
     "stats_origin_by_county",
     "stats_origin_by_year",
