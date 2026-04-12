@@ -77,7 +77,7 @@
 
 ## T03 — Backend: `GET /stats/by-origin` (REQ-1)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/services.py`
   - `backend/app/modules/vehicles/routes.py`
@@ -514,7 +514,19 @@ Appended by implementer/debugger/qa-engineer. One section per task.
 
 ### T03 notes
 
-- (empty)
+- Implemented `services.stats_by_origin` (single GROUP BY kilmes_salis with
+  Python top-15 + Other + Unknown rollup, mirroring `stats.stats_by_body_type`)
+  and mounted `GET /api/v1/vehicles/stats/by-origin` reusing the
+  empty-DB-404 pattern via `services.resolve_snapshot_date`.
+- Empty-string `kilmes_salis` is normalised to NULL at ingest by
+  `_str_or_none`, so the Python rollup defensively buckets BOTH NULL and
+  ""→Unknown and ALSO appends Other/Unknown only when their counts > 0
+  (mirrors the body-type "omit when zero" semantic).
+- 18 distinct named codes in `sample-origins.csv`; 15 land in top-15 (DEU=2
+  + 14 singletons), 3 → Other, 1 NULL → Unknown; 16+3+1 == 20 fixture rows.
+- Forward-ref `StatsByOrigin` return type forced a TYPE_CHECKING-block import
+  in `services.py` (F821 under future-annotations); also exported the 5 top-N
+  caps + EU_MEMBER_ISO3 + new helper in `__all__`.
 
 ### T04 notes
 

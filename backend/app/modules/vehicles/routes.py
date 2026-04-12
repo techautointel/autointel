@@ -2534,4 +2534,54 @@ async def get_stats_high_mileage_segments(
     )
 
 
+# ---------------------------------------------------------------------------
+# dashboard-import-origins T03 — /stats/by-origin (REQ-1).
+# ---------------------------------------------------------------------------
+#
+# Top-15 ``KILMES_SALIS`` named codes by count desc + an ``"Other"`` rollup
+# of the long tail + a final ``"Unknown"`` entry for rows with NULL/empty
+# ``KILMES_SALIS`` (only when each rollup count > 0). Empty-DB-404 contract
+# is identical to :func:`get_stats_by_body_type` — 404 with body
+# ``{"detail": "no snapshots ingested yet"}`` only when no explicit
+# ``snapshot_date`` was supplied AND no successful imports exist; an
+# explicit non-existent ``snapshot_date`` returns 200 with empty items.
+
+from app.modules.vehicles.schemas import StatsByOrigin  # noqa: E402
+
+
+@router.get("/stats/by-origin", response_model=StatsByOrigin)
+async def get_stats_by_origin(
+    snapshot_date: date | None = None,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsByOrigin:
+    """REQ-1: per-``KILMES_SALIS`` counts for the resolved snapshot.
+
+    Returns ``{snapshot_date, items: [{kilmes_salis_code, count}, ...]}``
+    where items is up to 17 entries: up to 15 named ISO-3 codes (top-15
+    sorted by ``count`` desc, ties broken by code ascending), an
+    optional ``"Other"`` rollup of named codes beyond the top-15
+    (omitted when ≤15 distinct named codes match), and an optional
+    final ``"Unknown"`` entry for rows with NULL/empty ``KILMES_SALIS``
+    (omitted when zero).
+
+    Empty-DB-404 contract: identical to :func:`get_stats_by_body_type`
+    — 404 with body ``{"detail": "no snapshots ingested yet"}`` only
+    when no explicit ``snapshot_date`` was supplied AND no successful
+    imports exist. An explicit ``snapshot_date`` is passed through
+    verbatim by :func:`services.resolve_snapshot_date`; non-existent
+    dates yield 200 with an empty ``items`` list (the GROUP BY simply
+    matches no rows).
+    """
+
+    resolved = await services.resolve_snapshot_date(session, snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+
+    return await services.stats_by_origin(session, resolved)
+
+
 __all__ = ["router"]

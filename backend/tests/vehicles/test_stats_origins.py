@@ -7,12 +7,45 @@ T01 — schema-import smoke. Asserts the 13 new Pydantic shapes added to
 ``app.modules.vehicles.schemas`` for the 6 stats endpoints round-trip
 through ``model_dump()`` with representative payloads. No routes /
 services exercised yet — those land starting at T03.
+
+T03 — REQ-1: ``GET /api/v1/vehicles/stats/by-origin``. Populated +
+empty-DB-404 + explicit-non-existent-snapshot integration tests pinned
+to ``snapshot_date=2026-01-01`` against the hand-rolled
+``sample-origins.csv`` fixture (T01).
 """
 
 from __future__ import annotations
 
 from datetime import date
+from pathlib import Path
+from typing import TYPE_CHECKING
 
+import pytest
+import pytest_asyncio
+from fastapi_users_db_sqlalchemy import SQLAlchemyUserDatabase
+from httpx import ASGITransport, AsyncClient
+
+# Module-scope imports register the lookup + snapshot tables on
+# ``Base.metadata`` BEFORE the ``async_test_engine`` fixture runs
+# ``create_all`` (mirrors the sibling test_age_mileage_stats.py harness).
+from app.modules.auth.models import User
+from app.modules.vehicles.models import (  # noqa: F401 — registers tables
+    Apskritis,
+    DaeStatusas,
+    Degalai,
+    DeguluRezimas,
+    ElektrineTp,
+    HibridinesTpKategorija,
+    ImportLog,
+    KategorijaKlase,
+    PavaruDezesTipas,
+    SpecKodas,
+    UzbaigtumoPakopa,
+    VairasDesineje,
+    ValdGimDatInt,
+    ValdTipas,
+    VehicleSnapshot,
+)
 from app.modules.vehicles.schemas import (
     AvgAgeByOriginItem,
     BlocBreakdownItem,
@@ -28,6 +61,9 @@ from app.modules.vehicles.schemas import (
     StatsOriginByCounty,
     StatsOriginByYear,
 )
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 SNAPSHOT = date(2026, 1, 1)
 
@@ -147,3 +183,245 @@ def test_stats_origin_bloc_breakdown_round_trips() -> None:
         "Unknown",
     ]
     assert sum(item["count"] for item in dumped["items"]) == 20
+
+
+# ===========================================================================
+# T03 — /stats/by-origin (REQ-1) populated + empty-DB + non-existent-date.
+# ===========================================================================
+#
+# The hand-rolled ``sample-origins.csv`` fixture (T01) has 20 rows pinned to
+# ``snapshot_date=2026-01-01`` and covers 18 distinct named ``KILMES_SALIS``
+# codes (DEU appearing twice, the rest singletons) plus 1 row with empty
+# ``KILMES_SALIS``. The top-15 + ``Other`` + ``Unknown`` rollup therefore
+# splits as:
+#
+#   * Top-15 named buckets sum to 16 rows (DEU=2 + 14 singletons).
+#   * ``Other`` aggregates the remaining 3 named singletons → count=3.
+#   * ``Unknown`` aggregates the 1 empty-``KILMES_SALIS`` row → count=1.
+#
+# Total: 16 + 3 + 1 = 20, matching the fixture row count.
+
+_API = "/api/v1"
+_STATS_BY_ORIGIN = f"{_API}/vehicles/stats/by-origin"
+_LOGIN = f"{_API}/auth/login"
+
+_TEST_EMAIL = "vehicles-import-origins-stats-user@example.com"
+_TEST_PASSWORD = "Vehicles-ImportOrigins-T03-Secret"
+
+_FIXTURE_PATH: Path = Path(__file__).parent / "fixtures" / "sample-origins.csv"
+_SNAPSHOT_DATE = date(2026, 1, 1)
+_NON_EXISTENT_SNAPSHOT = date(2099, 12, 31)
+
+
+# ---------------------------------------------------------------------------
+# Shared httpx + login + ingest helpers — copied from the sibling
+# test_age_mileage_stats.py module (same pattern as every integration-shaped
+# test in this directory).
+# ---------------------------------------------------------------------------
+
+
+async def _seed_user(session: AsyncSession, *, email: str, password: str) -> User:
+    """Seed a User directly via UserManager.create — no CLI."""
+    from app.modules.auth.manager import UserManager
+    from app.modules.auth.schemas import UserCreate
+
+    user_db = SQLAlchemyUserDatabase(session, User)
+    manager = UserManager(user_db)
+    user = await manager.create(UserCreate(email=email, password=password))
+    await session.commit()
+    return user
+
+
+def _build_client(session: AsyncSession) -> AsyncClient:
+    """Build an httpx.AsyncClient bound to the FastAPI app over ASGITransport."""
+    from app.core.db import get_db
+    from app.main import app
+    from app.modules.auth.rate_limit import login_rate_limiter
+
+    async def _override_get_db():
+        yield session
+
+    async def _noop_rate_limit() -> None:
+        return None
+
+    app.dependency_overrides[get_db] = _override_get_db
+    app.dependency_overrides[login_rate_limiter] = _noop_rate_limit
+
+    return AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://testserver",
+    )
+
+
+@pytest_asyncio.fixture
+async def http_client(async_db_session: AsyncSession):
+    """Yield an httpx.AsyncClient wired to the app + the test DB session."""
+    from app.main import app
+
+    client = _build_client(async_db_session)
+    try:
+        yield client
+    finally:
+        await client.aclose()
+        app.dependency_overrides.clear()
+
+
+async def _login(client: AsyncClient) -> None:
+    """Log in as the seeded test user; raises if login does not 2xx."""
+    response = await client.post(
+        _LOGIN,
+        data={"username": _TEST_EMAIL, "password": _TEST_PASSWORD},
+    )
+    assert 200 <= response.status_code < 300, (
+        f"login must succeed, got {response.status_code}: {response.text!r}"
+    )
+    assert client.cookies.get("autointel_session"), (
+        "login must set autointel_session cookie"
+    )
+
+
+async def _ingest_fixture(session: AsyncSession) -> None:
+    """Ingest the 20-row sample-origins.csv fixture at 2026-01-01."""
+    from app.modules.vehicles.services import stream_ingest_legacy
+
+    await stream_ingest_legacy(
+        session,
+        csv_path=_FIXTURE_PATH,
+        snapshot_date=_SNAPSHOT_DATE,
+    )
+
+
+# ---------------------------------------------------------------------------
+# REQ-1 — populated test.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_stats_by_origin_populated_top15_plus_other_plus_unknown(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-1 — top-15 named buckets sorted by count desc, then ``Other``,
+    then ``Unknown``; the items list sums to the fixture row count.
+
+    The ``sample-origins.csv`` fixture has 18 distinct named
+    ``KILMES_SALIS`` codes (DEU=2, the other 17 each =1) plus 1 row with
+    empty ``KILMES_SALIS``. Expected response:
+
+    * 15 named items (DEU first with count=2, then 14 singletons in
+      tie-broken sort order).
+    * One ``Other`` item with count=3 (the 3 named codes that fell
+      outside the top-15).
+    * One ``Unknown`` item with count=1 (the row with empty
+      ``KILMES_SALIS``).
+    * Sum of all counts == 20 (the fixture row count).
+    """
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _ingest_fixture(async_db_session)
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_BY_ORIGIN)
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    assert body["snapshot_date"] == "2026-01-01"
+    items = body["items"]
+
+    # Length: 15 named + Other + Unknown == 17.
+    assert len(items) == 17, (
+        f"expected 15 named + Other + Unknown == 17 items; got {len(items)}"
+    )
+
+    codes = [item["kilmes_salis_code"] for item in items]
+
+    # ``Other`` and ``Unknown`` must be the LAST two entries (in that
+    # order — Other before Unknown).
+    assert codes[-2] == "Other", f"second-to-last item must be Other; got {codes[-2]!r}"
+    assert codes[-1] == "Unknown", f"last item must be Unknown; got {codes[-1]!r}"
+
+    # The 15 named codes precede Other; ``DEU`` (count=2) sorts first.
+    assert codes[0] == "DEU", f"top-1 code must be DEU; got {codes[0]!r}"
+    assert items[0]["count"] == 2
+
+    # ≥17 distinct origins exercised across the response (15 named codes
+    # in items + Other + Unknown = 17 distinct buckets, but Other rolls
+    # up 3 codes so 18 distinct named codes were seen by the SQL).
+    distinct_codes = set(codes)
+    assert len(distinct_codes) >= 17
+
+    # Other rolls up the 3 named codes that fell outside the top-15.
+    other = next(item for item in items if item["kilmes_salis_code"] == "Other")
+    assert other["count"] == 3, f"Other must roll up 3 rows; got {other['count']}"
+
+    # Unknown captures the single empty-KILMES_SALIS row.
+    unknown = next(item for item in items if item["kilmes_salis_code"] == "Unknown")
+    assert unknown["count"] == 1, f"Unknown must be 1; got {unknown['count']}"
+
+    # Total counts sum to the fixture row count (20).
+    total = sum(item["count"] for item in items)
+    assert total == 20, f"sum of counts must equal fixture row count 20; got {total}"
+
+    # Top-15 named items are sorted by count desc — the rest are singletons
+    # so DEU=2 leads, every other top-15 entry has count==1.
+    top_15_named = items[:15]
+    counts = [item["count"] for item in top_15_named]
+    assert counts == sorted(counts, reverse=True), (
+        f"top-15 named items must be sorted by count desc; got {counts}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# REQ-1 — empty-DB-404 test.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_stats_by_origin_empty_db_returns_404(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-1 — empty-DB → 404 with byte-exact body.
+
+    When no successful imports exist AND no explicit ``snapshot_date`` is
+    supplied, the route must 404 with the project-standard byte-exact
+    body ``{"detail": "no snapshots ingested yet"}`` (matches the
+    fleet-overview-dashboard / dashboard-age-mileage 404 contract).
+    """
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_BY_ORIGIN)
+    assert response.status_code == 404, response.text
+    assert response.json() == {"detail": "no snapshots ingested yet"}
+
+
+# ---------------------------------------------------------------------------
+# REQ-1 — explicit non-existent snapshot_date returns 200 with empty items.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_stats_by_origin_non_existent_snapshot_returns_empty_items(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-1 — explicit non-existent ``snapshot_date`` → 200 + empty items.
+
+    ``resolve_snapshot_date`` passes an explicit date through verbatim
+    without validating its existence. When the supplied date has zero
+    matching rows in ``vehicle_snapshots``, the GROUP BY returns no rows
+    and the rollup yields an empty ``items`` list (no Other, no Unknown).
+    """
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _ingest_fixture(async_db_session)
+    await _login(http_client)
+
+    response = await http_client.get(
+        _STATS_BY_ORIGIN,
+        params={"snapshot_date": _NON_EXISTENT_SNAPSHOT.isoformat()},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    assert body["snapshot_date"] == _NON_EXISTENT_SNAPSHOT.isoformat()
+    assert body["items"] == []

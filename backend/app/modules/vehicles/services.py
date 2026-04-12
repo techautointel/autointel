@@ -113,6 +113,7 @@ if TYPE_CHECKING:
     from app.modules.vehicles.schemas import (
         LookupRow,
         SnapshotSummary,
+        StatsByOrigin,
         VehicleSearchRow,
     )
 
@@ -3124,9 +3125,116 @@ async def search_vehicles(
     )
 
 
+# ---------------------------------------------------------------------------
+# dashboard-import-origins T03 — /stats/by-origin (REQ-1).
+# ---------------------------------------------------------------------------
+#
+# Top-:data:`TOP_N_ORIGIN_BAR` (15) named ``KILMES_SALIS`` codes by count
+# desc, followed by an ``"Other"`` rollup of the long tail and a final
+# ``"Unknown"`` entry for rows with NULL or empty ``KILMES_SALIS``. Empty
+# ``KILMES_SALIS`` values are normalised to NULL at ingest time
+# (:func:`_str_or_none`) so the GROUP BY only ever sees a NULL bucket.
+#
+# Single round-trip: one ``SELECT kilmes_salis, COUNT(*) FROM
+# vehicle_snapshots WHERE snapshot_date = :d GROUP BY kilmes_salis
+# ORDER BY count DESC, kilmes_salis`` query. The top-15 + ``Other`` +
+# ``Unknown`` rollup runs in Python after the round-trip — same shape as
+# :func:`stats.stats_by_body_type` (dashboard-age-mileage T07).
+#
+# When the resolved snapshot has zero matching rows (e.g. an explicit
+# non-existent ``snapshot_date`` query param), the GROUP BY yields no
+# rows and the function returns an empty list — neither ``Other`` nor
+# ``Unknown`` is appended unless they would carry a positive count
+# (matching REQ-1's "rows beyond top-15 → Other" / "NULL/empty → Unknown"
+# wording: a zero-count bucket has nothing to roll up).
+
+
+async def stats_by_origin(
+    session: AsyncSession,
+    snapshot_date: date,
+) -> StatsByOrigin:
+    """Per-``KILMES_SALIS`` counts (top-15 + ``Other`` + ``Unknown``) for
+    ``snapshot_date`` (REQ-1).
+
+    Returns a :class:`StatsByOrigin` envelope wrapping a list of
+    :class:`OriginStatItem` rows shaped as:
+
+    * Up to 15 named entries — the top 15 distinct ``KILMES_SALIS``
+      values sorted by ``count`` desc (ties broken by code ascending so
+      the response is deterministic).
+    * Then an optional ``{"kilmes_salis_code": "Other", "count": N}``
+      rolling up every named code beyond the top 15. OMITTED when ≤15
+      distinct named codes match (the rolled-up sum would be zero).
+    * Then an optional final ``{"kilmes_salis_code": "Unknown",
+      "count": N}`` for rows with NULL ``KILMES_SALIS``. OMITTED when
+      zero (REQ-1's "trailing Unknown only when present" semantic).
+
+    Single round-trip: one ``SELECT kilmes_salis, COUNT(*) FROM
+    vehicle_snapshots WHERE snapshot_date = :d GROUP BY kilmes_salis
+    ORDER BY count DESC, kilmes_salis`` query. The top-15 + ``Other``
+    rollup logic runs in Python after the round-trip — same shape as
+    :func:`stats.stats_by_body_type` (dashboard-age-mileage T07).
+    """
+
+    # Local import keeps the schemas module out of the ingest hot path
+    # while still giving the route handler a typed envelope to return.
+    from app.modules.vehicles.schemas import OriginStatItem, StatsByOrigin
+
+    row_count_col = func.count().label("row_count")
+    bucket_col = VehicleSnapshot.kilmes_salis
+    stmt = (
+        select(bucket_col.label("bucket"), row_count_col)
+        .where(VehicleSnapshot.snapshot_date == snapshot_date)
+        .group_by(bucket_col)
+        .order_by(desc(row_count_col), bucket_col)
+    )
+
+    result = await session.execute(stmt)
+    rows = result.all()
+
+    # Split NULL-bucket row out so the ``Unknown`` entry can be appended
+    # last regardless of where it sorted in the SQL ORDER BY (NULL
+    # ordering is backend-dependent — Postgres puts NULLs last under
+    # DESC by default, SQLite puts them first; do the split in Python so
+    # we don't depend on either behaviour). Empty-string ``KILMES_SALIS``
+    # is normalised to NULL at ingest time (see :func:`_str_or_none`).
+    named_rows: list[tuple[str, int]] = []
+    unknown_count: int = 0
+    for row in rows:
+        bucket = row.bucket
+        count = int(row.row_count or 0)
+        if bucket is None or bucket == "":
+            unknown_count += count
+        else:
+            named_rows.append((bucket, count))
+
+    items: list[OriginStatItem] = []
+    top = named_rows[:TOP_N_ORIGIN_BAR]
+    tail = named_rows[TOP_N_ORIGIN_BAR:]
+    items.extend(
+        OriginStatItem(kilmes_salis_code=code, count=count) for code, count in top
+    )
+    if tail:
+        items.append(
+            OriginStatItem(
+                kilmes_salis_code="Other",
+                count=sum(count for _, count in tail),
+            )
+        )
+    if unknown_count > 0:
+        items.append(OriginStatItem(kilmes_salis_code="Unknown", count=unknown_count))
+    return StatsByOrigin(snapshot_date=snapshot_date, items=items)
+
+
 __all__ = [
+    "EU_MEMBER_ISO3",
     "LOOKUP_FIELD_MAP",
     "LOOKUP_TABLE_MAP",
+    "ORIGIN_BY_YEAR_WINDOW",
+    "TOP_N_BRAND",
+    "TOP_N_ORIGIN_AREA",
+    "TOP_N_ORIGIN_BAR",
+    "TOP_N_ORIGIN_HEATMAP",
     "URBAN_MUNICIPALITIES",
     "ImportLogResult",
     "apply_collision_count_pass",
@@ -3146,6 +3254,7 @@ __all__ = [
     "parse_int",
     "resolve_snapshot_date",
     "search_vehicles",
+    "stats_by_origin",
     "stream_ingest",
     "stream_ingest_legacy",
 ]
