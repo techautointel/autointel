@@ -2584,4 +2584,51 @@ async def get_stats_by_origin(
     return await services.stats_by_origin(session, resolved)
 
 
+# ---------------------------------------------------------------------------
+# dashboard-import-origins T04 — /stats/origin-by-year (REQ-2).
+# ---------------------------------------------------------------------------
+#
+# Stacked-area-friendly per-year breakdown of the top-5 ``KILMES_SALIS``
+# codes over the inclusive 20-year window
+# ``[snapshot_year - 20, snapshot_year]`` (21 entries). Origins outside
+# the top-5 — including NULL/empty ``KILMES_SALIS`` — roll into ``Other``
+# per year. Rows with NULL ``PIRM_REG_DATA_LT`` are excluded entirely.
+# Empty-DB-404 contract identical to :func:`get_stats_by_origin`.
+
+from app.modules.vehicles.schemas import StatsOriginByYear  # noqa: E402
+
+
+@router.get("/stats/origin-by-year", response_model=StatsOriginByYear)
+async def get_stats_origin_by_year(
+    snapshot_date: date | None = None,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsOriginByYear:
+    """REQ-2: per-year top-5 ``KILMES_SALIS`` counts + ``Other`` rollup.
+
+    Returns ``{snapshot_date, top_origins: [code, ...], items: [{year,
+    counts: {code: int, ..., Other: int}}, ...]}``. ``items`` always
+    contains exactly 21 entries — one per year in the inclusive window
+    ``[snapshot_year - 20, snapshot_year]`` — so the stacked-area chart
+    renders a stable x-axis even when a year has zero rows. Each year's
+    ``counts`` mapping has the SAME key set: the 5 globally top origin
+    codes (by total count over the window, ties broken by code asc) plus
+    the literal key ``"Other"``.
+
+    Empty-DB-404 contract: identical to :func:`get_stats_by_origin` —
+    404 with body ``{"detail": "no snapshots ingested yet"}`` only when
+    no explicit ``snapshot_date`` was supplied AND no successful imports
+    exist.
+    """
+
+    resolved = await services.resolve_snapshot_date(session, snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+
+    return await services.stats_origin_by_year(session, resolved)
+
+
 __all__ = ["router"]

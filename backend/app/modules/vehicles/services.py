@@ -114,6 +114,7 @@ if TYPE_CHECKING:
         LookupRow,
         SnapshotSummary,
         StatsByOrigin,
+        StatsOriginByYear,
         VehicleSearchRow,
     )
 
@@ -3226,6 +3227,141 @@ async def stats_by_origin(
     return StatsByOrigin(snapshot_date=snapshot_date, items=items)
 
 
+# ---------------------------------------------------------------------------
+# dashboard-import-origins T04 — /stats/origin-by-year (REQ-2).
+# ---------------------------------------------------------------------------
+#
+# Stacked-area-friendly per-year breakdown of the top-:data:`TOP_N_ORIGIN_AREA`
+# (5) ``KILMES_SALIS`` codes over a fixed inclusive 20-year window
+# ``[snapshot_year - ORIGIN_BY_YEAR_WINDOW, snapshot_year]`` (21 entries).
+# Two SQL round-trips:
+#
+#   1. CTE-style ``GROUP BY kilmes_salis`` over the window picks the top-5
+#      codes by total count (ties broken by code asc — same rule as the
+#      REQ-1 top-15 sort, deterministic even when several codes tie).
+#   2. ``GROUP BY EXTRACT(YEAR FROM pirm_reg_data_lt), kilmes_salis`` over
+#      the same window, partitioning rows into top-5 + ``Other``.
+#
+# Rows with NULL ``pirm_reg_data_lt`` are excluded entirely (no year). Rows
+# whose ``KILMES_SALIS`` falls outside the top-5 — including NULL/empty —
+# roll into ``Other`` per year. The Python post-step pads every year in the
+# window with a full top-5 + ``Other`` key set so the stacked-area renders
+# stably even when a year has zero rows for every series.
+
+
+async def stats_origin_by_year(
+    session: AsyncSession,
+    snapshot_date: date,
+) -> StatsOriginByYear:
+    """Per-year top-5 ``KILMES_SALIS`` counts + ``Other`` over the inclusive
+    20-year window ``[snapshot_year - 20, snapshot_year]`` (REQ-2).
+
+    Returns a :class:`StatsOriginByYear` envelope with ``top_origins`` (the
+    5 globally top codes by total count over the window, ties broken by
+    code asc) and ``items`` (one entry per year in the window — exactly 21
+    entries). Each year's ``counts`` mapping has a stable key set: the 5
+    top codes plus the literal key ``"Other"``. Years with zero rows for
+    every series still appear with an all-zero mapping.
+
+    Two SQL round-trips: (1) top-5 picker over the window, (2) per-(year,
+    code) GROUP BY over the same window. The Python post-step buckets
+    out-of-top-5 codes (including NULL/empty ``KILMES_SALIS``) into
+    ``Other`` per year and pads zero-count years.
+    """
+
+    # Local import keeps the schemas module out of the ingest hot path
+    # while still giving the route handler a typed envelope to return.
+    from app.modules.vehicles.schemas import OriginByYearItem, StatsOriginByYear
+
+    snapshot_year = snapshot_date.year
+    window_start = snapshot_year - ORIGIN_BY_YEAR_WINDOW
+    window_end = snapshot_year
+
+    # ``EXTRACT(YEAR FROM date)`` returns a numeric in Postgres; cast to
+    # Integer so the GROUP-BY label round-trips as a Python int and so the
+    # WHERE clause comparisons against ``window_start`` / ``window_end``
+    # don't need implicit numeric coercion. (Same pattern as
+    # :func:`stats.stats_ev_adoption_by_year`.)
+    reg_year_col = (
+        func.extract("year", VehicleSnapshot.pirm_reg_data_lt)
+        .cast(Integer)
+        .label("reg_year")
+    )
+
+    # Step 1 — pick the top-5 ``KILMES_SALIS`` codes by total count over
+    # the window. Excludes NULL/empty ``KILMES_SALIS`` (those roll into
+    # ``Other`` later) AND NULL ``pirm_reg_data_lt`` (no year bucket).
+    top_picker = (
+        select(
+            VehicleSnapshot.kilmes_salis.label("code"),
+            func.count().label("total"),
+        )
+        .where(
+            VehicleSnapshot.snapshot_date == snapshot_date,
+            VehicleSnapshot.pirm_reg_data_lt.is_not(None),
+            VehicleSnapshot.kilmes_salis.is_not(None),
+            VehicleSnapshot.kilmes_salis != "",
+            reg_year_col >= window_start,
+            reg_year_col <= window_end,
+        )
+        .group_by(VehicleSnapshot.kilmes_salis)
+        # Ties broken by code asc for determinism (matches REQ-1 ordering).
+        .order_by(desc(func.count()), VehicleSnapshot.kilmes_salis)
+        .limit(TOP_N_ORIGIN_AREA)
+    )
+    top_rows = (await session.execute(top_picker)).all()
+    top_origins: list[str] = [str(row.code) for row in top_rows]
+    top_set: frozenset[str] = frozenset(top_origins)
+
+    # Step 2 — per-(year, code) counts over the same window. NULL
+    # ``pirm_reg_data_lt`` excluded; NULL/empty ``kilmes_salis`` retained
+    # so the ``Other`` bucket aggregates them too.
+    per_year_stmt = (
+        select(
+            reg_year_col,
+            VehicleSnapshot.kilmes_salis.label("code"),
+            func.count().label("row_count"),
+        )
+        .where(
+            VehicleSnapshot.snapshot_date == snapshot_date,
+            VehicleSnapshot.pirm_reg_data_lt.is_not(None),
+            reg_year_col >= window_start,
+            reg_year_col <= window_end,
+        )
+        .group_by(reg_year_col, VehicleSnapshot.kilmes_salis)
+    )
+    per_year_rows = (await session.execute(per_year_stmt)).all()
+
+    # Initialise every year in the window with the full key set at zero so
+    # ``Other`` and missing top-5 codes are deterministic.
+    counts_by_year: dict[int, dict[str, int]] = {}
+    for year in range(window_start, window_end + 1):
+        cell: dict[str, int] = dict.fromkeys(top_origins, 0)
+        cell["Other"] = 0
+        counts_by_year[year] = cell
+
+    for row in per_year_rows:
+        year_int = int(row.reg_year)
+        # Defensive: ignore years that drift outside the window (the WHERE
+        # clause should already prevent this; belt-and-braces).
+        if year_int not in counts_by_year:
+            continue
+        code = row.code
+        is_top = code is not None and code != "" and code in top_set
+        bucket = code if is_top else "Other"
+        counts_by_year[year_int][bucket] += int(row.row_count or 0)
+
+    items = [
+        OriginByYearItem(year=year, counts=counts_by_year[year])
+        for year in range(window_start, window_end + 1)
+    ]
+    return StatsOriginByYear(
+        snapshot_date=snapshot_date,
+        top_origins=top_origins,
+        items=items,
+    )
+
+
 __all__ = [
     "EU_MEMBER_ISO3",
     "LOOKUP_FIELD_MAP",
@@ -3255,6 +3391,7 @@ __all__ = [
     "resolve_snapshot_date",
     "search_vehicles",
     "stats_by_origin",
+    "stats_origin_by_year",
     "stream_ingest",
     "stream_ingest_legacy",
 ]

@@ -425,3 +425,133 @@ async def test_stats_by_origin_non_existent_snapshot_returns_empty_items(
 
     assert body["snapshot_date"] == _NON_EXISTENT_SNAPSHOT.isoformat()
     assert body["items"] == []
+
+
+# ===========================================================================
+# T04 — /stats/origin-by-year (REQ-2) populated + empty-DB.
+# ===========================================================================
+#
+# The hand-rolled ``sample-origins.csv`` fixture has all 20 rows pinned with
+# non-null ``PIRM_REG_DATA_LT`` values spanning calendar years 2008..2024
+# (16 distinct years). With ``snapshot_date=2026-01-01`` the inclusive
+# 20-year window is ``[2006, 2026]`` (21 entries) — every fixture row falls
+# inside the window. Per-row breakdown by year:
+#
+#   * 2008: JPN=1            -> {top-5 each: 0, Other: 1}
+#   * 2009: SWE=1            -> Other: 1
+#   * 2010: LTU=1            -> Other: 1
+#   * 2011: ""=1 (empty)     -> Other: 1 (NULL/empty rolls into Other)
+#   * 2013: CAN=1, POL=1     -> CAN: 1, Other: 1
+#   * 2014: ITA=1, NOR=1     -> Other: 2
+#   * 2015: DEU=1            -> DEU: 1
+#   * 2017: DEU=1            -> DEU: 1
+#   * 2018: GBR=1            -> Other: 1
+#   * 2019: KOR=1            -> Other: 1
+#   * 2024: AUS=1, CHE=1, CZE=1, ESP=1, FRA=1, NLD=1, ROU=1, USA=1
+#                            -> AUS: 1, CHE: 1, CZE: 1, Other: 5
+#
+# Top-5 over the window: DEU=2 (only multi-row code), then 4 alphabetically
+# earliest singletons -> AUS, CAN, CHE, CZE (ties broken by code asc, same
+# rule as REQ-1). Years not enumerated above are zero-count buckets that
+# must still be padded to the full top-5+Other key set.
+
+_STATS_ORIGIN_BY_YEAR = f"{_API}/vehicles/stats/origin-by-year"
+
+# Top-5 origins over the 20-year window for the fixture, in pinned order.
+_FIXTURE_TOP5: list[str] = ["DEU", "AUS", "CAN", "CHE", "CZE"]
+
+# Map of year -> per-bucket counts for the fixture; every year in
+# ``[2006, 2026]`` not listed below must pad to all-zero.
+_FIXTURE_YEAR_COUNTS: dict[int, dict[str, int]] = {
+    2008: {"DEU": 0, "AUS": 0, "CAN": 0, "CHE": 0, "CZE": 0, "Other": 1},
+    2009: {"DEU": 0, "AUS": 0, "CAN": 0, "CHE": 0, "CZE": 0, "Other": 1},
+    2010: {"DEU": 0, "AUS": 0, "CAN": 0, "CHE": 0, "CZE": 0, "Other": 1},
+    2011: {"DEU": 0, "AUS": 0, "CAN": 0, "CHE": 0, "CZE": 0, "Other": 1},
+    2013: {"DEU": 0, "AUS": 0, "CAN": 1, "CHE": 0, "CZE": 0, "Other": 1},
+    2014: {"DEU": 0, "AUS": 0, "CAN": 0, "CHE": 0, "CZE": 0, "Other": 2},
+    2015: {"DEU": 1, "AUS": 0, "CAN": 0, "CHE": 0, "CZE": 0, "Other": 0},
+    2017: {"DEU": 1, "AUS": 0, "CAN": 0, "CHE": 0, "CZE": 0, "Other": 0},
+    2018: {"DEU": 0, "AUS": 0, "CAN": 0, "CHE": 0, "CZE": 0, "Other": 1},
+    2019: {"DEU": 0, "AUS": 0, "CAN": 0, "CHE": 0, "CZE": 0, "Other": 1},
+    2024: {"DEU": 0, "AUS": 1, "CAN": 0, "CHE": 1, "CZE": 1, "Other": 5},
+}
+
+
+@pytest.mark.asyncio
+async def test_stats_origin_by_year_populated_padded_window_and_top5_plus_other(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-2 — all 21 year buckets present, every bucket carries the
+    full top-5 + ``Other`` key set, per-year totals match the fixture.
+
+    The 20-year window is ``[snapshot_year - 20, snapshot_year]`` = ``[2006,
+    2026]`` (21 entries). Years where the fixture has no rows (e.g. 2007,
+    2012, 2016, 2020..2023, 2025, 2026) must still appear as zero-count
+    rows so the stacked-area renders a stable x-axis. Origins outside the
+    top-5 (including the single empty-``KILMES_SALIS`` row) all roll into
+    ``Other``.
+    """
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _ingest_fixture(async_db_session)
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_ORIGIN_BY_YEAR)
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    assert body["snapshot_date"] == "2026-01-01"
+    assert body["top_origins"] == _FIXTURE_TOP5
+
+    items = body["items"]
+
+    # 21-year window present even though the fixture only has rows in
+    # ~10 distinct years (REQ-2 padding contract).
+    assert len(items) == 21, (
+        f"window must be exactly 21 entries (2006..2026); got {len(items)}"
+    )
+
+    # Years are ascending and span [2006, 2026] inclusive.
+    years = [item["year"] for item in items]
+    assert years == list(range(2006, 2027)), (
+        f"years must be [2006..2026] ascending; got {years}"
+    )
+
+    # Stable key set across every year bucket = 5 top codes + ``Other``.
+    expected_keys = {"DEU", "AUS", "CAN", "CHE", "CZE", "Other"}
+    for item in items:
+        assert set(item["counts"].keys()) == expected_keys, (
+            f"year {item['year']} key set mismatch: {sorted(item['counts'].keys())}"
+        )
+
+    # Per-year totals match the fixture for known years; zero-count years
+    # carry an all-zero counts mapping.
+    by_year = {item["year"]: item["counts"] for item in items}
+    for year, expected in _FIXTURE_YEAR_COUNTS.items():
+        assert by_year[year] == expected, (
+            f"year {year}: expected {expected}, got {by_year[year]}"
+        )
+    zero_years = set(range(2006, 2027)) - _FIXTURE_YEAR_COUNTS.keys()
+    zero_cell = {"DEU": 0, "AUS": 0, "CAN": 0, "CHE": 0, "CZE": 0, "Other": 0}
+    for year in zero_years:
+        assert by_year[year] == zero_cell, (
+            f"year {year} must be all-zero; got {by_year[year]}"
+        )
+
+    # Sum across all year buckets equals the fixture row count (20).
+    total = sum(sum(item["counts"].values()) for item in items)
+    assert total == 20, f"sum of all per-year counts must equal 20; got {total}"
+
+
+@pytest.mark.asyncio
+async def test_stats_origin_by_year_empty_db_returns_404(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-2 — empty-DB → 404 with byte-exact body."""
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_ORIGIN_BY_YEAR)
+    assert response.status_code == 404, response.text
+    assert response.json() == {"detail": "no snapshots ingested yet"}

@@ -102,7 +102,7 @@
 
 ## T04 — Backend: `GET /stats/origin-by-year` (REQ-2)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/services.py`
   - `backend/app/modules/vehicles/routes.py`
@@ -530,7 +530,24 @@ Appended by implementer/debugger/qa-engineer. One section per task.
 
 ### T04 notes
 
-- (empty)
+- Implemented `services.stats_origin_by_year` (two SQL round-trips: top-5 picker
+  over the 20-yr window with desc(count)+code-asc tiebreak, then GROUP BY
+  EXTRACT(YEAR), kilmes_salis over the same window) and mounted
+  `GET /api/v1/vehicles/stats/origin-by-year` mirroring the T03 empty-DB-404
+  pattern via `services.resolve_snapshot_date`.
+- Pinned snapshot_date semantics to `snapshot_date.year` (not `CURRENT_DATE`)
+  so the test against the 2026-01-01 fixture is deterministic — task spec
+  text said `CURRENT_DATE` but orchestrator clarified it must be tied to
+  `snapshot_date`'s year.
+- Origin selection: code-asc tiebreak over the singletons gives top-5
+  `["DEU", "AUS", "CAN", "CHE", "CZE"]` for the fixture; the empty-KILMES_SALIS
+  row + GBR/ESP/FRA/ITA/JPN/KOR/LTU/NLD/NOR/POL/ROU/SWE/USA/POL all roll into
+  per-year `Other`.
+- Window padding: every year in `[2006, 2026]` (21 entries) seeded with
+  full top-5 + `Other` zero-cell BEFORE merging SQL rows so zero-count years
+  carry the full key set.
+- ruff SIM108 + E501 forced an interim `is_top` boolean instead of an inline
+  ternary that exceeded 90 cols.
 
 ### T05 notes
 
