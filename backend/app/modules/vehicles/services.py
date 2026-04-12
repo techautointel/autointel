@@ -114,6 +114,7 @@ if TYPE_CHECKING:
         LookupRow,
         SnapshotSummary,
         StatsByOrigin,
+        StatsOriginByCounty,
         StatsOriginByYear,
         VehicleSearchRow,
     )
@@ -3362,6 +3363,160 @@ async def stats_origin_by_year(
     )
 
 
+# ---------------------------------------------------------------------------
+# dashboard-import-origins T05 — /stats/origin-by-county (REQ-3).
+# ---------------------------------------------------------------------------
+#
+# Heatmap-friendly origin x county matrix. Top-:data:`TOP_N_ORIGIN_HEATMAP`
+# (10) ``KILMES_SALIS`` codes globally x all ``APSKRITIS`` codes present in
+# the snapshot (≤ 10 in production; 10 lookup buckets total).
+#
+# Two SQL round-trips:
+#
+#   1. Top-10 ``KILMES_SALIS`` picker (count desc, code asc tiebreak — same
+#      determinism rule as REQ-1 / REQ-2). Excludes NULL/empty
+#      ``KILMES_SALIS`` (no Unknown bucket in the heatmap per REQ-3).
+#   2. ``GROUP BY apskritis_id, kilmes_salis`` filtered to the top-10 set,
+#      LEFT JOIN against :class:`Apskritis` for the EN description. Rows
+#      with NULL ``apskritis_id`` (no county FK) drop out — the heatmap
+#      only shows rows whose county AND origin are both known.
+#
+# Unlike REQ-1 / REQ-2 there is no ``Other`` rollup column — origins
+# outside the top-10 are dropped entirely from the response per REQ-3
+# ("origins outside top-10 absent"). Cells with count == 0 MAY be omitted
+# (the GROUP BY simply produces no row for them).
+
+
+async def stats_origin_by_county(
+    session: AsyncSession,
+    snapshot_date: date,
+) -> StatsOriginByCounty:
+    """Top-10 ``KILMES_SALIS`` x ``APSKRITIS`` heatmap for ``snapshot_date``
+    (REQ-3).
+
+    Returns a :class:`StatsOriginByCounty` envelope with ``top_origins``
+    (the 10 globally top codes by total count, ties broken by code asc),
+    ``counties`` (one entry per ``APSKRITIS`` code present in the
+    snapshot — joined to :class:`Apskritis` for the EN description), and
+    ``items`` (one entry per non-zero (county, top-origin) cell).
+
+    Origins outside the top-10 are excluded entirely (no ``Other``
+    column in the heatmap). NULL/empty ``KILMES_SALIS`` rows are also
+    excluded — the top-10 picker filters them out and the main GROUP BY
+    is restricted to the picker's set. Cells with ``count == 0`` are
+    omitted from ``items``; the frontend treats absence as zero.
+
+    Two round-trips: (1) top-10 picker, (2) per-(county, origin) GROUP BY
+    LEFT JOINed against :class:`Apskritis`.
+    """
+
+    # Local imports keep the schemas module out of the ingest hot path
+    # while still giving the route handler typed envelopes to return.
+    from app.modules.vehicles.schemas import (
+        OriginByCountyCounty,
+        OriginByCountyItem,
+        StatsOriginByCounty,
+    )
+
+    # Step 1 — pick the top-10 ``KILMES_SALIS`` codes by total count over
+    # the snapshot. Excludes NULL/empty ``KILMES_SALIS`` (no Unknown
+    # bucket in the heatmap per REQ-3).
+    top_picker = (
+        select(
+            VehicleSnapshot.kilmes_salis.label("code"),
+            func.count().label("total"),
+        )
+        .where(
+            VehicleSnapshot.snapshot_date == snapshot_date,
+            VehicleSnapshot.kilmes_salis.is_not(None),
+            VehicleSnapshot.kilmes_salis != "",
+        )
+        .group_by(VehicleSnapshot.kilmes_salis)
+        # Ties broken by code asc for determinism (matches REQ-1 / REQ-2).
+        .order_by(desc(func.count()), VehicleSnapshot.kilmes_salis)
+        .limit(TOP_N_ORIGIN_HEATMAP)
+    )
+    top_rows = (await session.execute(top_picker)).all()
+    top_origins: list[str] = [str(row.code) for row in top_rows]
+
+    # If the snapshot has zero rows, both ``top_origins`` and the cell
+    # GROUP BY come up empty — return the empty envelope. Mirrors the
+    # explicit-non-existent-snapshot semantic from REQ-1 / REQ-2.
+    if not top_origins:
+        return StatsOriginByCounty(
+            snapshot_date=snapshot_date,
+            top_origins=[],
+            counties=[],
+            items=[],
+        )
+
+    # Step 2a — non-zero cells: GROUP BY (apskritis_code, kilmes_salis)
+    # filtered to the top-10 origin set. INNER JOIN against
+    # :class:`Apskritis` so rows with NULL ``apskritis_id`` drop out (the
+    # heatmap only renders cells whose county is known).
+    cell_stmt = (
+        select(
+            Apskritis.code.label("apskritis_code"),
+            Apskritis.description_en.label("apskritis_description_en"),
+            VehicleSnapshot.kilmes_salis.label("kilmes_salis_code"),
+            func.count().label("row_count"),
+        )
+        .join(Apskritis, VehicleSnapshot.apskritis_id == Apskritis.id)
+        .where(
+            VehicleSnapshot.snapshot_date == snapshot_date,
+            VehicleSnapshot.kilmes_salis.in_(top_origins),
+        )
+        .group_by(
+            Apskritis.code,
+            Apskritis.description_en,
+            VehicleSnapshot.kilmes_salis,
+        )
+        .order_by(Apskritis.code, VehicleSnapshot.kilmes_salis)
+    )
+    cell_rows = (await session.execute(cell_stmt)).all()
+
+    # Step 2b — counties present in the snapshot. We need this even for
+    # counties that have ZERO rows in the top-10 cell set (the heatmap
+    # still renders the row label, just with all-zero cells). Independent
+    # GROUP BY against :class:`Apskritis` so the response carries every
+    # county present in the snapshot — not just the ones with a top-10
+    # origin row.
+    county_stmt = (
+        select(
+            Apskritis.code.label("apskritis_code"),
+            Apskritis.description_en.label("apskritis_description_en"),
+        )
+        .join(VehicleSnapshot, VehicleSnapshot.apskritis_id == Apskritis.id)
+        .where(VehicleSnapshot.snapshot_date == snapshot_date)
+        .group_by(Apskritis.code, Apskritis.description_en)
+        .order_by(Apskritis.code)
+    )
+    county_rows = (await session.execute(county_stmt)).all()
+    counties = [
+        OriginByCountyCounty(
+            apskritis_code=str(row.apskritis_code),
+            apskritis_description_en=row.apskritis_description_en,
+        )
+        for row in county_rows
+    ]
+
+    items = [
+        OriginByCountyItem(
+            apskritis_code=str(row.apskritis_code),
+            kilmes_salis_code=str(row.kilmes_salis_code),
+            count=int(row.row_count or 0),
+        )
+        for row in cell_rows
+    ]
+
+    return StatsOriginByCounty(
+        snapshot_date=snapshot_date,
+        top_origins=top_origins,
+        counties=counties,
+        items=items,
+    )
+
+
 __all__ = [
     "EU_MEMBER_ISO3",
     "LOOKUP_FIELD_MAP",
@@ -3391,6 +3546,7 @@ __all__ = [
     "resolve_snapshot_date",
     "search_vehicles",
     "stats_by_origin",
+    "stats_origin_by_county",
     "stats_origin_by_year",
     "stream_ingest",
     "stream_ingest_legacy",

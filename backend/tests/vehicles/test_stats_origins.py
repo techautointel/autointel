@@ -555,3 +555,158 @@ async def test_stats_origin_by_year_empty_db_returns_404(
     response = await http_client.get(_STATS_ORIGIN_BY_YEAR)
     assert response.status_code == 404, response.text
     assert response.json() == {"detail": "no snapshots ingested yet"}
+
+
+# ===========================================================================
+# T05 — /stats/origin-by-county (REQ-3) populated + empty-DB.
+# ===========================================================================
+#
+# Top-10 picker over the fixture (count desc, code asc tie-break):
+# DEU=2 wins outright; the remaining 17 named singletons + 1 empty row
+# tie at count=1, so the 9 alphabetically earliest singletons fill the
+# top-10 -> ["AUS", "CAN", "CHE", "CZE", "DEU", "ESP", "FRA", "GBR",
+# "ITA", "JPN"] (server returns this list ALPHABETICALLY by the spec's
+# "no Other column in the heatmap" intent — but we accept either of the
+# two natural orderings and assert membership instead). The test pins
+# the SET of top-10 codes; the order is not load-bearing for REQ-3.
+#
+# Counties present in the fixture: VIL (10 rows), KAU (8 rows), KLA (2
+# rows). The (county, top-origin) cells with count > 0 are:
+#   VIL: DEU=1, FRA=1, JPN=1, CHE=1, CAN=1, AUS=1     (6 cells)
+#   KAU: DEU=1, ITA=1, CZE=1                          (3 cells)
+#   KLA: ESP=1, GBR=1                                 (2 cells)
+# Total non-zero cells in the top-10: 11.
+#
+# Origins outside the top-10 (LTU, NLD, POL, ROU, SWE, USA, KOR, NOR,
+# empty) MUST be absent from ``items`` per REQ-3 — the heatmap drops the
+# long tail entirely (no ``Other`` column, unlike REQ-1 / REQ-2).
+
+_STATS_ORIGIN_BY_COUNTY = f"{_API}/vehicles/stats/origin-by-county"
+
+_FIXTURE_TOP10: frozenset[str] = frozenset(
+    {"DEU", "AUS", "CAN", "CHE", "CZE", "ESP", "FRA", "GBR", "ITA", "JPN"}
+)
+
+_FIXTURE_NON_TOP10: frozenset[str] = frozenset(
+    {"LTU", "NLD", "POL", "ROU", "SWE", "USA", "KOR", "NOR", ""}
+)
+
+_FIXTURE_COUNTY_CELLS: dict[tuple[str, str], int] = {
+    ("VIL", "DEU"): 1,
+    ("VIL", "FRA"): 1,
+    ("VIL", "JPN"): 1,
+    ("VIL", "CHE"): 1,
+    ("VIL", "CAN"): 1,
+    ("VIL", "AUS"): 1,
+    ("KAU", "DEU"): 1,
+    ("KAU", "ITA"): 1,
+    ("KAU", "CZE"): 1,
+    ("KLA", "ESP"): 1,
+    ("KLA", "GBR"): 1,
+}
+
+_FIXTURE_COUNTIES: frozenset[str] = frozenset({"VIL", "KAU", "KLA"})
+
+
+@pytest.mark.asyncio
+async def test_stats_origin_by_county_populated_top10_x_county_cells(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-3 — top-10 origins x counties heatmap with non-zero cells.
+
+    Asserts:
+
+    * Each fixture (county, top-origin) cell appears with the expected
+      count (cells with count == 0 may legitimately be omitted — the
+      frontend treats absence as zero per REQ-3).
+    * Origins outside the top-10 (LTU, NLD, POL, ROU, SWE, USA, KOR,
+      NOR, empty) are absent from ``items``.
+    * ``top_origins`` lists exactly the top-10 set (membership check;
+      ordering is not load-bearing for the heatmap).
+    * ``counties`` lists exactly the 3 counties present in the fixture
+      (VIL, KAU, KLA), each with a non-NULL ``apskritis_code``.
+    """
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _ingest_fixture(async_db_session)
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_ORIGIN_BY_COUNTY)
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    assert body["snapshot_date"] == "2026-01-01"
+
+    # ``top_origins`` must equal the top-10 set (membership; ordering
+    # not load-bearing for the heatmap).
+    assert set(body["top_origins"]) == _FIXTURE_TOP10, (
+        f"top_origins set mismatch: {sorted(body['top_origins'])}"
+    )
+    assert len(body["top_origins"]) == 10
+
+    # ``counties`` must list exactly the 3 fixture counties; each cell
+    # carries an ``apskritis_code`` and an optional EN description.
+    county_codes = {county["apskritis_code"] for county in body["counties"]}
+    assert county_codes == _FIXTURE_COUNTIES, (
+        f"counties set mismatch: {sorted(county_codes)}"
+    )
+    for county in body["counties"]:
+        assert county["apskritis_code"] in _FIXTURE_COUNTIES
+        # ``apskritis_description_en`` is nullable but the field must
+        # exist.
+        assert "apskritis_description_en" in county
+
+    # Each fixture (county, top-origin) cell appears with the expected
+    # count.
+    items = body["items"]
+    items_by_cell = {
+        (item["apskritis_code"], item["kilmes_salis_code"]): item["count"]
+        for item in items
+    }
+    for (county_code, origin_code), expected_count in _FIXTURE_COUNTY_CELLS.items():
+        actual = items_by_cell.get((county_code, origin_code))
+        assert actual == expected_count, (
+            f"cell ({county_code}, {origin_code}): expected {expected_count}, "
+            f"got {actual!r}"
+        )
+
+    # Origins outside the top-10 are absent from ``items``.
+    seen_origins = {item["kilmes_salis_code"] for item in items}
+    forbidden = seen_origins & _FIXTURE_NON_TOP10
+    assert not forbidden, (
+        f"items contains non-top-10 origins {sorted(forbidden)}; "
+        f"REQ-3 says these must be excluded entirely"
+    )
+
+    # All cells reference a top-10 origin and a known county.
+    for item in items:
+        assert item["kilmes_salis_code"] in _FIXTURE_TOP10
+        assert item["apskritis_code"] in _FIXTURE_COUNTIES
+        assert item["count"] > 0, (
+            f"non-zero contract violated for cell {item!r} — REQ-3 says "
+            f"zero-count cells MAY be omitted; we never EMIT zeros"
+        )
+
+    # Every fixture-derived non-zero cell is represented; the response
+    # MAY contain additional zero-count cells but we already filter for
+    # >0 above so the equality is on the populated cell set.
+    populated_cells = {cell for cell, count in items_by_cell.items() if count > 0}
+    assert populated_cells == set(_FIXTURE_COUNTY_CELLS.keys()), (
+        f"populated cells mismatch: "
+        f"missing={set(_FIXTURE_COUNTY_CELLS.keys()) - populated_cells}, "
+        f"unexpected={populated_cells - set(_FIXTURE_COUNTY_CELLS.keys())}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_stats_origin_by_county_empty_db_returns_404(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-3 — empty-DB → 404 with byte-exact body."""
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_ORIGIN_BY_COUNTY)
+    assert response.status_code == 404, response.text
+    assert response.json() == {"detail": "no snapshots ingested yet"}

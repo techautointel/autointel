@@ -130,7 +130,7 @@
 
 ## T05 — Backend: `GET /stats/origin-by-county` (REQ-3)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/services.py`
   - `backend/app/modules/vehicles/routes.py`
@@ -551,7 +551,17 @@ Appended by implementer/debugger/qa-engineer. One section per task.
 
 ### T05 notes
 
-- (empty)
+- Implemented `services.stats_origin_by_county` — two SQL round-trips: top-10
+  picker over non-NULL/non-empty `KILMES_SALIS` (count desc, code asc tiebreak),
+  then per-(apskritis_code, kilmes_salis) GROUP BY filtered to the top-10 set
+  via INNER JOIN on `Apskritis`. A separate small GROUP BY over `Apskritis` x
+  `VehicleSnapshot` enumerates counties present in the snapshot so zero-cell
+  counties still appear in `counties` (frontend renders the row label).
+- Fixture top-10 = {DEU, AUS, CAN, CHE, CZE, ESP, FRA, GBR, ITA, JPN}; 11
+  non-zero cells across VIL/KAU/KLA. The 9 non-top-10 origins (LTU, NLD, POL,
+  ROU, SWE, USA, KOR, NOR, "") drop out entirely per REQ-3 — no `Other` column.
+- Forward-ref `StatsOriginByCounty` added to the TYPE_CHECKING import block
+  alongside the existing T03/T04 schemas + `__all__` extended.
 
 ### T06 notes
 

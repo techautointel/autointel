@@ -2631,4 +2631,51 @@ async def get_stats_origin_by_year(
     return await services.stats_origin_by_year(session, resolved)
 
 
+# ---------------------------------------------------------------------------
+# dashboard-import-origins T05 — /stats/origin-by-county (REQ-3).
+# ---------------------------------------------------------------------------
+#
+# Heatmap-friendly top-10 ``KILMES_SALIS`` x ``APSKRITIS`` matrix. Origins
+# outside the top-10 — including NULL/empty ``KILMES_SALIS`` — are
+# dropped entirely from the response (no ``Other`` column in the
+# heatmap, unlike REQ-1 / REQ-2). Cells with ``count == 0`` MAY be
+# omitted; the frontend treats absence as zero.
+# Empty-DB-404 contract identical to :func:`get_stats_by_origin`.
+
+from app.modules.vehicles.schemas import StatsOriginByCounty  # noqa: E402
+
+
+@router.get("/stats/origin-by-county", response_model=StatsOriginByCounty)
+async def get_stats_origin_by_county(
+    snapshot_date: date | None = None,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsOriginByCounty:
+    """REQ-3: top-10 ``KILMES_SALIS`` x ``APSKRITIS`` heatmap.
+
+    Returns ``{snapshot_date, top_origins: [code, ...], counties:
+    [{apskritis_code, apskritis_description_en}, ...], items:
+    [{apskritis_code, kilmes_salis_code, count}, ...]}``. ``top_origins``
+    holds the 10 globally top codes by total count (ties broken by code
+    asc). ``counties`` enumerates every ``APSKRITIS`` code present in
+    the snapshot (≤ 10 buckets). ``items`` holds one entry per non-zero
+    (county, top-origin) cell — origins outside the top-10 are excluded
+    entirely (no ``Other`` column).
+
+    Empty-DB-404 contract: identical to :func:`get_stats_by_origin` —
+    404 with body ``{"detail": "no snapshots ingested yet"}`` only when
+    no explicit ``snapshot_date`` was supplied AND no successful imports
+    exist.
+    """
+
+    resolved = await services.resolve_snapshot_date(session, snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+
+    return await services.stats_origin_by_county(session, resolved)
+
+
 __all__ = ["router"]
