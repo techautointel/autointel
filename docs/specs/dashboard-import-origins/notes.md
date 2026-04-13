@@ -53,3 +53,17 @@
 - Tests parametrize 200/401/404/network across all 6 factories (24 cases)
   + 6 factory-shape cases + type-surface checks = 34 vitest tests, all
   green; eslint/tsc/prettier clean.
+
+### T10 notes
+
+- `OriginBlocDonut` mirrors `Regional/UrbanRuralDonut`: 4-slice PieChart
+  (innerRadius 50, outerRadius 90), insertion order preserved verbatim
+  from backend (`Domestic` -> `EU` -> `Non-EU` -> `Unknown`); 1 fill per
+  bloc via a typed `Record<bloc, token>` (primary / secondary / warning /
+  text.secondary).
+- `OriginBar` mirrors `AgeMileage/MileageChart`: BarChart with primary
+  fill, border-stroke grid, compact `k`/`M` Y-tick formatter, and
+  `Intl.NumberFormat("en-US")` tooltip values.
+- 5 vitest tests pass (donut: 4 slices + 4 byte-exact labels + testid;
+  bar: 17 bars for top-15+Other+Unknown + byte-exact "Other" + testid).
+- Scoped gate green: vitest, eslint, tsc, prettier.

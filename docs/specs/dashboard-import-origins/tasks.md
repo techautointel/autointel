@@ -247,7 +247,7 @@
 
 ## T10 — Frontend: `OriginBlocDonut` + `OriginBar` components
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/components/ImportOrigins/OriginBlocDonut.tsx` (new)
   - `frontend/src/components/ImportOrigins/OriginBlocDonut.test.tsx` (new)
