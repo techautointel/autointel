@@ -67,3 +67,24 @@
 - 5 vitest tests pass (donut: 4 slices + 4 byte-exact labels + testid;
   bar: 17 bars for top-15+Other+Unknown + byte-exact "Other" + testid).
 - Scoped gate green: vitest, eslint, tsc, prettier.
+
+### T11 notes
+
+- 6-color palette (primary / secondary / success / warning / error /
+  text.secondary) shared between `OriginByYearArea` and
+  `BrandByOriginBar` so origin-color identity is consistent across the
+  stacked-area + stacked-bar pair; `Other` always lands on the
+  text.secondary slate (palette index 5).
+- `AvgAgeByOriginBar` is a single-series BarChart on `avg_age_years`
+  with a `years` tooltip suffix; null `avg_age_years` propagates as
+  Recharts missing-value (test asserts no throw).
+- Surprise: Recharts cartesian `<Legend>` collapses plot height to 0 in
+  jsdom for stacked Area/Bar charts (XAxis tick measurement is unstable
+  → `<rect ... height="0">` for the chart body, 0 area-area / bar-rect
+  elements). Replaced with a Chakra `<HStack>` legend BELOW the chart
+  for both stacked components — keeps byte-exact "Other" in DOM AND
+  gives Recharts the full plot rect. `OriginBar`/`AvgAgeByOriginBar`
+  don't need this since they're single-series.
+- 10 new vitest tests (3 area + 3 stacked bar + 4 avg-age) all green;
+  scoped gate clean (vitest, eslint, tsc, prettier); `make
+  check-frontend` exit 0.

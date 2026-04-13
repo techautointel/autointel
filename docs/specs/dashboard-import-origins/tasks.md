@@ -271,7 +271,7 @@
 
 ## T11 — Frontend: `OriginByYearArea` + `BrandByOriginBar` + `AvgAgeByOriginBar`
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/components/ImportOrigins/OriginByYearArea.tsx` (new)
   - `frontend/src/components/ImportOrigins/OriginByYearArea.test.tsx` (new)
