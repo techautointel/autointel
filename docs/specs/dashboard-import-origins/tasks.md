@@ -222,7 +222,7 @@
 
 ## T09 — Frontend: `lib/importOrigins.ts` API client + types
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/lib/importOrigins.ts` (new)
   - `frontend/src/lib/importOrigins.test.ts` (new)

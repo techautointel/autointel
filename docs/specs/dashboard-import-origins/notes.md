@@ -39,3 +39,17 @@
   (empty). Sum=20.
 - Mounted `GET /api/v1/vehicles/stats/origin-bloc-breakdown` reusing the
   shared 404-on-no-snapshots resolver pattern.
+
+### T09 notes
+
+- Mirrored `lib/regional.ts` shape: shared `AuthUnauthorizedError` /
+  `AuthNetworkError` / re-imported `DashboardEmptyError` (no new local
+  subclasses). 6 `*QueryOptions()` factories for the owned endpoints; the
+  `/snapshots/latest` factory is intentionally NOT redefined — callers
+  import `dashboardSnapshotPointerQueryOptions` from `lib/dashboard.ts`.
+- 13 TS interfaces match backend Pydantic snake_case verbatim;
+  `BlocBreakdownItem.bloc` narrows to the `"Domestic"|"EU"|"Non-EU"|"Unknown"`
+  literal union (mirrors backend `Literal[...]`).
+- Tests parametrize 200/401/404/network across all 6 factories (24 cases)
+  + 6 factory-shape cases + type-surface checks = 34 vitest tests, all
+  green; eslint/tsc/prettier clean.
