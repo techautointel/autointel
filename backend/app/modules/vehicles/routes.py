@@ -2727,4 +2727,53 @@ async def get_stats_brand_by_origin(
     return await services.stats_brand_by_origin(session, resolved)
 
 
+# ---------------------------------------------------------------------------
+# dashboard-import-origins T07 — /stats/avg-age-by-origin (REQ-5).
+# ---------------------------------------------------------------------------
+#
+# Mean ``vehicle_age_years`` for the top-10 ``KILMES_SALIS`` codes by row
+# count. NULL/empty ``KILMES_SALIS`` excluded entirely (Unknown is
+# meaningless for an age-by-origin chart). Origins where every row has
+# NULL ``vehicle_age_years`` return ``avg_age_years=null``. Empty-DB-404
+# contract identical to :func:`get_stats_by_origin`.
+
+from app.modules.vehicles.schemas import StatsAvgAgeByOrigin  # noqa: E402
+
+
+@router.get("/stats/avg-age-by-origin", response_model=StatsAvgAgeByOrigin)
+async def get_stats_avg_age_by_origin(
+    snapshot_date: date | None = None,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsAvgAgeByOrigin:
+    """REQ-5: top-10 origins by count with mean ``vehicle_age_years``.
+
+    Returns ``{snapshot_date, items: [{kilmes_salis_code, count,
+    avg_age_years}, ...]}`` where items contains up to 10 entries (the
+    top-10 origins by row count, ties broken by code asc), sorted by
+    ``count`` desc. NULL/empty ``KILMES_SALIS`` is excluded entirely
+    from this endpoint (Unknown is meaningless for an age-by-origin
+    chart).
+
+    ``avg_age_years`` is ``AVG(vehicle_age_years)`` rounded to 1 decimal
+    place; rows where ``vehicle_age_years`` is NULL are excluded from
+    the mean but counted in ``count``. Origins where every row has NULL
+    ``vehicle_age_years`` return ``avg_age_years=null``.
+
+    Empty-DB-404 contract: identical to :func:`get_stats_by_origin` —
+    404 with body ``{"detail": "no snapshots ingested yet"}`` only when
+    no explicit ``snapshot_date`` was supplied AND no successful imports
+    exist.
+    """
+
+    resolved = await services.resolve_snapshot_date(session, snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+
+    return await services.stats_avg_age_by_origin(session, resolved)
+
+
 __all__ = ["router"]

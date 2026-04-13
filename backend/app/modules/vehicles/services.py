@@ -113,6 +113,7 @@ if TYPE_CHECKING:
     from app.modules.vehicles.schemas import (
         LookupRow,
         SnapshotSummary,
+        StatsAvgAgeByOrigin,
         StatsBrandByOrigin,
         StatsByOrigin,
         StatsOriginByCounty,
@@ -3679,6 +3680,87 @@ async def stats_brand_by_origin(
     )
 
 
+# ---------------------------------------------------------------------------
+# dashboard-import-origins T07 — /stats/avg-age-by-origin (REQ-5).
+# ---------------------------------------------------------------------------
+#
+# Mean ``vehicle_age_years`` per ``KILMES_SALIS`` for the top-:data:`TOP_N_ORIGIN_HEATMAP`
+# (10) origins by row count over the snapshot. The picker mirrors REQ-3 /
+# REQ-4: count desc, code asc tie-break, NULL/empty ``KILMES_SALIS``
+# excluded entirely (Unknown is meaningless for an age-by-origin chart per
+# REQ-5).
+#
+# Single SQL: ``GROUP BY KILMES_SALIS`` with ``COUNT(*)`` and
+# ``AVG(vehicle_age_years) FILTER (WHERE vehicle_age_years IS NOT NULL)``.
+# Rows where ``vehicle_age_years`` is NULL are excluded from the mean but
+# remain counted in ``count``. Origins where every contributing row has
+# NULL ``vehicle_age_years`` return ``avg_age_years=None`` (the FILTERed
+# ``AVG`` returns NULL when the filter set is empty). The mean is rounded
+# to 1 decimal place in Python after the SQL roundtrip.
+
+
+async def stats_avg_age_by_origin(
+    session: AsyncSession,
+    snapshot_date: date,
+) -> StatsAvgAgeByOrigin:
+    """Top-10 ``KILMES_SALIS`` origins by count with mean ``vehicle_age_years``
+    rounded to 1dp (REQ-5).
+
+    Returns a :class:`StatsAvgAgeByOrigin` envelope with ``items`` containing
+    up to 10 entries (the top-10 origins by row count, ties broken by code
+    asc), sorted by ``count`` desc. NULL/empty ``KILMES_SALIS`` is excluded
+    entirely (Unknown is meaningless for an age-by-origin chart).
+
+    ``avg_age_years`` is ``AVG(vehicle_age_years)`` rounded to 1 decimal
+    place; rows with NULL ``vehicle_age_years`` are excluded from the mean
+    but counted in ``count``. Origins where every contributing row has NULL
+    ``vehicle_age_years`` return ``avg_age_years=None``.
+
+    Single SQL ``GROUP BY`` over ``vehicle_snapshots``; ``LIMIT 10``
+    server-side. No Python rollup beyond rounding + envelope construction.
+    """
+
+    # Local import keeps the schemas module out of the ingest hot path.
+    from app.modules.vehicles.schemas import (
+        AvgAgeByOriginItem,
+        StatsAvgAgeByOrigin,
+    )
+
+    # Single SQL: GROUP BY KILMES_SALIS with COUNT and FILTERed AVG.
+    # NULL/empty KILMES_SALIS excluded; ordered by count desc + code asc
+    # for deterministic tie-break (matches REQ-3 / REQ-4 picker contract).
+    stmt = (
+        select(
+            VehicleSnapshot.kilmes_salis.label("code"),
+            func.count().label("row_count"),
+            func.avg(VehicleSnapshot.vehicle_age_years)
+            .filter(VehicleSnapshot.vehicle_age_years.is_not(None))
+            .label("avg_age"),
+        )
+        .where(
+            VehicleSnapshot.snapshot_date == snapshot_date,
+            VehicleSnapshot.kilmes_salis.is_not(None),
+            VehicleSnapshot.kilmes_salis != "",
+        )
+        .group_by(VehicleSnapshot.kilmes_salis)
+        .order_by(desc(func.count()), VehicleSnapshot.kilmes_salis)
+        .limit(TOP_N_ORIGIN_HEATMAP)
+    )
+    rows = (await session.execute(stmt)).all()
+
+    items = [
+        AvgAgeByOriginItem(
+            kilmes_salis_code=str(row.code),
+            count=int(row.row_count or 0),
+            avg_age_years=(
+                round(float(row.avg_age), 1) if row.avg_age is not None else None
+            ),
+        )
+        for row in rows
+    ]
+    return StatsAvgAgeByOrigin(snapshot_date=snapshot_date, items=items)
+
+
 __all__ = [
     "EU_MEMBER_ISO3",
     "LOOKUP_FIELD_MAP",
@@ -3707,6 +3789,7 @@ __all__ = [
     "parse_int",
     "resolve_snapshot_date",
     "search_vehicles",
+    "stats_avg_age_by_origin",
     "stats_brand_by_origin",
     "stats_by_origin",
     "stats_origin_by_county",

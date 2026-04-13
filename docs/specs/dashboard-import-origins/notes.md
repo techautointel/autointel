@@ -13,3 +13,15 @@
 - Surprise: ruff RUF002/RUF003 flagged `×` (multiplication sign) in
   comments/docstrings — replaced with ASCII `x` across new code and the
   T06 test block.
+
+### T07 notes
+
+- Implemented `services.stats_avg_age_by_origin` as a single SQL `GROUP BY
+  KILMES_SALIS` with `COUNT(*)` and `AVG(vehicle_age_years) FILTER (...)`,
+  ordered by count desc + code asc, `LIMIT TOP_N_ORIGIN_HEATMAP=10`.
+  NULL/empty `KILMES_SALIS` excluded via `WHERE` clause.
+- Mounted `GET /api/v1/vehicles/stats/avg-age-by-origin` reusing the
+  existing 404-on-no-snapshots pattern.
+- Hand-computed reference: snapshot 2026-01-01 yields ages from
+  `gamybos_metai` (most rows) and one `pirm_reg_data` fallback for AUDI Q5
+  (CHE, age=5). DEU mean = (11+9)/2 = 10.0 verified against fixture.

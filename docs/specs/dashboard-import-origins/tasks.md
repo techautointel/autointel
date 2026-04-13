@@ -173,7 +173,7 @@
 
 ## T07 — Backend: `GET /stats/avg-age-by-origin` (REQ-5)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/services.py`
   - `backend/app/modules/vehicles/routes.py`

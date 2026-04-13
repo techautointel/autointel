@@ -869,3 +869,152 @@ async def test_stats_brand_by_origin_empty_db_returns_404(
     response = await http_client.get(_STATS_BRAND_BY_ORIGIN)
     assert response.status_code == 404, response.text
     assert response.json() == {"detail": "no snapshots ingested yet"}
+
+
+# ===========================================================================
+# T07 — /stats/avg-age-by-origin (REQ-5) populated + empty-DB.
+# ===========================================================================
+#
+# Top-10 origins by row count over the fixture (count desc, code asc tie-
+# break; NULL/empty ``KILMES_SALIS`` excluded entirely from the picker
+# because Unknown is meaningless for an age-by-origin chart per REQ-5):
+# DEU=2 wins outright; the 9 alphabetically earliest singletons fill the
+# top-10 -> [DEU, AUS, CAN, CHE, CZE, ESP, FRA, GBR, ITA, JPN].
+#
+# ``vehicle_age_years`` is computed at ingest via the three-tier fallback
+# (gamybos_metai → pirm_reg_data → pirm_reg_data_lt) against
+# ``snapshot_date=2026-01-01``. Per row breakdown for the top-10 origins:
+#
+#   * DEU: VW PASSAT (gam=2015 → age=11), BMW 320 (gam=2017 → age=9)
+#          mean = (11+9)/2 = 10.0
+#   * AUS: TOYOTA HILUX (gam=2016 → age=10) → 10.0
+#   * CAN: FORD FOCUS (gam=2013 → age=13) → 13.0
+#   * CHE: AUDI Q5 (gam empty → fallback PIRM_REG_DATA=2021-04-12 → age=5)
+#          → 5.0
+#   * CZE: SKODA FABIA (gam=2018 → age=8) → 8.0
+#   * ESP: SEAT LEON (gam=2020 → age=6) → 6.0
+#   * FRA: PEUGEOT 308 (gam=2019 → age=7) → 7.0
+#   * GBR: MINI COOPER (gam=2018 → age=8) → 8.0
+#   * ITA: FIAT PUNTO (gam=2014 → age=12) → 12.0
+#   * JPN: TOYOTA AVENSIS (gam=2008 → age=18) → 18.0
+#
+# The fixture has zero rows where every contributing row has NULL
+# ``vehicle_age_years``, so no top-10 origin yields ``avg_age_years=null``
+# in the populated test. The schema permits null and a schema round-trip
+# test (T01) already exercises the null path.
+
+_STATS_AVG_AGE_BY_ORIGIN = f"{_API}/vehicles/stats/avg-age-by-origin"
+
+# Top-10 origins for REQ-5 are picked by count desc + code asc, identical
+# to the REQ-3 picker (NULL/empty excluded). Pinned order: DEU=2 first,
+# then 9 alphabetically earliest count=1 codes.
+_FIXTURE_AVG_AGE_TOP10: list[str] = [
+    "DEU",
+    "AUS",
+    "CAN",
+    "CHE",
+    "CZE",
+    "ESP",
+    "FRA",
+    "GBR",
+    "ITA",
+    "JPN",
+]
+_FIXTURE_AVG_AGE_COUNTS: dict[str, int] = {
+    "DEU": 2,
+    "AUS": 1,
+    "CAN": 1,
+    "CHE": 1,
+    "CZE": 1,
+    "ESP": 1,
+    "FRA": 1,
+    "GBR": 1,
+    "ITA": 1,
+    "JPN": 1,
+}
+_FIXTURE_AVG_AGE_VALUES: dict[str, float] = {
+    "DEU": 10.0,
+    "AUS": 10.0,
+    "CAN": 13.0,
+    "CHE": 5.0,
+    "CZE": 8.0,
+    "ESP": 6.0,
+    "FRA": 7.0,
+    "GBR": 8.0,
+    "ITA": 12.0,
+    "JPN": 18.0,
+}
+
+
+@pytest.mark.asyncio
+async def test_stats_avg_age_by_origin_populated_top10_with_hand_computed_means(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-5 — populated: top-10 origins by count, mean age rounded to 1dp.
+
+    Asserts:
+
+    * ``items`` is exactly 10 entries (the top-10 origins by row count).
+    * The set of codes equals the REQ-3 top-10 (NULL/empty excluded).
+    * Items are sorted by ``count`` desc; DEU (count=2) is first.
+    * Each ``avg_age_years`` matches a hand-computed reference rounded
+      to 1 decimal place.
+    * Per-origin ``count`` matches the fixture row count for that origin.
+
+    Hand-computed reference: see the docstring block above for derivation.
+    """
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _ingest_fixture(async_db_session)
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_AVG_AGE_BY_ORIGIN)
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    assert body["snapshot_date"] == "2026-01-01"
+    items = body["items"]
+
+    # Length: exactly 10 (top-10 picker; NULL/empty excluded).
+    assert len(items) == 10, f"expected 10 items, got {len(items)}"
+
+    # The set of codes equals the pinned top-10.
+    codes = [item["kilmes_salis_code"] for item in items]
+    assert set(codes) == set(_FIXTURE_AVG_AGE_TOP10), (
+        f"top-10 set mismatch: {sorted(codes)}"
+    )
+
+    # Sorted by count desc (DEU=2 leads; the 9 singletons follow).
+    counts = [item["count"] for item in items]
+    assert counts == sorted(counts, reverse=True), (
+        f"items must be sorted by count desc; got {counts}"
+    )
+    assert codes[0] == "DEU", f"top-1 code must be DEU; got {codes[0]!r}"
+    assert items[0]["count"] == 2
+
+    # Per-origin count + avg_age_years match hand-computed reference.
+    items_by_code = {item["kilmes_salis_code"]: item for item in items}
+    for code in _FIXTURE_AVG_AGE_TOP10:
+        item = items_by_code[code]
+        assert item["count"] == _FIXTURE_AVG_AGE_COUNTS[code], (
+            f"origin {code} count mismatch: expected "
+            f"{_FIXTURE_AVG_AGE_COUNTS[code]}, got {item['count']}"
+        )
+        assert item["avg_age_years"] == _FIXTURE_AVG_AGE_VALUES[code], (
+            f"origin {code} avg_age_years mismatch: expected "
+            f"{_FIXTURE_AVG_AGE_VALUES[code]}, got {item['avg_age_years']}"
+        )
+
+
+@pytest.mark.asyncio
+async def test_stats_avg_age_by_origin_empty_db_returns_404(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-5 — empty-DB → 404 with byte-exact body."""
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_AVG_AGE_BY_ORIGIN)
+    assert response.status_code == 404, response.text
+    assert response.json() == {"detail": "no snapshots ingested yet"}
