@@ -1018,3 +1018,95 @@ async def test_stats_avg_age_by_origin_empty_db_returns_404(
     response = await http_client.get(_STATS_AVG_AGE_BY_ORIGIN)
     assert response.status_code == 404, response.text
     assert response.json() == {"detail": "no snapshots ingested yet"}
+
+
+# ===========================================================================
+# T08 — /stats/origin-bloc-breakdown (REQ-6) populated + empty-DB.
+# ===========================================================================
+#
+# Bucket assignment over the ``sample-origins.csv`` fixture (20 rows):
+#
+#   * Domestic — ``KILMES_SALIS == 'LTU'``: 1 row (AUDI A4).
+#   * EU       — ``KILMES_SALIS`` IN the 26 ``EU_MEMBER_ISO3`` codes:
+#                DEU=2, FRA=1, ITA=1, ESP=1, NLD=1, POL=1, CZE=1, ROU=1,
+#                SWE=1 → 10 rows.
+#   * Non-EU   — everything else: USA=1, JPN=1, KOR=1, GBR=1, CHE=1, NOR=1,
+#                CAN=1, AUS=1 → 8 rows.
+#   * Unknown  — NULL/empty ``KILMES_SALIS``: 1 row (OPEL ASTRA).
+#
+# Total: 1 + 10 + 8 + 1 = 20 (matches fixture row count). All four buckets
+# have non-zero rows, exercising the populated-bucket path. The fixed-order
+# contract (Domestic → EU → Non-EU → Unknown) is also asserted via the
+# pinned ordering of items.
+
+_STATS_ORIGIN_BLOC_BREAKDOWN = f"{_API}/vehicles/stats/origin-bloc-breakdown"
+
+_FIXTURE_BLOC_COUNTS: dict[str, int] = {
+    "Domestic": 1,
+    "EU": 10,
+    "Non-EU": 8,
+    "Unknown": 1,
+}
+
+
+@pytest.mark.asyncio
+async def test_stats_origin_bloc_breakdown_populated_four_buckets_fixed_order(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-6 — populated: 4 buckets ALWAYS present in fixed order
+    Domestic / EU / Non-EU / Unknown, even when count == 0.
+
+    Asserts:
+
+    * ``items`` has exactly 4 entries in the pinned order Domestic → EU
+      → Non-EU → Unknown.
+    * Per-bucket counts match the hand-computed reference derived from
+      the bloc-rule decision tree against the fixture.
+    * Sum of counts equals the fixture row count (20).
+    """
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _ingest_fixture(async_db_session)
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_ORIGIN_BLOC_BREAKDOWN)
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    assert body["snapshot_date"] == "2026-01-01"
+
+    items = body["items"]
+    assert len(items) == 4, f"expected 4 buckets, got {len(items)}"
+
+    # Fixed order Domestic → EU → Non-EU → Unknown (always present even
+    # when a bucket has zero rows; this fixture exercises all 4 buckets
+    # with positive counts).
+    blocs = [item["bloc"] for item in items]
+    assert blocs == ["Domestic", "EU", "Non-EU", "Unknown"], (
+        f"buckets must be in fixed order Domestic/EU/Non-EU/Unknown; got {blocs}"
+    )
+
+    # Per-bucket counts match the hand-computed bloc-rule reference.
+    by_bloc = {item["bloc"]: item["count"] for item in items}
+    for bloc, expected_count in _FIXTURE_BLOC_COUNTS.items():
+        assert by_bloc[bloc] == expected_count, (
+            f"bloc {bloc} count mismatch: expected {expected_count}, got {by_bloc[bloc]}"
+        )
+
+    # Sum across all 4 buckets equals the fixture row count (20).
+    total = sum(item["count"] for item in items)
+    assert total == 20, f"sum of bloc counts must equal 20; got {total}"
+
+
+@pytest.mark.asyncio
+async def test_stats_origin_bloc_breakdown_empty_db_returns_404(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-6 — empty-DB → 404 with byte-exact body."""
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_ORIGIN_BLOC_BREAKDOWN)
+    assert response.status_code == 404, response.text
+    assert response.json() == {"detail": "no snapshots ingested yet"}

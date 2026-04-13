@@ -25,3 +25,17 @@
 - Hand-computed reference: snapshot 2026-01-01 yields ages from
   `gamybos_metai` (most rows) and one `pirm_reg_data` fallback for AUDI Q5
   (CHE, age=5). DEU mean = (11+9)/2 = 10.0 verified against fixture.
+
+### T08 notes
+
+- Implemented `services.stats_origin_bloc_breakdown` as a single SQL
+  `GROUP BY` over a SQLAlchemy `case()` expression projecting NULL/'' →
+  Unknown, 'LTU' → Domestic, IN(EU_MEMBER_ISO3) → EU, else → Non-EU.
+- Python post-step seeds all 4 buckets via `dict.fromkeys(_BLOC_ORDER, 0)`
+  so missing buckets always render as count=0 in fixed Domestic / EU /
+  Non-EU / Unknown order.
+- Fixture exercises all 4 buckets: Domestic=1 (LTU), EU=10 (DEU×2 + 8
+  singletons), Non-EU=8 (USA/JPN/KOR/GBR/CHE/NOR/CAN/AUS), Unknown=1
+  (empty). Sum=20.
+- Mounted `GET /api/v1/vehicles/stats/origin-bloc-breakdown` reusing the
+  shared 404-on-no-snapshots resolver pattern.

@@ -71,6 +71,7 @@ from sqlalchemy import (
     LargeBinary,
     String,
     Text,
+    case,
     desc,
     func,
     select,
@@ -116,6 +117,7 @@ if TYPE_CHECKING:
         StatsAvgAgeByOrigin,
         StatsBrandByOrigin,
         StatsByOrigin,
+        StatsOriginBlocBreakdown,
         StatsOriginByCounty,
         StatsOriginByYear,
         VehicleSearchRow,
@@ -3761,6 +3763,87 @@ async def stats_avg_age_by_origin(
     return StatsAvgAgeByOrigin(snapshot_date=snapshot_date, items=items)
 
 
+# ---------------------------------------------------------------------------
+# dashboard-import-origins T08 — /stats/origin-bloc-breakdown (REQ-6).
+# ---------------------------------------------------------------------------
+#
+# 4-bucket geopolitical-bloc rollup of ``KILMES_SALIS`` for the donut chart.
+# The bucket assignment follows the spec's decision tree:
+#
+#   * NULL/empty ``KILMES_SALIS`` -> ``Unknown``.
+#   * ``LTU``                     -> ``Domestic``.
+#   * One of the 26 EU_MEMBER_ISO3 codes -> ``EU``.
+#   * Anything else               -> ``Non-EU``.
+#
+# Single SQL ``GROUP BY`` over a ``CASE`` expression that projects each row
+# into one of the four bucket names. The Python post-step pads any missing
+# bucket with ``count=0`` so the response always carries all 4 entries in
+# the fixed order Domestic / EU / Non-EU / Unknown — the donut renders a
+# stable 4-slice layout even when (e.g.) every row is Domestic.
+
+_BLOC_ORDER: tuple[str, ...] = ("Domestic", "EU", "Non-EU", "Unknown")
+
+
+async def stats_origin_bloc_breakdown(
+    session: AsyncSession,
+    snapshot_date: date,
+) -> StatsOriginBlocBreakdown:
+    """4-bucket geopolitical-bloc rollup of ``KILMES_SALIS`` (REQ-6).
+
+    Returns a :class:`StatsOriginBlocBreakdown` envelope whose ``items``
+    list ALWAYS carries exactly 4 entries in the fixed order ``Domestic``
+    → ``EU`` → ``Non-EU`` → ``Unknown``, even when a bucket has zero rows.
+
+    Bucket assignment (decision tree, evaluated top-down):
+
+    * ``KILMES_SALIS IS NULL OR KILMES_SALIS = ''`` → ``Unknown``.
+    * ``KILMES_SALIS = 'LTU'`` → ``Domestic``.
+    * ``KILMES_SALIS IN <EU_MEMBER_ISO3>`` → ``EU``.
+    * else → ``Non-EU``.
+
+    Single SQL: ``SELECT bucket, COUNT(*) FROM vehicle_snapshots WHERE
+    snapshot_date = :d GROUP BY bucket`` where ``bucket`` is a CASE
+    expression. Python post-step ensures all 4 buckets are present in
+    fixed order even when a bucket has zero rows.
+    """
+
+    # Local import keeps the schemas module out of the ingest hot path.
+    from app.modules.vehicles.schemas import (
+        BlocBreakdownItem,
+        StatsOriginBlocBreakdown,
+    )
+
+    bucket_expr = case(
+        (
+            (VehicleSnapshot.kilmes_salis.is_(None))
+            | (VehicleSnapshot.kilmes_salis == ""),
+            "Unknown",
+        ),
+        (VehicleSnapshot.kilmes_salis == "LTU", "Domestic"),
+        (VehicleSnapshot.kilmes_salis.in_(EU_MEMBER_ISO3), "EU"),
+        else_="Non-EU",
+    ).label("bucket")
+
+    stmt = (
+        select(bucket_expr, func.count().label("row_count"))
+        .where(VehicleSnapshot.snapshot_date == snapshot_date)
+        .group_by(bucket_expr)
+    )
+    rows = (await session.execute(stmt)).all()
+
+    counts: dict[str, int] = dict.fromkeys(_BLOC_ORDER, 0)
+    for row in rows:
+        bloc = str(row.bucket)
+        if bloc in counts:
+            counts[bloc] += int(row.row_count or 0)
+
+    items = [
+        BlocBreakdownItem(bloc=bloc, count=counts[bloc])  # type: ignore[arg-type]
+        for bloc in _BLOC_ORDER
+    ]
+    return StatsOriginBlocBreakdown(snapshot_date=snapshot_date, items=items)
+
+
 __all__ = [
     "EU_MEMBER_ISO3",
     "LOOKUP_FIELD_MAP",
@@ -3792,6 +3875,7 @@ __all__ = [
     "stats_avg_age_by_origin",
     "stats_brand_by_origin",
     "stats_by_origin",
+    "stats_origin_bloc_breakdown",
     "stats_origin_by_county",
     "stats_origin_by_year",
     "stream_ingest",

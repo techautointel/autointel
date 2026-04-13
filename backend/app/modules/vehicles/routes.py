@@ -2776,4 +2776,50 @@ async def get_stats_avg_age_by_origin(
     return await services.stats_avg_age_by_origin(session, resolved)
 
 
+# ---------------------------------------------------------------------------
+# dashboard-import-origins T08 — /stats/origin-bloc-breakdown (REQ-6).
+# ---------------------------------------------------------------------------
+#
+# 4-bucket geopolitical-bloc rollup of ``KILMES_SALIS`` for the donut chart.
+# Bucket assignment: NULL/empty -> Unknown; LTU -> Domestic; one of the 26
+# ``EU_MEMBER_ISO3`` codes -> EU; everything else -> Non-EU. Items always
+# carry exactly 4 entries in the fixed order Domestic / EU / Non-EU /
+# Unknown, even when a bucket has zero rows. Empty-DB-404 contract
+# identical to :func:`get_stats_by_origin`.
+
+from app.modules.vehicles.schemas import StatsOriginBlocBreakdown  # noqa: E402
+
+
+@router.get("/stats/origin-bloc-breakdown", response_model=StatsOriginBlocBreakdown)
+async def get_stats_origin_bloc_breakdown(
+    snapshot_date: date | None = None,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsOriginBlocBreakdown:
+    """REQ-6: 4-bucket geopolitical-bloc rollup of ``KILMES_SALIS``.
+
+    Returns ``{snapshot_date, items: [{bloc, count}, ...]}`` where items
+    ALWAYS carries exactly 4 entries in the fixed order ``Domestic`` →
+    ``EU`` → ``Non-EU`` → ``Unknown``, even when a bucket has zero rows.
+
+    Bucket assignment (decision tree):
+    NULL/empty ``KILMES_SALIS`` → ``Unknown``; ``LTU`` → ``Domestic``;
+    one of the 26 ``EU_MEMBER_ISO3`` codes → ``EU``; else → ``Non-EU``.
+
+    Empty-DB-404 contract: identical to :func:`get_stats_by_origin` —
+    404 with body ``{"detail": "no snapshots ingested yet"}`` only when
+    no explicit ``snapshot_date`` was supplied AND no successful imports
+    exist.
+    """
+
+    resolved = await services.resolve_snapshot_date(session, snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+
+    return await services.stats_origin_bloc_breakdown(session, resolved)
+
+
 __all__ = ["router"]
