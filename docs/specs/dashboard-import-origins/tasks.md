@@ -320,7 +320,7 @@
 
 ## T13 — Frontend: `/import-origins` route shell — header + state machine
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/routes/_layout/import-origins.tsx` (new)
   - `frontend/src/routes/_layout/-import-origins.test.tsx` (new)
