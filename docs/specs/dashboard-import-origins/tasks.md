@@ -389,7 +389,7 @@
 
 ## T15 — Frontend: sidebar entry `Import Origins`
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/components/Common/Sidebar.tsx`
   - `frontend/src/components/Common/Sidebar.test.tsx`

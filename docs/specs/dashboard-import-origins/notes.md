@@ -131,3 +131,16 @@
   widgets in two rows, identical to the rest of the dashboard fleet.
 - Scoped gate green: vitest 6/6 (1 new + 5 carried), eslint, tsc,
   prettier all clean. Attempt 1 succeeded.
+
+### T15 notes
+
+- Added new `{ label: "Import Origins", icon: FiGlobe, to: "/import-origins" }`
+  to `Sidebar.tsx` immediately after the legacy `Import Origins → /origins`
+  placeholder; existing entries unchanged in label/target/order/icon.
+- Sidebar now has TWO links labelled "Import Origins" (legacy `/origins`
+  + new dashboard `/import-origins`); test uses `getAllByRole(...)` and
+  asserts both hrefs are present. Total nav items: 9 → 10.
+- Updated `Sidebar.test.tsx` synthetic router to register `/import-origins`
+  + extended the post-T14 list-equality assertion to include the new row.
+- Scoped gate green: vitest 23/23, eslint, tsc, prettier all clean.
+  Attempt 1 succeeded.
