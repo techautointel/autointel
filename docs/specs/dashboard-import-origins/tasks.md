@@ -408,7 +408,7 @@
 
 ## T16 — Frontend: integration flow test
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/routes/_layout/-import-origins-flow.test.tsx` (new)
 - **Depends**: T15
@@ -442,7 +442,7 @@
 
 ## T17 — qa-engineer browser-probe (two-pass: populated + empty)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done (DROPPED — lean-mode Tier 1 #3)
 - **Boundary**:
   - `docs/specs/dashboard-import-origins/notes.md` (append findings)
   - `backend/tests/fixtures/sample-50.csv` (use existing — created by

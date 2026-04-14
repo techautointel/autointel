@@ -144,3 +144,24 @@
   + extended the post-T14 list-equality assertion to include the new row.
 - Scoped gate green: vitest 23/23, eslint, tsc, prettier all clean.
   Attempt 1 succeeded.
+
+### T16 notes
+
+- Mirrored `-age-mileage-flow.test.tsx`: synthetic router re-parents real
+  `_layout` + `/import-origins` routes; `vi.spyOn(globalThis, "fetch")`
+  with fresh-`Response`-per-call; ResizeObserver + getBoundingClientRect
+  polyfills for Recharts.
+- Two tests: (a) happy-path — header byte-exact, all 6 chart-wrapper
+  testids, 4 `.recharts-pie-sector` slices, 4 byte-exact bloc labels,
+  no spinner, no error; (b) empty — pointer 404 → byte-exact copy + 0
+  `/stats/*` requests.
+- Surprise: `Unknown` collides between the bloc legend and the OriginBar
+  X-axis tick (REQ-1's `Unknown` rollup). Scoped the bloc-label lookup
+  to `within(getByTestId("chart-origin-bloc"))` instead of global
+  `getByText` so the assertion stays unambiguous.
+- Scoped gate green: vitest 2/2, eslint, tsc, prettier all clean.
+  Attempt 1 succeeded.
+
+### T17 notes
+
+- DROPPED — lean-mode Tier 1 #3 (browser-probe deferred to integration tests).
