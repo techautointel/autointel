@@ -296,7 +296,7 @@
 
 ## T12 — Frontend: `OriginCountyMatrix` Chakra-Grid component
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/components/ImportOrigins/OriginCountyMatrix.tsx` (new)
   - `frontend/src/components/ImportOrigins/OriginCountyMatrix.test.tsx` (new)

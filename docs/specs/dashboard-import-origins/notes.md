@@ -88,3 +88,16 @@
 - 10 new vitest tests (3 area + 3 stacked bar + 4 avg-age) all green;
   scoped gate clean (vitest, eslint, tsc, prettier); `make
   check-frontend` exit 0.
+
+### T12 notes
+
+- `OriginCountyMatrix` mirrors `AgeMileage/AgeMileageMatrix` styling
+  pattern: Chakra `<Grid>` (no Recharts), single-hue ramp on `ui.primary`
+  via inline `style={{ opacity }}`, tier integer 0..4 surfaced as
+  `data-color-tier` for jsdom-friendly assertions.
+- Defensive zero-fill via `Map<"county|origin", number>`: REQ-3 lets the
+  backend omit zero-count tuples; absent cells render `0` and tier 0.
+- 6 vitest tests cover root testid, 100-cell shape, byte-exact testid
+  pattern `cell-{county}-{origin}`, Cartesian coverage, peak tier=4, and
+  the absence-as-zero contract on a sparse 3-item fixture.
+- Scoped gate green: vitest 6/6, eslint, tsc, prettier all clean.
