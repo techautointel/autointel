@@ -313,4 +313,31 @@ describe("ImportOriginsPage (/_layout/import-origins) — T13 shell", () => {
       expect(screen.getByTestId("charts-grid")).toBeInTheDocument()
     })
   })
+
+  // -------------------------------------------------------------------------
+  // T14 — wire 6 widgets into the grid
+  // -------------------------------------------------------------------------
+  it("renders all 6 chart widget wrappers on success (T14)", async () => {
+    mockUrl("/api/v1/vehicles/snapshots/latest", { status: 200, body: SNAPSHOT_PAYLOAD })
+    mockAllStatsHappy()
+
+    const queryClient = makeClient()
+    queryClient.setQueryData(["currentUser"], PRIMED_USER)
+    renderWithProviders(<ImportOriginsPage />, { queryClient })
+
+    const expectedTestIds = [
+      "chart-origin-bloc",
+      "chart-origin-bar",
+      "chart-origin-year",
+      "chart-origin-county",
+      "chart-brand-origin",
+      "chart-avg-age",
+    ] as const
+
+    for (const id of expectedTestIds) {
+      await waitFor(() => {
+        expect(screen.getByTestId(id)).toBeInTheDocument()
+      })
+    }
+  })
 })

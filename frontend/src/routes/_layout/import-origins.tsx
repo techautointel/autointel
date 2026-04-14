@@ -1,10 +1,21 @@
-// Import Origins dashboard route at `/_layout/import-origins` (T13).
+// Import Origins dashboard route at `/_layout/import-origins` (T13 + T14).
 //
-// T13 ships the SHELL only — header line + loading / error / empty branches —
-// with a placeholder `<div data-testid="charts-grid" />` that T14 fills with
-// the 6 widgets (origin-bloc donut, origin bar, origin-by-year area,
-// origin-by-county matrix, brand-by-origin stacked bar, avg-age-by-origin
-// bar).
+// T13 shipped the SHELL — header line + loading / error / empty branches —
+// with a placeholder `<div data-testid="charts-grid" />`.
+//
+// T14 fills the grid with the 6 widgets in this canonical order:
+//   1. <OriginBlocDonut data={blocData} />            (chart-origin-bloc)
+//   2. <OriginBar data={byOriginData} />              (chart-origin-bar)
+//   3. <OriginByYearArea data={byYearData} />         (chart-origin-year)
+//   4. <OriginCountyMatrix data={byCountyData} />     (chart-origin-county)
+//   5. <BrandByOriginBar data={brandData} />          (chart-brand-origin)
+//   6. <AvgAgeByOriginBar data={avgAgeData} />        (chart-avg-age)
+//
+// Each widget is wrapped in a `<Box data-testid="…">` so the integration
+// tests can locate it by id — the assertion is structural, not visual. The
+// `data` prop is non-null-asserted because Branch 4 (any-stats-pending) and
+// Branch 3 (any-stats-error) above already short-circuited; once we reach
+// Branch 5 every `useQuery.data` is defined.
 //
 // The four byte-frozen UI strings (REQ-9 / REQ-10 / REQ-11 / REQ-13 in
 // `spec.md` § Frozen UI strings) are hoisted into module-level `const`s
@@ -29,10 +40,26 @@
 // is the gate for the whole tree; refetching it would race with the stats
 // refetch.
 
-import { Button, Container, Heading, HStack, Spinner, Text, VStack } from "@chakra-ui/react"
+import {
+  Box,
+  Button,
+  Container,
+  Heading,
+  HStack,
+  SimpleGrid,
+  Spinner,
+  Text,
+  VStack,
+} from "@chakra-ui/react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { createFileRoute } from "@tanstack/react-router"
 
+import { AvgAgeByOriginBar } from "@/components/ImportOrigins/AvgAgeByOriginBar"
+import { BrandByOriginBar } from "@/components/ImportOrigins/BrandByOriginBar"
+import { OriginBar } from "@/components/ImportOrigins/OriginBar"
+import { OriginBlocDonut } from "@/components/ImportOrigins/OriginBlocDonut"
+import { OriginByYearArea } from "@/components/ImportOrigins/OriginByYearArea"
+import { OriginCountyMatrix } from "@/components/ImportOrigins/OriginCountyMatrix"
 import { DashboardEmptyError, dashboardSnapshotPointerQueryOptions } from "@/lib/dashboard"
 import {
   avgAgeByOriginQueryOptions,
@@ -160,7 +187,7 @@ export function ImportOriginsPage() {
       )
     }
 
-    // Branch 5 — success. Header + charts-grid placeholder (T14 fills it).
+    // Branch 5 — success. Header + 6-widget grid (T14).
     const pointer = pointerQuery.data
     if (!pointer) {
       // Defensive — should be unreachable since the loading / error branches
@@ -168,13 +195,42 @@ export function ImportOriginsPage() {
       return <Spinner aria-label={LOADING_ARIA_LABEL} />
     }
 
+    // TS-narrow each query result. Branches 3 & 4 above guarantee that no
+    // stats query is `isPending` and none is `isError`, so `q.data` is
+    // defined for all 6 — the non-null assertions are safe.
+    const blocData = originBlocBreakdownQuery.data!
+    const byOriginData = byOriginQuery.data!
+    const byYearData = originByYearQuery.data!
+    const byCountyData = originByCountyQuery.data!
+    const brandData = brandByOriginQuery.data!
+    const avgAgeData = avgAgeByOriginQuery.data!
+
     return (
       <VStack align="stretch" gap={6}>
         <Heading as="h1" size="2xl" color="ui.text.primary">
           {HEADER_PATTERN(pointer.snapshot_date)}
         </Heading>
 
-        <div data-testid="charts-grid" />
+        <SimpleGrid data-testid="charts-grid" columns={{ base: 1, md: 2, lg: 3 }} gap={4}>
+          <Box data-testid="chart-origin-bloc">
+            <OriginBlocDonut data={blocData} />
+          </Box>
+          <Box data-testid="chart-origin-bar">
+            <OriginBar data={byOriginData} />
+          </Box>
+          <Box data-testid="chart-origin-year">
+            <OriginByYearArea data={byYearData} />
+          </Box>
+          <Box data-testid="chart-origin-county">
+            <OriginCountyMatrix data={byCountyData} />
+          </Box>
+          <Box data-testid="chart-brand-origin">
+            <BrandByOriginBar data={brandData} />
+          </Box>
+          <Box data-testid="chart-avg-age">
+            <AvgAgeByOriginBar data={avgAgeData} />
+          </Box>
+        </SimpleGrid>
       </VStack>
     )
   })()

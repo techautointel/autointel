@@ -116,3 +116,18 @@
   pattern `cell-{county}-{origin}`, Cartesian coverage, peak tier=4, and
   the absence-as-zero contract on a sparse 3-item fixture.
 - Scoped gate green: vitest 6/6, eslint, tsc, prettier all clean.
+
+### T14 notes
+
+- Replaced the `<div data-testid="charts-grid" />` placeholder with a
+  Chakra `<SimpleGrid columns={{base:1, md:2, lg:3}} gap={4}>` carrying
+  the canonical 6-widget order: bloc donut, origin bar, year area,
+  county matrix, brand stacked bar, avg-age bar.
+- Each widget wrapped in `<Box data-testid="…">` for integration-test
+  reach; non-null `data!` assertions are safe because Branches 3 (any
+  stats pending) + 4 (any stats error) short-circuit before Branch 5.
+- Sibling pattern (`age-mileage.tsx`) used `{base:1, lg:2}`; T14 uses
+  `{base:1, md:2, lg:3}` per task spec — desktop renders 3 cols, fits 6
+  widgets in two rows, identical to the rest of the dashboard fleet.
+- Scoped gate green: vitest 6/6 (1 new + 5 carried), eslint, tsc,
+  prettier all clean. Attempt 1 succeeded.

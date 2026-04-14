@@ -361,7 +361,7 @@
 
 ## T14 — Frontend: wire 6 widgets into the dashboard grid
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/routes/_layout/import-origins.tsx`
   - `frontend/src/routes/_layout/-import-origins.test.tsx`
