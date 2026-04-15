@@ -332,8 +332,9 @@ REQ-1..REQ-7:
          `dashboardStatsByEmissionStandardQueryOptions`) imported from
          `frontend/src/lib/dashboard.ts`; this dashboard does NOT
          duplicate the fetcher.** (See REQ-11.)
-      4. CO₂ distribution histogram — `<BarChart>` with 23 fixed bins
-         (REQ-3).
+      4. CO₂ distribution histogram — `<BarChart>` with 22 fixed bins
+         (20 standard 20-g/km bins `0–19`..`380–399`, the `400+`
+         overflow bucket, and `Unknown`) (REQ-3).
       5. Avg CO₂ by county — horizontal `<BarChart>`
          (`layout="vertical"`), 10 counties (REQ-4).
       6. Euro × fuel — stacked `<BarChart>` (REQ-5). The Euro stack

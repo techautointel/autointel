@@ -79,12 +79,20 @@ export function EmissionStandardChart() {
         <ResponsiveContainer width="100%" height={300}>
           <BarChart data={chartData} margin={{ top: 8, right: 16, left: 12, bottom: 8 }}>
             <CartesianGrid horizontal vertical={false} stroke={BORDER_STROKE} />
+            {/*
+              Cleanup-pass: bump rotation from -30° to -45° + height
+              from 50 to 64 so "Other" and "Unknown" no longer overlap
+              by ~10px at lg-2 column width. The 8 frozen Euro labels
+              are the longest of any chart in this dashboard ("Unknown"
+              + 7 char "Other" + Euro 1..6) and the steeper angle gives
+              each tick a wider horizontal slot before the next collides.
+            */}
             <XAxis
               dataKey="name"
               interval={0}
-              angle={-30}
+              angle={-45}
               textAnchor="end"
-              height={50}
+              height={64}
               tick={{ fontSize: 12, fill: AXIS_TICK_FILL }}
               stroke={AXIS_LINE_STROKE}
             />

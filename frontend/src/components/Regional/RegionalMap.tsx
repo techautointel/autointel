@@ -102,20 +102,37 @@ function extractRegionCode(
   if (granularity === "county") {
     return (feature.properties as CountyProperties)?.code
   }
-  return (feature.properties as MunicipalityProperties)?.name
+  // The publisher CSV ships `SAVIVALDYBE` UPPERCASE (e.g.
+  // `TAURAGĖS R. SAV.`) and the DB stores it verbatim. The vendored
+  // GeoJSON's `properties.name` is title case (`Tauragės r. sav.`),
+  // so we upper-case here so map-driven joins (count lookup, polygon
+  // highlight, drill-down fetch) match the API's `region_code`
+  // produced by `_stats_by_region_municipality`. `lt` locale handles
+  // diacritics correctly.
+  const name = (feature.properties as MunicipalityProperties)?.name
+  return name?.toLocaleUpperCase("lt")
 }
 
-// 5-bucket linear scale over `counts` — 0/20/40/60/80% of max population
-// the active region. Documented per the task brief: "5-bucket linear
-// color scale based on `counts`." The lowest bucket (count = 0 / no data)
+// 5-bucket scale over `counts` — 0/20/40/60/80% of max population for
+// the active region. Documented per the task brief: "5-bucket color
+// scale based on `counts`." The lowest bucket (count = 0 / no data)
 // receives an unsaturated fill so empty regions are visually distinct
 // from the populated ones.
+//
+// Cleanup pass — design-review iter 1 fix #8: switched from a *linear*
+// `count / max` scale to a *log* scale on the municipality view. With
+// 60 municipalities and Vilnius (~650k) skewing the max, the linear
+// scale dumped ~55 of 60 polygons into bucket 0 (`fillOpacity 0.1`) —
+// the country read as "no data" tint. Log differentiates the long
+// tail without losing the focal "VIL+KAU dominate" reading. County
+// view retains linear (10 buckets are evenly spread).
 const BUCKET_COUNT = 5
 const FILL_OPACITIES = [0.1, 0.25, 0.4, 0.6, 0.8] as const
 
-function bucketIndex(count: number, max: number): number {
+function bucketIndex(count: number, max: number, granularity: Granularity): number {
   if (max <= 0 || count <= 0) return 0
-  const ratio = count / max
+  const ratio =
+    granularity === "municipality" ? Math.log10(count + 1) / Math.log10(max + 1) : count / max
   // Map `ratio` ∈ (0, 1] to bucket index ∈ [0, BUCKET_COUNT - 1].
   const idx = Math.min(BUCKET_COUNT - 1, Math.floor(ratio * BUCKET_COUNT))
   return idx
@@ -155,7 +172,7 @@ export function RegionalMap({
     const code = extractRegionCode(granularity, feature)
     const isSelected = code !== undefined && code === selectedRegion
     const count = code !== undefined ? (countsByCode.get(code) ?? 0) : 0
-    const opacity = FILL_OPACITIES[bucketIndex(count, maxCount)]
+    const opacity = FILL_OPACITIES[bucketIndex(count, maxCount, granularity)]
     return {
       fillColor: PRIMARY_FILL,
       fillOpacity: opacity,
@@ -184,7 +201,7 @@ export function RegionalMap({
       aria-label="Regional vehicle distribution map"
       overflow="hidden"
     >
-      <Box height="500px">
+      <Box height="600px">
         <MapContainer
           // Lithuania centre + zoom that fits the country in a ~500px tall
           // viewport. Real visual tuning belongs to the qa-engineer probe.

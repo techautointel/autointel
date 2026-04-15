@@ -43,6 +43,30 @@ export const RegionalEmptyError = DashboardEmptyError
 export type RegionalEmptyError = DashboardEmptyError
 
 // ---------------------------------------------------------------------------
+// Junk-region client-side filter (rubric §11 #10).
+//
+// The publisher's vehicle registry surfaces five single-letter sentinel
+// county codes (`- B`, `- Č`, `- J`, `- K`, `- L`) plus an `Unknown`
+// bucket whose total is 1–3 vehicles each — they are not real counties
+// and aren't useful in any chart / KPI on the regional dashboard. The
+// design-review iter 1 finding §11 #10 ("filter junk data client-side")
+// is the headline miss, especially on the average-age ranking where
+// `- B` (one ancient vehicle) ranks #1. Backend keeps shipping them
+// faithfully (they're real bytes in the upstream payload); the
+// presentation layer drops them.
+// ---------------------------------------------------------------------------
+
+/**
+ * Returns true when `region_code` is a real county/municipality bucket
+ * the user actually cares about. Filters out the `Unknown` rollup and
+ * the publisher's `- L` / `- Č` / `- J` / `- K` / `- B` sentinels (codes
+ * that start with the literal `"- "` prefix).
+ */
+export function isRealRegion(code: string): boolean {
+  return code !== "Unknown" && !code.startsWith("- ")
+}
+
+// ---------------------------------------------------------------------------
 // Types — granularity + response shapes (mirror backend Pydantic verbatim)
 // ---------------------------------------------------------------------------
 

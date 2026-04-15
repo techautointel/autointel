@@ -43,7 +43,7 @@ import { renderWithProviders } from "@/test/renderWithProviders"
 
 import { Route as LayoutRoute } from "./_layout"
 import { Route as LoginRoute } from "./login"
-import { Route as BrandsRoute } from "./_layout/brands"
+import { Route as BrandModelRoute } from "./_layout/brand-model"
 import { Route as IndexRoute } from "./_layout/index"
 
 // ---------------------------------------------------------------------------
@@ -159,10 +159,10 @@ function buildRouter({
     component: IndexRoute.options.component,
   })
 
-  const brandsChild = createRoute({
+  const brandModelChild = createRoute({
     getParentRoute: () => layout,
-    path: "/brands",
-    component: BrandsRoute.options.component,
+    path: "/brand-model",
+    component: BrandModelRoute.options.component,
   })
 
   const login = createRoute({
@@ -173,7 +173,10 @@ function buildRouter({
     beforeLoad: LoginRoute.options.beforeLoad,
   })
 
-  const routeTree = rootRoute.addChildren([layout.addChildren([indexChild, brandsChild]), login])
+  const routeTree = rootRoute.addChildren([
+    layout.addChildren([indexChild, brandModelChild]),
+    login,
+  ])
 
   return createRouter({
     routeTree,
@@ -233,13 +236,13 @@ describe("AUTH-1 end-to-end flow (REQ-1, 2, 5, 6, 7, 8, 9)", () => {
       { url: "/api/v1/users/me", method: "GET", response: { status: 401 } },
     )
 
-    const router = buildRouter({ initialPath: "/brands", queryClient })
+    const router = buildRouter({ initialPath: "/brand-model", queryClient })
     renderWithProviders(<RouterProvider router={router} />, { queryClient })
 
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/login")
     })
-    expect(router.state.location.search).toMatchObject({ redirect: "/brands" })
+    expect(router.state.location.search).toMatchObject({ redirect: "/brand-model" })
 
     // Step 2 (REQ-2): submit credentials. /auth/login -> 204, then the layout
     // guard re-fetches /users/me -> 200 alice.
@@ -263,7 +266,7 @@ describe("AUTH-1 end-to-end flow (REQ-1, 2, 5, 6, 7, 8, 9)", () => {
 
     // Router lands on /brands (the original redirect target).
     await waitFor(() => {
-      expect(router.state.location.pathname).toBe("/brands")
+      expect(router.state.location.pathname).toBe("/brand-model")
     })
 
     // REQ-5: Navbar shows alice's email + Log out button (rendered once at the

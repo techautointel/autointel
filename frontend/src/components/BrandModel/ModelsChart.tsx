@@ -80,14 +80,25 @@ interface ModelsChartProps {
 
 export function ModelsChart({ data }: ModelsChartProps) {
   // Display-name strategy: the (brand, model) pair is concatenated as
-  // "BRAND MODEL" so each X-axis tick is a unique label. The rolled-up
-  // `Other` row carries `marke="Other"` AND `komercinis_pav="Other"` (per
-  // T04 backend notes); we collapse that to the single literal `Other`.
+  // "BRAND MODEL" so each Y-axis tick is a unique label. Two
+  // normalisations applied (cleanup-pass — design-review iter 2 §11
+  // follow-up #6):
+  //   1. The rolled-up `Other` row carries `brand="Other"` AND
+  //      `model="Other"` (per T04 backend notes); collapse to a single
+  //      literal `Other`.
+  //   2. When the model name already starts with the brand (or the
+  //      anonymized "Nuasmeninta Nuasmeninta" case where they're equal),
+  //      drop the brand prefix — otherwise the Y-axis surfaces redundant
+  //      labels like "VOLKSWAGEN. VW PASSAT" or "Nuasmeninta Nuasmeninta".
   const chartData = data.items.map((item) => {
     if (item.brand === OTHER_LABEL && item.model === OTHER_LABEL) {
       return { name: OTHER_LABEL, value: item.count }
     }
-    return { name: `${item.brand} ${item.model}`, value: item.count }
+    const name =
+      item.model === item.brand || item.model.startsWith(item.brand)
+        ? item.model
+        : `${item.brand} ${item.model}`
+    return { name, value: item.count }
   })
 
   return (

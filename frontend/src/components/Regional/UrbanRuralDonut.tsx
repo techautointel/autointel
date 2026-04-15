@@ -24,10 +24,14 @@ import { system } from "@/theme"
 
 // Urban gets the focal `ui.primary` (it's the "newsworthy" axis for the
 // LT data — Vilnius+Kaunas+Klaipėda+Šiauliai+Panevėžys carry the bulk of
-// the fleet); rural gets the supporting `ui.secondary` so the two-tone
-// contrast reads cleanly without dropping below AA token contrast.
+// the fleet); rural takes the rubric §11 #4 non-focal `ui.text.muted`
+// gray so the two slices are unambiguously different (the previous
+// `ui.secondary` cyan was visually too close to the dark blue at donut
+// stroke weights — design-review iter 1 fix #5). `ui.text.muted` is the
+// rubric §10 explicit "permitted for non-text decorative" use case.
 const URBAN_FILL = system.token.var("colors.ui.primary")
-const RURAL_FILL = system.token.var("colors.ui.secondary")
+const RURAL_FILL = system.token.var("colors.ui.text.muted")
+const LEGEND_TEXT_COLOR = system.token.var("colors.ui.text.primary")
 
 const numberFormatter = new Intl.NumberFormat("en-US")
 
@@ -93,7 +97,17 @@ export function UrbanRuralDonut({ data }: UrbanRuralDonutProps) {
               ))}
             </Pie>
             <Tooltip formatter={formatTooltipValue} />
-            <Legend verticalAlign="bottom" height={32} />
+            {/* Pin legend label color to `ui.text.primary` so the
+             * `ui.text.muted` rural-slice swatch doesn't desaturate
+             * the legend label below AA contrast (Recharts defaults
+             * to per-slice color which inherits the swatch fill). */}
+            <Legend
+              verticalAlign="bottom"
+              height={32}
+              formatter={(value: string) => (
+                <span style={{ color: LEGEND_TEXT_COLOR }}>{value}</span>
+              )}
+            />
           </PieChart>
         </ResponsiveContainer>
       </Card.Body>

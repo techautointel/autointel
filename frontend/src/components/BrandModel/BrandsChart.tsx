@@ -177,7 +177,16 @@ export function BrandsChart({ data }: BrandsChartProps) {
               stroke={AXIS_LINE_STROKE}
             />
             <Tooltip content={<CustomTooltip />} />
-            <Bar dataKey="value" isAnimationActive={false} minPointSize={1}>
+            {/*
+              Cleanup-pass: cap `barSize` so a single-category filtered
+              view (e.g. `?brand=BMW` → one row) doesn't render as a
+              giant card-height blue rectangle. Recharts allocates equal
+              vertical space per category, so without a cap the bar
+              spans 100% of the card. 28 px matches the visual rhythm of
+              the multi-category state (where the implicit per-row
+              height with ~10 visible categories is in this range).
+            */}
+            <Bar dataKey="value" isAnimationActive={false} minPointSize={1} barSize={28}>
               {chartData.map((row, idx) => (
                 <Cell
                   key={`cell-${idx}`}

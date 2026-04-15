@@ -5,11 +5,22 @@
 // rectangular grid always covers `counties.length x top_origins.length`
 // (and absent tuples render as `0`).
 //
-// Per-cell intensity uses a single-hue ramp (`ui.primary` with varying
-// alpha) bucketed into N=5 tiers (0..4) keyed off the response's max
-// `count`. The tier integer is exposed as `data-color-tier` for tests —
-// jsdom does NOT compute reliable CSS colors so asserting the actual
-// rendered fill is not feasible (CLAUDE.md hard rule).
+// Per-cell intensity uses a single-hue ramp bucketed into N=5 tiers
+// (0..4) keyed off the response's max `count`. The tier integer is
+// exposed as `data-color-tier` for tests — jsdom does NOT compute
+// reliable CSS colors so asserting the actual rendered fill is not
+// feasible (CLAUDE.md hard rule).
+//
+// Color encoding (cleanup pass — fixes design-review iter 1 fix #1, the
+// 38 axe-core contrast violations):
+//   - Tiers 0..4 use a precomputed `blue.{50,100,200,400}` + `ui.primary`
+//     ramp on the cell BACKGROUND only — never `style={{ opacity }}` on
+//     the wrapper, which would inherit down to the digit and desaturate
+//     it (the original bug — text dropped to 1.29:1 against the tinted
+//     blue background, well below AA).
+//   - Digit color flips from `ui.text.primary` (dark) to `white` once
+//     the background gets dark enough (tiers 3..4) so contrast stays
+//     ≥4.5:1 on every tier.
 //
 // Mirrors the styling pattern of `AgeMileage/AgeMileageMatrix.tsx` with
 // the axis orientation flipped: counties down the rows, origins across
@@ -21,6 +32,14 @@ import type { StatsOriginByCounty } from "@/lib/importOrigins"
 
 const TIER_COUNT = 5 // 0..4 single-hue ramp tiers
 const NUMBER_FORMATTER = new Intl.NumberFormat("en-US")
+
+// Per-tier (background, digit-color) pair. Both halves use Chakra
+// theme tokens — no hex literals. The light tiers (0..2) keep
+// `ui.text.primary` (dark digit on light bg ≥7:1); the dark tiers
+// (3..4) flip the digit to white so contrast holds against the
+// saturated blues. `ui.primary` is the project's blue.500 alias.
+const TIER_BG = ["blue.50", "blue.100", "blue.200", "blue.400", "ui.primary"] as const
+const TIER_FG = ["ui.text.primary", "ui.text.primary", "ui.text.primary", "white", "white"] as const
 
 interface OriginCountyMatrixProps {
   data: StatsOriginByCounty
@@ -36,7 +55,14 @@ function computeTier(count: number, max: number): number {
 }
 
 export function OriginCountyMatrix({ data }: OriginCountyMatrixProps) {
-  const { top_origins: origins, counties, items } = data
+  const { top_origins: origins, items } = data
+
+  // Drop publisher-junk codes (`- B`, `- Č`, `- J`, `- K`, `- L`) before
+  // rendering rows — same rubric §11 #10 fix family as the regional
+  // dashboard. Keeps `Unknown` because the matrix is matched against
+  // `top_origins`, not regions, and the Unknown bucket is a separate
+  // bloc-level concept (the route's KPI tiles surface it instead).
+  const counties = data.counties.filter((c) => !c.apskritis_code.startsWith("- "))
 
   // Build a lookup keyed by `${countyCode}|${originCode}` so absent cells
   // collapse to 0 (REQ-3 zero-omission contract).
@@ -102,7 +128,6 @@ export function OriginCountyMatrix({ data }: OriginCountyMatrixProps) {
               {origins.map((origin) => {
                 const count = lookup.get(`${county.apskritis_code}|${origin}`) ?? 0
                 const tier = computeTier(count, maxCount)
-                const tierAlpha = 0.1 + (tier / (TIER_COUNT - 1)) * 0.9
                 return (
                   <Box
                     key={`cell-${county.apskritis_code}-${origin}`}
@@ -110,8 +135,7 @@ export function OriginCountyMatrix({ data }: OriginCountyMatrixProps) {
                     data-county-code={county.apskritis_code}
                     data-origin-code={origin}
                     data-color-tier={tier}
-                    bg="ui.primary"
-                    style={{ opacity: tierAlpha }}
+                    bg={TIER_BG[tier]}
                     px={2}
                     py={2}
                     display="flex"
@@ -120,7 +144,7 @@ export function OriginCountyMatrix({ data }: OriginCountyMatrixProps) {
                   >
                     <Text
                       fontSize="xs"
-                      color="ui.text.primary"
+                      color={TIER_FG[tier]}
                       style={{ fontVariantNumeric: "tabular-nums" }}
                     >
                       {NUMBER_FORMATTER.format(count)}

@@ -212,7 +212,12 @@ describe("RegionalMap — drill-down click", () => {
     expect(onRegionSelect).toHaveBeenCalledWith("VIL")
   })
 
-  it("invokes onRegionSelect with feature.properties.name when a municipality polygon is clicked", () => {
+  it("invokes onRegionSelect with feature.properties.name UPPERCASED when a municipality polygon is clicked", () => {
+    // The publisher CSV ships SAVIVALDYBE uppercase and the DB stores
+    // it verbatim, while the GeoJSON's `properties.name` is title case.
+    // The map normalises to UPPERCASE on click so the resulting region
+    // code matches the API's `region_code` (and the bar-chart click
+    // path) byte-exactly.
     const onRegionSelect = vi.fn()
     renderWithProviders(
       <RegionalMap
@@ -238,7 +243,7 @@ describe("RegionalMap — drill-down click", () => {
     onEachFeature!(feature, layer)
     attachedClickHandler!()
     expect(onRegionSelect).toHaveBeenCalledTimes(1)
-    expect(onRegionSelect).toHaveBeenCalledWith("Vilniaus m. sav.")
+    expect(onRegionSelect).toHaveBeenCalledWith("VILNIAUS M. SAV.")
   })
 })
 

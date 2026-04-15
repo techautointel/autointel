@@ -54,7 +54,6 @@ import { EuroByFuelChart } from "@/components/FuelEmissions/EuroByFuelChart"
 import { EvAdoptionChart } from "@/components/FuelEmissions/EvAdoptionChart"
 import { FuelDetailChart } from "@/components/FuelEmissions/FuelDetailChart"
 import { TotalCo2Card } from "@/components/FuelEmissions/TotalCo2Card"
-import { useAuth } from "@/hooks/useAuth"
 import {
   DashboardEmptyError,
   dashboardSnapshotPointerQueryOptions,
@@ -88,7 +87,6 @@ export const Route = createFileRoute("/_layout/fuel-emissions")({
 
 export function FuelEmissionsPage() {
   const queryClient = useQueryClient()
-  const { user } = useAuth()
 
   // Pointer is the canonical "data exists" check (REQ-9). 404 ->
   // DashboardEmptyError -> empty state without fan-out. 200 -> fan out 7.
@@ -231,11 +229,6 @@ export function FuelEmissionsPage() {
   return (
     <Container as="main" maxW="full" p={0}>
       <VStack align="stretch" gap={6}>
-        {user?.email && (
-          <Text fontSize="lg" color="ui.text.secondary">
-            Welcome, {user.email}
-          </Text>
-        )}
         {dashboardBody}
       </VStack>
     </Container>

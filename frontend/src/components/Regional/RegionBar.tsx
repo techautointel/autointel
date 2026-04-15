@@ -38,6 +38,7 @@ import {
   YAxis,
 } from "recharts"
 
+import { isRealRegion } from "@/lib/regional"
 import type { Granularity, StatsRegionalByRegion } from "@/lib/regional"
 import { system } from "@/theme"
 
@@ -89,11 +90,16 @@ const HORIZONTAL_MIN_HEIGHT_PX = 320
 const SCROLL_MAX_HEIGHT_PX = 600
 
 export function RegionBar({ data, granularity, selectedRegion, onRegionSelect }: RegionBarProps) {
-  const chartData: BarRow[] = data.items.map((item) => ({
-    region_code: item.region_code,
-    name: item.region_description_en ?? item.region_code,
-    value: item.count,
-  }))
+  // Drop publisher-junk codes + the Unknown rollup before charting
+  // (rubric §11 #10 / design-review iter 1 fix #1). The backend still
+  // returns them faithfully — this is a presentation-layer call.
+  const chartData: BarRow[] = data.items
+    .filter((item) => isRealRegion(item.region_code))
+    .map((item) => ({
+      region_code: item.region_code,
+      name: item.region_description_en ?? item.region_code,
+      value: item.count,
+    }))
 
   // Recharts `<Bar onClick>` provides a payload object whose properties
   // mirror the row in `chartData`. We pull `region_code` back out and

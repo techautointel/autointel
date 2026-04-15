@@ -49,6 +49,12 @@ export const system = createSystem(defaultConfig, {
         cardHover: {
           value: "0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06)",
         },
+        authCard: {
+          value: "0 24px 48px -12px rgba(15, 23, 42, 0.45)",
+        },
+        focusRing: {
+          value: "0 0 0 3px rgba(37, 99, 235, 0.18)",
+        },
       },
       radii: {
         card: { value: "16px" },

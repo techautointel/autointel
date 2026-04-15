@@ -37,22 +37,37 @@ import {
 import type { StatsOriginByYear } from "@/lib/importOrigins"
 import { system } from "@/theme"
 
-// 6-color palette (5 named origins + `Other`). Pulled in deterministic
-// order from the curated `ui.*` tokens — `Other` is intentionally last so
-// the index-by-position assignment maps `top_origins[i]` -> palette[i] and
-// `Other` -> palette[5].
+// 6-color palette (5 named origins + `Other`). Cleanup pass — re-graded
+// per design-review iter 1 fix #3 / rubric §11 #4 ("one accent + grays
+// for the non-focal series"): the highest-volume origin gets the focal
+// `ui.primary` accent so the chart tells the actual story (DEU
+// dominates). Origins 2..5 grade darkest -> lightest gray. The trailing
+// `Other` rollup gets `ui.text.muted` (the rubric §11 #4 non-focal
+// gray, permitted for non-text decorative use). This eliminates the
+// previous misuse of `ui.error` / `ui.warning` for non-semantic
+// categorical fills (rubric §4 #2).
 const PALETTE = [
   system.token.var("colors.ui.primary"),
-  system.token.var("colors.ui.secondary"),
-  system.token.var("colors.ui.success"),
-  system.token.var("colors.ui.warning"),
-  system.token.var("colors.ui.error"),
-  system.token.var("colors.ui.text.secondary"),
+  system.token.var("colors.gray.700"),
+  system.token.var("colors.gray.500"),
+  system.token.var("colors.gray.400"),
+  system.token.var("colors.gray.300"),
+  system.token.var("colors.ui.text.muted"),
 ] as const
 
 const BORDER_STROKE = system.token.var("colors.ui.border")
 const AXIS_TICK_FILL = system.token.var("colors.ui.text.secondary")
 const AXIS_LINE_STROKE = system.token.var("colors.ui.border")
+
+const TOOLTIP_CONTENT_STYLE = {
+  background: "var(--chakra-colors-ui-surface)",
+  border: "1px solid var(--chakra-colors-ui-border)",
+  borderRadius: "var(--chakra-radii-card)",
+  boxShadow: "var(--chakra-shadows-card)",
+} as const
+const TOOLTIP_LABEL_STYLE = {
+  color: "var(--chakra-colors-ui-text-primary)",
+} as const
 
 const formatYAxisTick = (v: number): string => {
   if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1)}M`
@@ -110,11 +125,22 @@ export function OriginByYearArea({ data }: OriginByYearAreaProps) {
       </Card.Header>
       <Card.Body p={4}>
         <ResponsiveContainer width="100%" height={320}>
-          <AreaChart data={chartData} margin={{ top: 8, right: 16, left: 12, bottom: 8 }}>
+          <AreaChart data={chartData} margin={{ top: 8, right: 16, left: 12, bottom: 12 }}>
             <CartesianGrid horizontal vertical={false} stroke={BORDER_STROKE} />
+            {/*
+              Cleanup pass — design-review iter 1 fix #6: drop
+              `interval={0}` so Recharts auto-thins ticks at narrow
+              widths; rotate -45° + bump height so the 21-year window
+              renders cleanly at any width. `preserveStartEnd` pins
+              the first/last tick so the time axis still anchors at
+              the bounds the user expects.
+            */}
             <XAxis
               dataKey="year"
-              interval={0}
+              interval="preserveStartEnd"
+              angle={-45}
+              textAnchor="end"
+              height={50}
               tick={{ fontSize: 11, fill: AXIS_TICK_FILL }}
               stroke={AXIS_LINE_STROKE}
             />
@@ -125,7 +151,11 @@ export function OriginByYearArea({ data }: OriginByYearAreaProps) {
               tick={{ fontSize: 12, fill: AXIS_TICK_FILL }}
               stroke={AXIS_LINE_STROKE}
             />
-            <Tooltip formatter={formatTooltipValue} />
+            <Tooltip
+              formatter={formatTooltipValue}
+              contentStyle={TOOLTIP_CONTENT_STYLE}
+              labelStyle={TOOLTIP_LABEL_STYLE}
+            />
             {stackKeys.map((key, i) => (
               <Area
                 key={key}

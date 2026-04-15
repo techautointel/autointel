@@ -26,6 +26,16 @@ const BORDER_STROKE = system.token.var("colors.ui.border")
 const AXIS_TICK_FILL = system.token.var("colors.ui.text.secondary")
 const AXIS_LINE_STROKE = system.token.var("colors.ui.border")
 
+const TOOLTIP_CONTENT_STYLE = {
+  background: "var(--chakra-colors-ui-surface)",
+  border: "1px solid var(--chakra-colors-ui-border)",
+  borderRadius: "var(--chakra-radii-card)",
+  boxShadow: "var(--chakra-shadows-card)",
+} as const
+const TOOLTIP_LABEL_STYLE = {
+  color: "var(--chakra-colors-ui-text-primary)",
+} as const
+
 const numberFormatter = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 })
 
 const formatTooltipValue = (
@@ -70,20 +80,38 @@ export function AvgAgeByOriginBar({ data }: AvgAgeByOriginBarProps) {
       </Card.Header>
       <Card.Body p={4}>
         <ResponsiveContainer width="100%" height={300}>
-          <BarChart data={chartData} margin={{ top: 8, right: 16, left: 12, bottom: 8 }}>
+          <BarChart data={chartData} margin={{ top: 8, right: 16, left: 12, bottom: 12 }}>
             <CartesianGrid horizontal vertical={false} stroke={BORDER_STROKE} />
+            {/*
+              Cleanup pass — design-review iter 1 fix #6: rotate -45°
+              + height bump so the 10 ISO-3 origin codes don't
+              overlap when rendered in a half-card grid slot.
+            */}
             <XAxis
               dataKey="name"
               interval={0}
+              angle={-45}
+              textAnchor="end"
+              height={56}
               tick={{ fontSize: 12, fill: AXIS_TICK_FILL }}
               stroke={AXIS_LINE_STROKE}
             />
             <YAxis
-              width={48}
+              width={56}
+              label={{
+                value: "years",
+                angle: -90,
+                position: "insideLeft",
+                style: { textAnchor: "middle", fontSize: 11, fill: AXIS_TICK_FILL },
+              }}
               tick={{ fontSize: 12, fill: AXIS_TICK_FILL }}
               stroke={AXIS_LINE_STROKE}
             />
-            <Tooltip formatter={formatTooltipValue} />
+            <Tooltip
+              formatter={formatTooltipValue}
+              contentStyle={TOOLTIP_CONTENT_STYLE}
+              labelStyle={TOOLTIP_LABEL_STYLE}
+            />
             <Bar dataKey="value" fill={PRIMARY_FILL} isAnimationActive={false} />
           </BarChart>
         </ResponsiveContainer>

@@ -13,6 +13,7 @@
 import { Card } from "@chakra-ui/react"
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
 
+import { isRealRegion } from "@/lib/regional"
 import type { StatsRegionalComposition } from "@/lib/regional"
 import { system } from "@/theme"
 
@@ -44,7 +45,11 @@ interface CorporateConcentrationRankingProps {
 }
 
 export function CorporateConcentrationRanking({ data }: CorporateConcentrationRankingProps) {
-  const chartData = [...data.items]
+  // Drop publisher-junk codes + Unknown rollup before ranking (rubric
+  // §11 #10 / design-review iter 1 fix #1) — without this `Unknown`
+  // ranks #2 by corporate concentration ahead of KAU.
+  const chartData = data.items
+    .filter((item) => isRealRegion(item.region_code))
     .sort((a, b) => b.juridinis_pct - a.juridinis_pct)
     .map((item) => ({
       name: item.region_description_en ?? item.region_code,

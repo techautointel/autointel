@@ -163,7 +163,7 @@
   - Add `StatsCo2Total` to `schemas.py`.
   - Mount `/stats/co2-total` in `routes.py`.
 
-## T04 — Backend: REQ-3 `/stats/co2-distribution` (23-bin histogram) + REQ-4 `/stats/co2-by-county`
+## T04 — Backend: REQ-3 `/stats/co2-distribution` (22-bin histogram) + REQ-4 `/stats/co2-by-county`
 
 - **Status**: ✅ done
 - **Boundary**:
@@ -345,7 +345,7 @@
         (BEV, Hybrid).
       - `EmissionStandardChart` (widget #3): `<BarChart>` with 8
         bars in fixed sibling order.
-      - `Co2DistributionChart`: `<BarChart>` with 23 bars.
+      - `Co2DistributionChart`: `<BarChart>` with 22 bars.
       - `Co2ByCountyChart`: `<BarChart layout="vertical">` (10
         counties).
       - `EuroByFuelChart`: stacked `<BarChart>` with one stack key
@@ -489,7 +489,7 @@
       "2026-01-01T00:00:00Z"}`.
     - 6 owned `/stats/*` endpoints → realistic-shaped happy-path
       payloads (use ≥3 buckets per dimension where applicable, the
-      23-bin fixed CO₂ array, etc.).
+      22-bin fixed CO₂ array, etc.).
     - sibling-owned `/stats/by-emission-standard` → 8-bucket payload
       `[{emission_standard: "Euro 1", count: …}, …, {emission_standard:
       "Unknown", count: …}]` byte-exact, fixed order.

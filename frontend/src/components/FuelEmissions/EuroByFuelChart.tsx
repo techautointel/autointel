@@ -54,7 +54,7 @@ const STACK_FILLS: Record<(typeof EURO_ORDER)[number], string> = {
   "Euro 5": system.token.var("colors.gray.300"),
   "Euro 6": system.token.var("colors.ui.primary"), // focal: cleanest standard
   Other: system.token.var("colors.gray.200"),
-  Unknown: system.token.var("colors.gray.100"),
+  Unknown: system.token.var("colors.gray.300"),
 }
 
 const numberFormatter = new Intl.NumberFormat("en-US")
@@ -83,12 +83,18 @@ interface EuroByFuelChartProps {
   data: EuroByFuelItem[]
 }
 
+// Publisher missing-value sentinel for fuel code — surfaces from the
+// vehicle registry as a literal "--" string. Filtered here so the chart
+// only renders meaningful fuel categories.
+const FUEL_CODE_SENTINELS = new Set(["--", "", "Nuasmeninta"])
+
 export function EuroByFuelChart({ data }: EuroByFuelChartProps) {
   // Pivot row-major -> column-major. Use a Map keyed on fuel code to
   // preserve first-seen order (stable across re-renders) and seed every
   // bucket to 0 so empty stacks remain present at the data layer.
   const pivot = new Map<string, Record<string, number | string>>()
   for (const item of data) {
+    if (FUEL_CODE_SENTINELS.has(item.degalai_code)) continue
     let row = pivot.get(item.degalai_code)
     if (!row) {
       row = { name: item.degalai_code }
@@ -119,12 +125,17 @@ export function EuroByFuelChart({ data }: EuroByFuelChartProps) {
         <ResponsiveContainer width="100%" height={320}>
           <BarChart data={chartData} margin={{ top: 8, right: 16, left: 12, bottom: 12 }}>
             <CartesianGrid horizontal vertical={false} stroke={BORDER_STROKE} />
+            {/*
+              Cleanup-pass: bump rotation -30° → -45° + height 90 → 104
+              to match `FuelDetailChart` so the longer fuel-code labels
+              stop overlapping at lg-2 column width.
+            */}
             <XAxis
               dataKey="name"
               interval={0}
-              angle={-30}
+              angle={-45}
               textAnchor="end"
-              height={90}
+              height={104}
               tick={{ fontSize: 11, fill: AXIS_TICK_FILL }}
               stroke={AXIS_LINE_STROKE}
             />

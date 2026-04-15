@@ -465,6 +465,25 @@ class VehicleSnapshot(Base):
         ),
         Index("ix_vehicle_snapshots_gamybos_metai", "gamybos_metai"),
         Index("ix_vehicle_snapshots_pirm_reg_data_lt", "pirm_reg_data_lt"),
+        # `dashboard-brand-model` perf — added by the cleanup pass after
+        # EXPLAIN ANALYZE confirmed `(snapshot_date)` alone forces a
+        # Parallel Seq Scan + HashAggregate for the top-brands /
+        # top-models queries (351ms / 511ms cold against 2.33M rows).
+        # The composite (snapshot_date, marke) and (snapshot_date, marke,
+        # komercinis_pav) indexes flip both queries to Index Only Scans
+        # with Heap Fetches=0, dropping cold latency to 119ms / 283ms
+        # respectively.
+        Index(
+            "ix_vehicle_snapshots_snap_marke",
+            "snapshot_date",
+            "marke",
+        ),
+        Index(
+            "ix_vehicle_snapshots_snap_marke_model",
+            "snapshot_date",
+            "marke",
+            "komercinis_pav",
+        ),
     )
 
 

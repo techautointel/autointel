@@ -43,6 +43,7 @@
 import {
   Box,
   Button,
+  Card,
   Container,
   Heading,
   HStack,
@@ -53,6 +54,7 @@ import {
 } from "@chakra-ui/react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { createFileRoute } from "@tanstack/react-router"
+import { FiGlobe, FiHelpCircle, FiHome, FiNavigation } from "react-icons/fi"
 
 import { AvgAgeByOriginBar } from "@/components/ImportOrigins/AvgAgeByOriginBar"
 import { BrandByOriginBar } from "@/components/ImportOrigins/BrandByOriginBar"
@@ -60,6 +62,7 @@ import { OriginBar } from "@/components/ImportOrigins/OriginBar"
 import { OriginBlocDonut } from "@/components/ImportOrigins/OriginBlocDonut"
 import { OriginByYearArea } from "@/components/ImportOrigins/OriginByYearArea"
 import { OriginCountyMatrix } from "@/components/ImportOrigins/OriginCountyMatrix"
+import type { BlocBreakdownItem } from "@/lib/importOrigins"
 import { DashboardEmptyError, dashboardSnapshotPointerQueryOptions } from "@/lib/dashboard"
 import {
   avgAgeByOriginQueryOptions,
@@ -205,32 +208,128 @@ export function ImportOriginsPage() {
     const brandData = brandByOriginQuery.data!
     const avgAgeData = avgAgeByOriginQuery.data!
 
+    // KPI tile metadata — Domestic / EU / Non-EU / Unknown bloc counts
+    // surfaced as headline metrics (cleanup pass — design-review iter 1
+    // fix #5 / rubric §11 #1). The per-bloc gradient mirrors the visual
+    // identity used for slice fills in `OriginBlocDonut`.
+    const KPI_NUMBER_FORMATTER = new Intl.NumberFormat("en-US")
+    const blocByName = new Map<string, number>()
+    for (const item of blocData.items) {
+      blocByName.set(item.bloc, item.count)
+    }
+    const kpiTiles: ReadonlyArray<{
+      bloc: BlocBreakdownItem["bloc"]
+      icon: JSX.Element
+      gradient: string
+      accent: string
+    }> = [
+      {
+        bloc: "Domestic",
+        icon: <FiHome size={56} aria-hidden />,
+        gradient:
+          "linear-gradient(to right, var(--chakra-colors-blue-100) 0%, var(--chakra-colors-blue-50) 35%, var(--chakra-colors-ui-surface) 75%)",
+        accent: "ui.primary",
+      },
+      {
+        bloc: "EU",
+        icon: <FiGlobe size={56} aria-hidden />,
+        gradient:
+          "linear-gradient(to right, var(--chakra-colors-cyan-100) 0%, var(--chakra-colors-cyan-50) 35%, var(--chakra-colors-ui-surface) 75%)",
+        accent: "ui.primary",
+      },
+      {
+        bloc: "Non-EU",
+        icon: <FiNavigation size={56} aria-hidden />,
+        gradient:
+          "linear-gradient(to right, var(--chakra-colors-orange-100) 0%, var(--chakra-colors-orange-50) 35%, var(--chakra-colors-ui-surface) 75%)",
+        accent: "ui.warning",
+      },
+      {
+        bloc: "Unknown",
+        icon: <FiHelpCircle size={56} aria-hidden />,
+        gradient:
+          "linear-gradient(to right, var(--chakra-colors-gray-100) 0%, var(--chakra-colors-gray-50) 35%, var(--chakra-colors-ui-surface) 75%)",
+        accent: "ui.text.muted",
+      },
+    ]
+
     return (
       <VStack align="stretch" gap={6}>
         <Heading as="h1" size="2xl" color="ui.text.primary">
           {HEADER_PATTERN(pointer.snapshot_date)}
         </Heading>
 
-        <SimpleGrid data-testid="charts-grid" columns={{ base: 1, md: 2, lg: 3 }} gap={4}>
-          <Box data-testid="chart-origin-bloc">
-            <OriginBlocDonut data={blocData} />
-          </Box>
-          <Box data-testid="chart-origin-bar">
-            <OriginBar data={byOriginData} />
-          </Box>
+        {/* KPI row — bloc breakdown surfaced as 4 headline tiles
+         * (cleanup pass — design-review iter 1 fix #5 / rubric §11 #1). */}
+        <SimpleGrid
+          columns={{ base: 1, md: 2, lg: 4 }}
+          gap={4}
+          data-testid="import-origins-kpi-row"
+        >
+          {kpiTiles.map((tile) => (
+            <Card.Root
+              key={tile.bloc}
+              borderWidth="1px"
+              borderColor="ui.border"
+              borderRadius="card"
+              position="relative"
+              overflow="hidden"
+              style={{ background: tile.gradient }}
+            >
+              <Card.Body p={6}>
+                <HStack justify="space-between" align="center" gap={4}>
+                  <VStack align="start" gap={2}>
+                    <Text fontSize="sm" color="ui.text.primary" fontWeight="medium">
+                      {tile.bloc}
+                    </Text>
+                    <Text
+                      fontSize="4xl"
+                      fontWeight="bold"
+                      color="ui.text.primary"
+                      style={{ fontVariantNumeric: "tabular-nums" }}
+                    >
+                      {KPI_NUMBER_FORMATTER.format(blocByName.get(tile.bloc) ?? 0)}
+                    </Text>
+                  </VStack>
+                  <Box color={tile.accent} display="flex" alignItems="center">
+                    {tile.icon}
+                  </Box>
+                </HStack>
+              </Card.Body>
+            </Card.Root>
+          ))}
+        </SimpleGrid>
+
+        {/* Hero + half-card layout (cleanup pass — design-review iter 1
+         * fix #4 / rubric §11 #2). The data-densest charts get full
+         * horizontal real estate; the donut + avg-age bar tile in
+         * half-card rows. The `data-testid="charts-grid"` anchor stays
+         * on the outer container so existing integration tests still
+         * resolve it. */}
+        <VStack data-testid="charts-grid" align="stretch" gap={4}>
           <Box data-testid="chart-origin-year">
             <OriginByYearArea data={byYearData} />
           </Box>
+          <SimpleGrid columns={{ base: 1, lg: 2 }} gap={4}>
+            <Box data-testid="chart-origin-bar">
+              <OriginBar data={byOriginData} />
+            </Box>
+            <Box data-testid="chart-brand-origin">
+              <BrandByOriginBar data={brandData} />
+            </Box>
+          </SimpleGrid>
           <Box data-testid="chart-origin-county">
             <OriginCountyMatrix data={byCountyData} />
           </Box>
-          <Box data-testid="chart-brand-origin">
-            <BrandByOriginBar data={brandData} />
-          </Box>
-          <Box data-testid="chart-avg-age">
-            <AvgAgeByOriginBar data={avgAgeData} />
-          </Box>
-        </SimpleGrid>
+          <SimpleGrid columns={{ base: 1, lg: 2 }} gap={4}>
+            <Box data-testid="chart-origin-bloc">
+              <OriginBlocDonut data={blocData} />
+            </Box>
+            <Box data-testid="chart-avg-age">
+              <AvgAgeByOriginBar data={avgAgeData} />
+            </Box>
+          </SimpleGrid>
+        </VStack>
       </VStack>
     )
   })()

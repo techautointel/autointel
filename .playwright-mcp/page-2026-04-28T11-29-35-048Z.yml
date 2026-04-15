@@ -1,0 +1,17 @@
+- main [ref=e3]:
+  - generic [ref=e6]:
+    - img "AutoIntel"
+    - heading "Welcome back" [level=1] [ref=e7]
+    - generic [ref=e9]:
+      - group [ref=e10]:
+        - generic [ref=e11]: Email
+        - textbox "Email" [ref=e12]
+      - group [ref=e13]:
+        - generic [ref=e14]:
+          - generic [ref=e15]: Password
+          - button "Forgot password?" [ref=e16] [cursor=pointer]
+        - textbox "Password" [ref=e17]
+      - button "Sign in" [ref=e18] [cursor=pointer]
+    - paragraph [ref=e19]:
+      - text: Don't have an account?
+      - button "Register" [ref=e20] [cursor=pointer]

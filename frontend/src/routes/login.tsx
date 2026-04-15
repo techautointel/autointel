@@ -11,7 +11,20 @@
 // probes `currentUserQueryOptions()` — if it resolves we redirect; if it fails
 // with `AuthUnauthorizedError` we let the user see the form; any other error
 // is rethrown so the router surfaces it.
-import { Box, Button, Container, Field, Heading, Input, Stack, Text } from "@chakra-ui/react"
+import {
+  Box,
+  Button,
+  chakra,
+  Container,
+  Field,
+  Heading,
+  Image,
+  Input,
+  Link,
+  Stack,
+  Text,
+  VisuallyHidden,
+} from "@chakra-ui/react"
 import { useQueryClient } from "@tanstack/react-query"
 import { createFileRoute, redirect, useNavigate, useSearch } from "@tanstack/react-router"
 import { useState, type FormEvent } from "react"
@@ -24,6 +37,23 @@ import {
   currentUserQueryOptions,
   login,
 } from "@/lib/auth"
+
+const InlineLinkButton = chakra("button", {
+  base: {
+    bg: "transparent",
+    border: "none",
+    p: 0,
+    cursor: "pointer",
+    color: "ui.primary",
+    fontWeight: "medium",
+    _hover: { textDecoration: "underline" },
+    _focusVisible: {
+      outline: "2px solid",
+      outlineColor: "ui.primary",
+      outlineOffset: "2px",
+    },
+  },
+})
 
 interface LoginSearch {
   redirect?: string
@@ -62,6 +92,7 @@ function LoginPage() {
   const [password, setPassword] = useState("")
   const [error, setError] = useState<string | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [showRegisterNotice, setShowRegisterNotice] = useState(false)
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -90,53 +121,154 @@ function LoginPage() {
   }
 
   return (
-    <Container maxW="sm" py={16}>
-      <Stack gap={6}>
-        <Heading size="lg">Sign in</Heading>
-        <form onSubmit={handleSubmit} noValidate>
-          <Stack gap={4}>
-            <Field.Root>
-              <Field.Label htmlFor="email">Email</Field.Label>
-              <Input
-                id="email"
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                autoComplete="email"
-                required
-              />
-            </Field.Root>
-            <Field.Root>
-              <Field.Label htmlFor="password">Password</Field.Label>
-              <Input
-                id="password"
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                autoComplete="current-password"
-                required
-              />
-            </Field.Root>
-            {error !== null ? (
-              <Box>
-                <Text role="alert" color="red.500">
-                  {error}
+    <Box
+      as="main"
+      minH="100vh"
+      display="flex"
+      alignItems="center"
+      justifyContent="center"
+      px={4}
+      py={10}
+      bg="linear-gradient(135deg, var(--chakra-colors-ui-text-primary) 0%, var(--chakra-colors-ui-accent) 55%, var(--chakra-colors-ui-primary) 100%)"
+      backgroundAttachment="fixed"
+    >
+      <Container maxW="md" px={0}>
+        <Box
+          w="full"
+          bg="ui.surface"
+          borderRadius="card"
+          boxShadow="authCard"
+          px={{ base: 6, md: 10 }}
+          pt={{ base: 4, md: 4 }}
+          pb={{ base: 6, md: 10 }}
+        >
+          <VisuallyHidden>
+            <Heading as="h1">Sign in</Heading>
+          </VisuallyHidden>
+          <Image
+            src="/autointel.png"
+            alt="AutoIntel"
+            maxW="220px"
+            h="auto"
+            mx="auto"
+            mt={-6}
+            mb={-6}
+          />
+          <Stack gap={6} align="stretch">
+            <form onSubmit={handleSubmit} noValidate>
+              <Stack gap={4}>
+                <Field.Root>
+                  <Field.Label htmlFor="email" color="ui.text.secondary">
+                    Email
+                  </Field.Label>
+                  <Input
+                    id="email"
+                    type="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    autoComplete="email"
+                    required
+                    bg="ui.background"
+                    borderColor="ui.border"
+                    borderWidth="1px"
+                    borderRadius="input"
+                    color="ui.text.primary"
+                    _hover={{ borderColor: "ui.text.muted" }}
+                    _focusVisible={{
+                      borderColor: "ui.primary",
+                      boxShadow: "focusRing",
+                    }}
+                  />
+                </Field.Root>
+                <Field.Root>
+                  <Box display="flex" justifyContent="space-between" alignItems="baseline" w="full">
+                    <Field.Label htmlFor="password" color="ui.text.secondary" m={0}>
+                      Password
+                    </Field.Label>
+                    <InlineLinkButton
+                      type="button"
+                      onClick={() => undefined}
+                      fontSize="xs"
+                    >
+                      Forgot password?
+                    </InlineLinkButton>
+                  </Box>
+                  <Input
+                    id="password"
+                    type="password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    autoComplete="current-password"
+                    required
+                    bg="ui.background"
+                    borderColor="ui.border"
+                    borderWidth="1px"
+                    borderRadius="input"
+                    color="ui.text.primary"
+                    _hover={{ borderColor: "ui.text.muted" }}
+                    _focusVisible={{
+                      borderColor: "ui.primary",
+                      boxShadow: "focusRing",
+                    }}
+                  />
+                </Field.Root>
+                {error !== null ? (
+                  <Box>
+                    <Text role="alert" color="ui.error" fontSize="sm">
+                      {error}
+                    </Text>
+                  </Box>
+                ) : null}
+                <Button
+                  type="submit"
+                  bg="ui.primary"
+                  color="white"
+                  borderRadius="button"
+                  disabled={isSubmitting}
+                  aria-busy={isSubmitting}
+                  loading={isSubmitting}
+                  _hover={{ bg: "ui.primary", filter: "brightness(1.08)" }}
+                  _active={{ filter: "brightness(0.95)" }}
+                >
+                  Sign in
+                </Button>
+              </Stack>
+            </form>
+            <Text textAlign="center" fontSize="sm" color="ui.text.secondary">
+              Don&apos;t have an account?{" "}
+              <InlineLinkButton
+                type="button"
+                onClick={() => setShowRegisterNotice(true)}
+              >
+                Register
+              </InlineLinkButton>
+            </Text>
+            {showRegisterNotice ? (
+              <Box
+                role="status"
+                bg="ui.background"
+                borderColor="ui.primary"
+                borderWidth="1px"
+                borderRadius="input"
+                p={3}
+              >
+                <Text fontSize="sm" color="ui.text.primary">
+                  To request access, please contact{" "}
+                  <Link
+                    href="mailto:tech@autointel.lt"
+                    color="ui.primary"
+                    fontWeight="medium"
+                    textDecoration="underline"
+                  >
+                    tech@autointel.lt
+                  </Link>
                 </Text>
               </Box>
             ) : null}
-            <Button
-              type="submit"
-              colorPalette="blue"
-              disabled={isSubmitting}
-              aria-busy={isSubmitting}
-              loading={isSubmitting}
-            >
-              Sign in
-            </Button>
           </Stack>
-        </form>
-      </Stack>
-    </Container>
+        </Box>
+      </Container>
+    </Box>
   )
 }
 

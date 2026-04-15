@@ -1761,10 +1761,10 @@ class StatsAgeMileageMatrix(BaseModel):
     """Response body of ``GET /vehicles/stats/age-mileage-matrix`` (REQ-4).
 
     The ``items`` list is the rectangular Cartesian product of
-    ``AGE_BUCKETS_ORDER`` x ``MILEAGE_BUCKETS_ORDER`` (7 x 7 = 49 cells
-    on the wire; the frontend may project onto a 7 x 6 visual grid per
-    spec REQ-4 visual contract). T06 enforces the exact shape
-    delivered by the SQL helper.
+    ``AGE_BUCKETS_ORDER`` x ``MILEAGE_BUCKETS_ORDER[:-1]`` — the
+    mileage axis omits the trailing ``"Unknown"`` label per spec
+    REQ-4 visual contract, yielding ``7 x 6 = 42`` cells on the wire.
+    T06 enforces the exact shape delivered by the SQL helper.
     """
 
     model_config = ConfigDict(from_attributes=True)

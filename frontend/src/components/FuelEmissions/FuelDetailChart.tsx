@@ -69,12 +69,19 @@ export function FuelDetailChart({ data }: FuelDetailChartProps) {
         <ResponsiveContainer width="100%" height={300}>
           <BarChart data={chartData} margin={{ top: 8, right: 16, left: 12, bottom: 12 }}>
             <CartesianGrid horizontal vertical={false} stroke={BORDER_STROKE} />
+            {/*
+              Cleanup-pass: bump rotation -30° → -45° + height 90 → 104
+              so long fuel-code descriptions (e.g. "Petrol/Liquefied
+              petroleum gas (LPG)") stop overlapping at lg-2 column
+              width. The steeper angle gives each tick a wider
+              horizontal slot.
+            */}
             <XAxis
               dataKey="name"
               interval={0}
-              angle={-30}
+              angle={-45}
               textAnchor="end"
-              height={90}
+              height={104}
               tick={{ fontSize: 11, fill: AXIS_TICK_FILL }}
               stroke={AXIS_LINE_STROKE}
             />

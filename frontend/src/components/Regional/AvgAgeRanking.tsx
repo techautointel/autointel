@@ -10,6 +10,7 @@
 import { Card } from "@chakra-ui/react"
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
 
+import { isRealRegion } from "@/lib/regional"
 import type { StatsRegionalComposition } from "@/lib/regional"
 import { system } from "@/theme"
 
@@ -40,7 +41,13 @@ interface AvgAgeRankingProps {
 }
 
 export function AvgAgeRanking({ data }: AvgAgeRankingProps) {
+  // Drop publisher-junk codes + Unknown rollup before ranking. Without
+  // this `- B` (one ancient vehicle) ranks #1 at ~36 years and 5 of the
+  // top-6 "regions" by avg age are noise — the actual insight (VIL+KLA
+  // have the youngest fleets) is inverted (rubric §11 #10 / design-
+  // review iter 1 fix #1).
   const chartData = data.items
+    .filter((item) => isRealRegion(item.region_code))
     .filter(
       (item): item is typeof item & { avg_vehicle_age_years: number } =>
         item.avg_vehicle_age_years !== null,

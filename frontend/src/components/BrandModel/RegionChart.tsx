@@ -43,10 +43,16 @@ interface RegionChartProps {
 }
 
 export function RegionChart({ data }: RegionChartProps) {
-  const chartData = data.items.map((item) => ({
-    name: item.apskritis_description_en ?? item.apskritis_code,
-    value: item.count,
-  }))
+  // Cleanup-pass (design-review iter 2 §11 follow-up #5): the publisher
+  // emits a handful of single-letter sentinel codes (`- L`, `- Č`,
+  // `- J`, `- K`, `- B`) that aren't real counties. Drop them from the
+  // chart payload so they stop appearing as zero-meaning rows.
+  const chartData = data.items
+    .filter((item) => !item.apskritis_code.startsWith("- "))
+    .map((item) => ({
+      name: item.apskritis_description_en ?? item.apskritis_code,
+      value: item.count,
+    }))
 
   return (
     <Card.Root

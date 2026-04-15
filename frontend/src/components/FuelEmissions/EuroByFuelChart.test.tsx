@@ -146,6 +146,32 @@ describe("EuroByFuelChart — T08", () => {
     expect(container.querySelector("[data-testid='chart-euro-by-fuel']")).not.toBeNull()
   })
 
+  it("filters publisher missing-value sentinels (`--`, ``, `Nuasmeninta`) from the rendered chart", () => {
+    // Cleanup-pass: design-review iter 2 flagged the literal "--" fuel-code
+    // sentinel still rendering as an X-axis category. The chart now drops
+    // those rows from the pivot before mounting Bars, so neither the chart
+    // body nor the surrounding card surfaces the sentinel anywhere.
+    const items: EuroByFuelItem[] = [
+      { emission_standard: "Euro 6", degalai_code: "Diesel", count: 100 },
+      { emission_standard: "Euro 6", degalai_code: "--", count: 50 },
+      { emission_standard: "Euro 6", degalai_code: "", count: 25 },
+      { emission_standard: "Euro 6", degalai_code: "Nuasmeninta", count: 10 },
+    ]
+    const { container } = renderWithProviders(<EuroByFuelChart data={items} />)
+    const card = container.querySelector("[data-testid='chart-euro-by-fuel']")
+    expect(card).not.toBeNull()
+    const text = card!.textContent ?? ""
+    // The filter strips sentinel fuel-code rows; nothing in the rendered
+    // tree (axis ticks, tooltips, custom legend) should mention them.
+    expect(text).not.toContain("Nuasmeninta")
+    // Recharts can render "--" inside formatter wrappers, so we only assert
+    // the sentinel is absent from the X-axis tick set rather than from the
+    // entire card subtree (which could include unrelated structural text).
+    const axisText = container.querySelector(".recharts-xAxis")?.textContent ?? ""
+    expect(axisText).not.toContain("--")
+    expect(axisText).not.toContain("Nuasmeninta")
+  })
+
   it("does NOT use the saturated `ui.warning` token for any stack layer (design-review fix #4)", () => {
     // Design-review iter 1 fix #4: re-grade the palette so `Unknown` (the
     // dominant stack in production data) is the most muted gray, not the

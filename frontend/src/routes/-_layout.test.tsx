@@ -29,7 +29,7 @@ import { renderWithProviders } from "@/test/renderWithProviders"
 
 import { Route as LayoutRoute } from "./_layout"
 import { Route as LoginRoute } from "./login"
-import { Route as BrandsRoute } from "./_layout/brands"
+import { Route as BrandModelRoute } from "./_layout/brand-model"
 import { Route as IndexRoute } from "./_layout/index"
 
 interface FetchMockEntry {
@@ -85,10 +85,10 @@ function buildRouter({
     component: IndexRoute.options.component,
   })
 
-  const brandsChild = createRoute({
+  const brandModelChild = createRoute({
     getParentRoute: () => layout,
-    path: "/brands",
-    component: BrandsRoute.options.component,
+    path: "/brand-model",
+    component: BrandModelRoute.options.component,
   })
 
   const login = createRoute({
@@ -99,7 +99,10 @@ function buildRouter({
     beforeLoad: LoginRoute.options.beforeLoad,
   })
 
-  const routeTree = rootRoute.addChildren([layout.addChildren([indexChild, brandsChild]), login])
+  const routeTree = rootRoute.addChildren([
+    layout.addChildren([indexChild, brandModelChild]),
+    login,
+  ])
 
   return createRouter({
     routeTree,
@@ -137,15 +140,15 @@ describe("_layout guard (REQ-1)", () => {
     expect(router.state.location.search).toMatchObject({ redirect: "/" })
   })
 
-  it("unauthenticated visit to /brands redirects to /login?redirect=%2Fbrands", async () => {
+  it("unauthenticated visit to /brand-model redirects to /login?redirect=%2Fbrand-model", async () => {
     const queryClient = freshQueryClient()
-    const router = buildRouter({ initialPath: "/brands", queryClient })
+    const router = buildRouter({ initialPath: "/brand-model", queryClient })
     renderWithProviders(<RouterProvider router={router} />, { queryClient })
 
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/login")
     })
-    expect(router.state.location.search).toMatchObject({ redirect: "/brands" })
+    expect(router.state.location.search).toMatchObject({ redirect: "/brand-model" })
   })
 })
 

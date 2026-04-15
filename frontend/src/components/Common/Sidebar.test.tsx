@@ -72,11 +72,6 @@ function buildRouter({ initialPath }: { initialPath: string }) {
     path: "/age-mileage",
     component: () => null,
   })
-  const originsRoute = createRoute({
-    getParentRoute: () => rootRoute,
-    path: "/origins",
-    component: () => null,
-  })
   // dashboard-import-origins T15 — new dashboard route shipped by T14.
   // Mirror it here so `<Link to="/import-origins">` resolves in this
   // synthetic router.
@@ -111,7 +106,6 @@ function buildRouter({ initialPath }: { initialPath: string }) {
     regionsRoute,
     fuelEmissionsRoute,
     ageMileageRoute,
-    originsRoute,
     importOriginsRoute,
     analyticsRoute,
     settingsRoute,
@@ -210,25 +204,16 @@ describe("Sidebar — Fuel & Emissions dashboard entry (dashboard-fuel-emissions
 
     await screen.findByRole("link", { name: "Fleet Overview", ...ROLE_OPTS })
 
-    // Build the expected (label, href) sequence: the post-Tcleanup-1 list
-    // with the new T10 entry below Fleet Overview, the legacy placeholder
-    // row removed, AND the fleet-database T11 "Fleet Database" entry
-    // inserted at index 1 (between "Fleet Overview" and "Fuel & Emissions").
-    // dashboard-import-origins T15 inserts a new "Import Origins" entry
-    // pointing at the new dashboard route `/import-origins`, placed
-    // immediately after the legacy `/origins` placeholder row (beneath the
-    // other dashboard entries, same group). 10 rows total.
+    // Post-cleanup-pass nav order: every legacy placeholder route
+    // (`/origins`, `/age`, `/brands`, `/regions`) has been deleted, and the
+    // sidebar carries exactly ONE entry per dashboard. 9 rows total.
     const expected: ReadonlyArray<readonly [string, string]> = [
       ["Fleet Overview", "/"],
       ["Fleet Database", "/fleet/explore"],
       ["Fuel & Emissions", "/fuel-emissions"],
-      // dashboard-brand-model T12 — relabel + relink the prior placeholder
-      // `["Brands & Models", "/brands"]` to `["Brand & Model", "/brand-model"]`
-      // so it points at the dashboard-brand-model T11 route.
       ["Brand & Model", "/brand-model"],
       ["Regional Distribution", "/regional"],
       ["Age & Mileage", "/age-mileage"],
-      ["Import Origins", "/origins"],
       ["Import Origins", "/import-origins"],
       ["Analytics", "/analytics"],
       ["Settings", "/settings"],
@@ -444,75 +429,25 @@ describe("Sidebar — Regional Distribution atomic swap (dashboard-regional T14 
 })
 
 describe("Sidebar — Import Origins dashboard entry (dashboard-import-origins T15 / REQ-8)", () => {
-  // T15 adds a NEW sidebar entry with byte-exact label "Import Origins"
+  // T15 added a sidebar entry with byte-exact label "Import Origins"
   // linking to the dashboard route `/import-origins` (shipped by T14).
-  // The legacy `Import Origins → /origins` placeholder row stays as-is
-  // (existing entries unchanged in label, target, and order); the new
-  // dashboard entry is inserted immediately beneath it (beneath the other
-  // dashboard entries, same group).
+  // The cleanup pass deleted the legacy `Import Origins → /origins`
+  // placeholder row so exactly ONE entry remains.
 
-  it("renders an /import-origins link with byte-exact label 'Import Origins'", async () => {
+  it("renders exactly one /import-origins link with byte-exact label 'Import Origins'", async () => {
     const { router, queryClient } = buildRouter({ initialPath: "/" })
     renderWithProviders(<RouterProvider router={router} />, { queryClient })
 
-    // After T15 there are exactly TWO links labelled "Import Origins": the
-    // legacy placeholder targeting /origins and the new dashboard targeting
-    // /import-origins. Assert both exist and the dashboard target is
-    // present in the set.
     await screen.findByRole("link", { name: "Fleet Overview", ...ROLE_OPTS })
     const links = screen.getAllByRole("link", { name: "Import Origins", ...ROLE_OPTS })
-    expect(links).toHaveLength(2)
-    const hrefs = links.map((l) => l.getAttribute("href"))
-    expect(hrefs).toContain("/origins")
-    expect(hrefs).toContain("/import-origins")
+    expect(links).toHaveLength(1)
+    expect(links[0].getAttribute("href")).toBe("/import-origins")
   })
 
-  it("places the new /import-origins entry immediately after the legacy /origins entry (same dashboard group)", async () => {
+  it("does NOT render any link to the legacy /origins placeholder", async () => {
     const { router, queryClient } = buildRouter({ initialPath: "/" })
-    renderWithProviders(<RouterProvider router={router} />, { queryClient })
-
-    await screen.findByRole("link", { name: "Fleet Overview", ...ROLE_OPTS })
-
-    const allLinks = screen.getAllByRole("link", ROLE_OPTS)
-    const hrefs = allLinks.map((l) => l.getAttribute("href"))
-    const originsIdx = hrefs.indexOf("/origins")
-    expect(originsIdx).toBeGreaterThanOrEqual(0)
-    expect(hrefs[originsIdx + 1]).toBe("/import-origins")
-  })
-
-  it("preserves all pre-T15 nav entries' labels and targets unchanged, count increased by exactly 1", async () => {
-    const { router, queryClient } = buildRouter({ initialPath: "/" })
-    renderWithProviders(<RouterProvider router={router} />, { queryClient })
-
-    await screen.findByRole("link", { name: "Fleet Overview", ...ROLE_OPTS })
-
-    // Pre-T15 list (9 rows): every existing entry must still resolve to its
-    // prior href. T15 adds exactly ONE row so the total link count is 10.
-    const preT15Entries: ReadonlyArray<readonly [string, string]> = [
-      ["Fleet Overview", "/"],
-      ["Fleet Database", "/fleet/explore"],
-      ["Fuel & Emissions", "/fuel-emissions"],
-      ["Brand & Model", "/brand-model"],
-      ["Regional Distribution", "/regional"],
-      ["Age & Mileage", "/age-mileage"],
-      ["Import Origins", "/origins"],
-      ["Analytics", "/analytics"],
-      ["Settings", "/settings"],
-    ]
-
-    const allLinks = screen.getAllByRole("link", ROLE_OPTS)
-    expect(allLinks).toHaveLength(preT15Entries.length + 1)
-
-    const actual = allLinks.map(
-      (l) => [l.textContent?.trim() ?? "", l.getAttribute("href") ?? ""] as const,
-    )
-    // Every pre-T15 (label, href) pair must still be present in the actual
-    // link list — order between THESE 9 rows is asserted in detail by the
-    // "preserves the existing nav entries' labels, targets, and order"
-    // test in the Fuel & Emissions describe block above.
-    for (const pair of preT15Entries) {
-      const present = actual.some(([label, href]) => label === pair[0] && href === pair[1])
-      expect(present).toBe(true)
-    }
+    const { container } = renderWithProviders(<RouterProvider router={router} />, { queryClient })
+    await screen.findByRole("link", { name: "Import Origins", ...ROLE_OPTS })
+    expect(container.querySelector('a[href="/origins"]')).toBeNull()
   })
 })

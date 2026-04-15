@@ -25,10 +25,6 @@ const navItems: NavItem[] = [
   { label: "Brand & Model", icon: FiTruck, to: "/brand-model" },
   { label: "Regional Distribution", icon: FiMap, to: "/regional" },
   { label: "Age & Mileage", icon: FiClock, to: "/age-mileage" },
-  { label: "Import Origins", icon: FiGlobe, to: "/origins" },
-  // dashboard-import-origins T15 — new dashboard entry pointing at the
-  // /import-origins route shipped by T14. Placed beneath the legacy
-  // placeholder row to keep both in the same dashboard group.
   { label: "Import Origins", icon: FiGlobe, to: "/import-origins" },
   { label: "Analytics", icon: FiBarChart2, to: "/analytics" },
   { label: "Settings", icon: FiSettings, to: "/settings" },

@@ -149,7 +149,7 @@ flowchart LR
   `frontend/src/lib/dashboard.ts`. No new fetcher, no new query options.**
   Fixed 8-bucket order, byte-exact labels.
 - `frontend/src/components/FuelEmissions/Co2DistributionChart.tsx` —
-  widget #4 Recharts `<BarChart>` with 23 fixed bins.
+  widget #4 Recharts `<BarChart>` with 22 fixed bins.
 - `frontend/src/components/FuelEmissions/Co2ByCountyChart.tsx` — widget
   #5 horizontal `<BarChart>` (`layout="vertical"`).
 - `frontend/src/components/FuelEmissions/EuroByFuelChart.tsx` — widget #6
@@ -381,7 +381,7 @@ in sync.
   - The Recharts primitive (`<BarChart>` / `<LineChart>` / etc.) is
     rendered (`container.querySelector(".recharts-surface")`,
     `.recharts-bar-rectangle`, `.recharts-line-curve`, etc.).
-  - Data flows through (e.g. "23 bars rendered for 23-bin input",
+  - Data flows through (e.g. "22 bars rendered for 22-bin input",
     "8 stack layers for 8-bucket Euro input", "10 bars for 10
     counties").
   - **Widget #3 (`EmissionStandardChart.test.tsx`)** additionally
@@ -469,7 +469,7 @@ Findings (screenshots + network log + console log) appended to
   (`stats_by_emission_standard`, `derive_emission_standard`,
   `derive_powertrain`, `dashboardStatsByEmissionStandardQueryOptions`)
   and halts if absent.
-- **Risk: 23 fixed CO₂ bins ordering drift**. REQ-3 requires the 23
+- **Risk: 22 fixed CO₂ bins ordering drift**. REQ-3 requires the 22
   bins (`0–19`, `20–39`, …, `380–399`, `400+`, `Unknown`) returned in
   byte-exact stable order INCLUDING empty bins (count = 0).
   **Mitigation**: the helper builds the full label list as a

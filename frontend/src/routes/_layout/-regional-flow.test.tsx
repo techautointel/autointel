@@ -501,8 +501,12 @@ describe("Regional dashboard integration flow — T15", () => {
       expect(router.history.location.search).toContain("region=VIL")
     })
 
-    // Filter chip byte-exact pattern (em-dash U+2014).
-    expect(await screen.findByText("Filtered to: VIL — Clear")).toBeInTheDocument()
+    // Filter chip byte-exact pattern (em-dash U+2014). Cleanup pass
+    // split the chip into a `<Text>` + `<Button>` (so the `Clear`
+    // affordance has a visible focus ring + underline) — the chip's
+    // combined `textContent` still equals the frozen pattern.
+    const chip = await screen.findByTestId("regional-filter-chip")
+    expect(chip.textContent).toBe("Filtered to: VIL — Clear")
 
     // Top-brands fetch fired for that region.
     await waitFor(() => {
@@ -606,8 +610,10 @@ describe("Regional dashboard integration flow — T15", () => {
       expect(brandsCalls.length).toBeGreaterThan(0)
     })
 
-    // Filter chip byte-exact for KAU.
-    expect(await screen.findByText("Filtered to: KAU — Clear")).toBeInTheDocument()
+    // Filter chip byte-exact for KAU (Text + Button — assert combined
+    // textContent matches the frozen pattern).
+    const chip = await screen.findByTestId("regional-filter-chip")
+    expect(chip.textContent).toBe("Filtered to: KAU — Clear")
   })
 
   it("clicking `Clear` on the filter chip removes the ?region= URL param and the chip disappears", async () => {
@@ -622,7 +628,8 @@ describe("Regional dashboard integration flow — T15", () => {
 
     // Wait for the populated branch + chip.
     await screen.findByText("Regional distribution — data as of 2026-01-01")
-    expect(await screen.findByText("Filtered to: VIL — Clear")).toBeInTheDocument()
+    const chip = await screen.findByTestId("regional-filter-chip")
+    expect(chip.textContent).toBe("Filtered to: VIL — Clear")
 
     // Click `Clear` (rendered as a button per the chip pattern).
     const clearButton = screen.getByRole("button", { name: "Clear" })
@@ -638,7 +645,7 @@ describe("Regional dashboard integration flow — T15", () => {
 
     // Chip is gone.
     await waitFor(() => {
-      expect(screen.queryByText(/Filtered to:/)).toBeNull()
+      expect(screen.queryByTestId("regional-filter-chip")).toBeNull()
     })
   })
 })

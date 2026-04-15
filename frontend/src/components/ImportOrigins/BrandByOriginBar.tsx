@@ -28,19 +28,30 @@ import type { StatsBrandByOrigin } from "@/lib/importOrigins"
 import { system } from "@/theme"
 
 // Same 6-color palette as `OriginByYearArea` — keeps origin-color
-// identity consistent across both charts.
+// identity consistent across both charts. Cleanup pass — re-graded
+// per design-review iter 1 fix #3 / rubric §11 #4 (one accent + grays).
 const PALETTE = [
   system.token.var("colors.ui.primary"),
-  system.token.var("colors.ui.secondary"),
-  system.token.var("colors.ui.success"),
-  system.token.var("colors.ui.warning"),
-  system.token.var("colors.ui.error"),
-  system.token.var("colors.ui.text.secondary"),
+  system.token.var("colors.gray.700"),
+  system.token.var("colors.gray.500"),
+  system.token.var("colors.gray.400"),
+  system.token.var("colors.gray.300"),
+  system.token.var("colors.ui.text.muted"),
 ] as const
 
 const BORDER_STROKE = system.token.var("colors.ui.border")
 const AXIS_TICK_FILL = system.token.var("colors.ui.text.secondary")
 const AXIS_LINE_STROKE = system.token.var("colors.ui.border")
+
+const TOOLTIP_CONTENT_STYLE = {
+  background: "var(--chakra-colors-ui-surface)",
+  border: "1px solid var(--chakra-colors-ui-border)",
+  borderRadius: "var(--chakra-radii-card)",
+  boxShadow: "var(--chakra-shadows-card)",
+} as const
+const TOOLTIP_LABEL_STYLE = {
+  color: "var(--chakra-colors-ui-text-primary)",
+} as const
 
 const formatXAxisTick = (v: number): string => {
   if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1)}M`
@@ -116,7 +127,11 @@ export function BrandByOriginBar({ data }: BrandByOriginBarProps) {
               tick={{ fontSize: 12, fill: AXIS_TICK_FILL }}
               stroke={AXIS_LINE_STROKE}
             />
-            <Tooltip formatter={formatTooltipValue} />
+            <Tooltip
+              formatter={formatTooltipValue}
+              contentStyle={TOOLTIP_CONTENT_STYLE}
+              labelStyle={TOOLTIP_LABEL_STYLE}
+            />
             {stackKeys.map((key, i) => (
               <Bar
                 key={key}

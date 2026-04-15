@@ -21,6 +21,21 @@ import { system } from "@/theme"
 
 const PRIMARY_FILL = system.token.var("colors.ui.primary")
 const BORDER_STROKE = system.token.var("colors.ui.border")
+const AXIS_TICK_FILL = system.token.var("colors.ui.text.secondary")
+const AXIS_LINE_STROKE = system.token.var("colors.ui.border")
+
+// Chart-tooltip chrome — styled to match the project Card chrome
+// instead of leaving Recharts' default white-card-with-1px-grey-border
+// (cleanup pass — design-review iter 1 fix #8 / rubric §10 #5).
+const TOOLTIP_CONTENT_STYLE = {
+  background: "var(--chakra-colors-ui-surface)",
+  border: "1px solid var(--chakra-colors-ui-border)",
+  borderRadius: "var(--chakra-radii-card)",
+  boxShadow: "var(--chakra-shadows-card)",
+} as const
+const TOOLTIP_LABEL_STYLE = {
+  color: "var(--chakra-colors-ui-text-primary)",
+} as const
 
 const formatTick = (v: number): string =>
   v >= 1_000_000
@@ -70,11 +85,33 @@ export function OriginBar({ data }: OriginBarProps) {
       </Card.Header>
       <Card.Body p={4}>
         <ResponsiveContainer width="100%" height={300}>
-          <BarChart data={chartData} margin={{ top: 8, right: 16, left: 0, bottom: 0 }}>
+          <BarChart data={chartData} margin={{ top: 8, right: 16, left: 12, bottom: 12 }}>
             <CartesianGrid horizontal vertical={false} stroke={BORDER_STROKE} />
-            <XAxis dataKey="name" interval={0} />
-            <YAxis tickFormatter={formatTick} />
-            <Tooltip formatter={formatTooltipValue} />
+            {/*
+              Cleanup pass — design-review iter 1 fix #6: rotate axis
+              ticks -45° + bump XAxis height so the 17 categorical
+              labels (15 origins + Other + Unknown) stop overlapping
+              when the card is rendered in a half-card grid slot.
+            */}
+            <XAxis
+              dataKey="name"
+              interval={0}
+              angle={-45}
+              textAnchor="end"
+              height={60}
+              tick={{ fontSize: 11, fill: AXIS_TICK_FILL }}
+              stroke={AXIS_LINE_STROKE}
+            />
+            <YAxis
+              tickFormatter={formatTick}
+              tick={{ fontSize: 12, fill: AXIS_TICK_FILL }}
+              stroke={AXIS_LINE_STROKE}
+            />
+            <Tooltip
+              formatter={formatTooltipValue}
+              contentStyle={TOOLTIP_CONTENT_STYLE}
+              labelStyle={TOOLTIP_LABEL_STYLE}
+            />
             <Bar dataKey="value" fill={PRIMARY_FILL} isAnimationActive={false} />
           </BarChart>
         </ResponsiveContainer>

@@ -21,6 +21,7 @@ import type { PowertrainStatItem } from "@/lib/dashboard"
 import { system } from "@/theme"
 
 const PRIMARY_FILL = system.token.var("colors.ui.primary")
+const LEGEND_TEXT_COLOR = system.token.var("colors.ui.text.primary")
 // Non-focal palette: graded Chakra default-theme `gray.{500,400,300}` tokens
 // (darkest → lightest) so the 3 non-focal wedges remain visually
 // distinguishable while ceding the primary accent to the argmax slice.
@@ -121,7 +122,21 @@ export function PowertrainChart({ data }: PowertrainChartProps) {
               })()}
             </Pie>
             <Tooltip formatter={formatTooltipValue} />
-            <Legend verticalAlign="bottom" height={32} />
+            {/*
+              Legend text color overrides Recharts' default (which inherits
+              the per-entry swatch color and fails AA against the white
+              card surface for the lighter non-focal grays). The
+              `formatter` prop lets us wrap each label in a span pinned
+              to `ui.text.primary` so the legend reads at AA contrast for
+              every wedge regardless of the slice fill.
+            */}
+            <Legend
+              verticalAlign="bottom"
+              height={32}
+              formatter={(value: string) => (
+                <span style={{ color: LEGEND_TEXT_COLOR }}>{value}</span>
+              )}
+            />
           </PieChart>
         </ResponsiveContainer>
       </Card.Body>

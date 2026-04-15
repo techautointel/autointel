@@ -264,15 +264,21 @@ export function BrandModelPage() {
            * hero row above the 2-col grid so its 31 X-axis year ticks
            * have horizontal real estate to render without -60° rotation
            * (otherwise the labels stack into illegible diagonal mush at
-           * lg-2 column width). */}
+           * lg-2 column width).
+           *
+           * Cleanup-pass: FuelChart promoted to a second full-width
+           * hero below the 2-col grid so the 3-chart group no longer
+           * leaves an empty bottom-right grid cell ("missing chart"
+           * perception, design-review iter 2 follow-up #3). The
+           * remaining 2 charts (Models / Region) tile cleanly. */}
           <VStack flex={1} align="stretch" gap={4}>
             <BrandsChart data={topBrands} />
             <YearChart data={byYear} />
             <SimpleGrid columns={{ base: 1, lg: 2 }} gap={4}>
               <ModelsChart data={topModels} />
               <RegionChart data={byRegion} />
-              <FuelChart data={byFuel} />
             </SimpleGrid>
+            <FuelChart data={byFuel} />
             <ResultsTable
               data={searchPage}
               onPrev={() => setFilter({ cursor: Math.max(1, searchPage.page - 1) })}

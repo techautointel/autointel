@@ -13,22 +13,33 @@
 //   - Slice fills come from theme tokens via `system.token.var(...)` —
 //     NO hex literals.
 
-import { Card } from "@chakra-ui/react"
-import { Cell, Legend, Pie, PieChart, ResponsiveContainer, Tooltip } from "recharts"
+import { Box, Card, HStack, Text, VStack } from "@chakra-ui/react"
+import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from "recharts"
 
 import type { BlocBreakdownItem, StatsOriginBlocBreakdown } from "@/lib/importOrigins"
 import { system } from "@/theme"
 
 // One token per bloc — picked from the curated `ui.*` palette so the
 // donut keeps a deterministic, theme-driven 4-tone identity. `Unknown`
-// uses `ui.text.secondary` (a low-emphasis slate) so it reads as the
-// "missing data" bucket without dropping below AA contrast.
+// uses `ui.text.muted` (the rubric §11 #4 non-focal gray, permitted
+// for non-text decorative use) so it reads as the "missing data"
+// bucket without competing with the named blocs.
 const FILL_BY_BLOC: Record<BlocBreakdownItem["bloc"], string> = {
   Domestic: system.token.var("colors.ui.primary"),
   EU: system.token.var("colors.ui.secondary"),
-  "Non-EU": system.token.var("colors.ui.warning"),
-  Unknown: system.token.var("colors.ui.text.secondary"),
+  "Non-EU": system.token.var("colors.gray.500"),
+  Unknown: system.token.var("colors.ui.text.muted"),
 }
+
+const TOOLTIP_CONTENT_STYLE = {
+  background: "var(--chakra-colors-ui-surface)",
+  border: "1px solid var(--chakra-colors-ui-border)",
+  borderRadius: "var(--chakra-radii-card)",
+  boxShadow: "var(--chakra-shadows-card)",
+} as const
+const TOOLTIP_LABEL_STYLE = {
+  color: "var(--chakra-colors-ui-text-primary)",
+} as const
 
 const numberFormatter = new Intl.NumberFormat("en-US")
 
@@ -72,27 +83,60 @@ export function OriginBlocDonut({ data }: OriginBlocDonutProps) {
         </Card.Title>
       </Card.Header>
       <Card.Body p={4}>
-        <ResponsiveContainer width="100%" height={300}>
-          <PieChart>
-            <Pie
-              data={chartData}
-              dataKey="value"
-              nameKey="name"
-              outerRadius={90}
-              innerRadius={50}
-              isAnimationActive={false}
-            >
-              {chartData.map((entry) => (
-                <Cell
-                  key={entry.name}
-                  fill={FILL_BY_BLOC[entry.name as BlocBreakdownItem["bloc"]]}
+        <VStack align="stretch" gap={3}>
+          <ResponsiveContainer width="100%" height={240}>
+            <PieChart>
+              <Pie
+                data={chartData}
+                dataKey="value"
+                nameKey="name"
+                outerRadius={90}
+                innerRadius={50}
+                isAnimationActive={false}
+              >
+                {chartData.map((entry) => (
+                  <Cell
+                    key={entry.name}
+                    fill={FILL_BY_BLOC[entry.name as BlocBreakdownItem["bloc"]]}
+                  />
+                ))}
+              </Pie>
+              <Tooltip
+                formatter={formatTooltipValue}
+                contentStyle={TOOLTIP_CONTENT_STYLE}
+                labelStyle={TOOLTIP_LABEL_STYLE}
+              />
+            </PieChart>
+          </ResponsiveContainer>
+          {/* Chakra-side legend showing per-bloc counts inline so the
+           * user gets the breakdown at-a-glance instead of having to
+           * hover (cleanup pass — design-review iter 1 fix #7). */}
+          <HStack gap={4} flexWrap="wrap" justify="center" aria-label="Bloc legend" role="list">
+            {chartData.map((entry) => (
+              <HStack key={entry.name} gap={2} role="listitem">
+                <Box
+                  w={3}
+                  h={3}
+                  borderRadius="2px"
+                  style={{
+                    backgroundColor: FILL_BY_BLOC[entry.name as BlocBreakdownItem["bloc"]],
+                  }}
+                  aria-hidden="true"
                 />
-              ))}
-            </Pie>
-            <Tooltip formatter={formatTooltipValue} />
-            <Legend verticalAlign="bottom" height={32} />
-          </PieChart>
-        </ResponsiveContainer>
+                <Text fontSize="xs" color="ui.text.primary">
+                  {entry.name}
+                </Text>
+                <Text
+                  fontSize="xs"
+                  color="ui.text.secondary"
+                  style={{ fontVariantNumeric: "tabular-nums" }}
+                >
+                  {numberFormatter.format(entry.value)}
+                </Text>
+              </HStack>
+            ))}
+          </HStack>
+        </VStack>
       </Card.Body>
     </Card.Root>
   )
