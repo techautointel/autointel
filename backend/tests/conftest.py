@@ -86,6 +86,30 @@ def _coerce_asyncpg_scheme(url: str) -> str:
     return url
 
 
+def _refuse_dev_db_url(url: str) -> None:
+    """Fail-fast if ``TEST_DATABASE_URL`` resolves to the dev database.
+
+    The async fixtures below run ``Base.metadata.drop_all`` on teardown.
+    If ``TEST_DATABASE_URL`` ever points at the dev Postgres on
+    ``localhost:5433`` (the project convention from ``.env``'s
+    ``DATABASE_URL``), every pytest run silently destroys the schema —
+    losing ~2.4M ingested rows that take minutes to repopulate. Two
+    incidents on 2026-04-27 and 2026-04-28 confirmed this is not
+    theoretical. Refuse explicitly.
+    """
+    forbidden_hostports = ("localhost:5433", "127.0.0.1:5433", "@db:5432")
+    if any(token in url for token in forbidden_hostports):
+        msg = (
+            "TEST_DATABASE_URL points at the dev database "
+            f"({url!r}). The pytest async fixtures run "
+            "Base.metadata.drop_all on teardown and would wipe the dev "
+            "schema. Unset TEST_DATABASE_URL (so testcontainers spins "
+            "up an ephemeral Postgres) or point it at a dedicated test "
+            "DB on a non-dev port."
+        )
+        raise RuntimeError(msg)
+
+
 @pytest.fixture(scope="session")
 def async_test_db_url() -> Generator[str, None, None]:
     """Yield a ``postgresql+asyncpg://`` URL for the test database.
@@ -93,13 +117,16 @@ def async_test_db_url() -> Generator[str, None, None]:
     Resolution order:
 
     1. ``TEST_DATABASE_URL`` env var — used verbatim (scheme coerced).
+       Refuses dev-DB URLs to prevent ``drop_all`` from wiping prod-shaped data.
     2. ``testcontainers.postgres.PostgresContainer("postgres:16")`` —
        started for the pytest session, torn down at the end.
     3. Neither available → ``pytest.skip`` so the fixture never hangs.
     """
     env_url = os.environ.get("TEST_DATABASE_URL")
     if env_url:
-        yield _coerce_asyncpg_scheme(env_url)
+        coerced = _coerce_asyncpg_scheme(env_url)
+        _refuse_dev_db_url(coerced)
+        yield coerced
         return
 
     try:
