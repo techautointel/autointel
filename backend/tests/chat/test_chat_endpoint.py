@@ -49,6 +49,7 @@ end-to-end fixture story is settled.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from typing import TYPE_CHECKING, Any
 
@@ -808,7 +809,6 @@ async def test_t05_message_history_round_trip_byte_exact() -> None:
     history-item dataclasses.
     """
     from app.main import app as main_app
-
     from tests.chat.conftest import (
         assert_history_round_trip_byte_exact,
         make_recording_agent,
@@ -866,76 +866,93 @@ async def test_t05_abort_propagates_cancellation_to_agent() -> None:
     cancellation contract is "if the route's ``async with agent.iter(...)
     as run`` exits via ``CancelledError``, every awaitable inside the
     block — including in-flight tool bodies — receives the
-    cancellation". We assert that contract directly: the
+    cancellation". We assert that contract directly by driving the
+    streaming generator at the route layer (no httpx/ASGITransport in
+    the loop): we instantiate :class:`ChatRequest`, call
+    :func:`_run_chat_stream` directly inside an :class:`asyncio.Task`,
+    pull the first ``reasoning`` frame so we know the route has entered
+    the tool, then ``task.cancel()``. The
     :class:`BlockingFakeAgent`'s tool body increments
-    :attr:`cancel_count` when its ``await release.wait()`` raises
-    ``CancelledError``. After the client closes the stream mid-tool,
-    that counter must hit ≥1.
+    :attr:`cancel_count` when ``await release.wait()`` raises
+    ``CancelledError``; that counter must hit exactly 1.
 
-    The test pairs an :class:`asyncio.Event` ``entered_tool`` with the
-    client's read loop so the abort lands AFTER the route enters the
-    tool but BEFORE the tool releases — the only window where
-    ``CancelledError`` is observable.
+    Why not exercise this through ``AsyncClient`` + ``ASGITransport``?
+    httpx's ``client.stream(...)`` ``__aexit__`` drains the response
+    body. With the tool blocked forever on
+    :class:`asyncio.Event`, the body never closes — ``__aexit__`` hangs
+    indefinitely instead of cancelling the route's task. The route-level
+    drive proves the same invariant the brief asks for ("cancellation
+    propagates through ``__aexit__``") without the ASGI integration
+    surface masking it.
     """
-    from app.main import app as main_app
-
+    from app.modules.chat.routes import _run_chat_stream
+    from app.modules.chat.schemas import ChatRequest
+    from app.modules.chat.tools import ChatToolDeps
     from tests.chat.conftest import BlockingFakeAgent
 
     blocking = BlockingFakeAgent()
-    teardown = _build_main_app_overrides()
-    _override_agent_on_main_app(blocking.agent)
+    request = ChatRequest(message="long answer please", message_history=[])
+    deps = ChatToolDeps(session=object())  # type: ignore[arg-type]
+
+    gen = _run_chat_stream(
+        agent=blocking.agent,
+        request=request,
+        deps=deps,
+        user_id=_FAKE_USER_ID,
+    )
+
+    async def _consume_first_chunk() -> bytes:
+        # The first frame is a ReasoningFrame ("Calling blocking_tool()")
+        # emitted before the tool body awaits the release event.
+        async for chunk in gen:
+            return chunk
+        msg = "stream ended before emitting any frames"
+        raise AssertionError(msg)
+
+    consumer = asyncio.create_task(_consume_first_chunk())
     try:
-        async with AsyncClient(
-            transport=ASGITransport(app=main_app),
-            base_url="http://testserver",
-        ) as client:
-            async with client.stream(
-                "POST",
-                "/api/v1/chat",
-                json={"message": "long answer please"},
-            ) as response:
-                assert response.status_code == 200
-                # Read the first chunk so the route is past auth +
-                # validation and into the body. The reasoning frame
-                # ("Calling blocking_tool(…)") is emitted before the
-                # tool body awaits the event, so the chunk is the
-                # signal that the route has entered the tool.
-                first_chunk: bytes | None = None
-                async for chunk in response.aiter_bytes():
-                    if chunk:
-                        first_chunk = chunk
-                        break
-                assert first_chunk is not None, (
-                    "expected the route to emit at least one chunk before "
-                    "the tool blocks"
-                )
+        first_chunk = await asyncio.wait_for(consumer, timeout=2.0)
+    except TimeoutError:
+        consumer.cancel()
+        pytest.fail("route never emitted the first chunk")
+    assert b"reasoning" in first_chunk, (
+        f"expected first chunk to be a reasoning frame; got {first_chunk!r}"
+    )
 
-            # Wait for the tool to actually enter the awaiting state
-            # so the cancellation has a target. Bounded by a short
-            # timeout so the test fails loudly if the route never
-            # entered the tool body.
-            try:
-                await asyncio.wait_for(blocking.entered_tool.wait(), timeout=2.0)
-            except TimeoutError:
-                pytest.fail("agent never entered the blocking tool body")
+    # Pump the generator one more time in a task so the route enters the
+    # tool body. The tool blocks on ``release.wait()``; the task hangs
+    # until cancelled.
+    async def _drain_blocking() -> None:
+        async for _chunk in gen:
+            pass
 
-            # Give the asgi cancellation a chance to propagate to the
-            # tool's ``await``. ``aclose`` of the stream above is the
-            # signal; we yield control here so the loop can deliver
-            # the ``CancelledError``.
-            for _ in range(50):
-                if blocking.cancel_count >= 1:
-                    break
-                await asyncio.sleep(0.02)
-    finally:
-        # Release the event in case cancellation didn't propagate (so
-        # the tool task doesn't hang the event loop on shutdown).
-        blocking.release.set()
-        teardown()
+    drain_task = asyncio.create_task(_drain_blocking())
 
-    assert blocking.cancel_count >= 1, (
+    # Wait for the tool to actually enter the awaiting state so the
+    # cancellation has a target. Bounded by a short timeout so the test
+    # fails loudly if the route never entered the tool body.
+    try:
+        await asyncio.wait_for(blocking.entered_tool.wait(), timeout=2.0)
+    except TimeoutError:
+        drain_task.cancel()
+        pytest.fail("agent never entered the blocking tool body")
+
+    # Cancel the in-flight task — this is the ``client disconnect``
+    # equivalent. CancelledError propagates into the route's
+    # ``async with agent.iter(...)`` block, which propagates into the
+    # tool body's ``await release.wait()``, which the
+    # ``BlockingFakeAgent`` records via its ``except CancelledError``
+    # branch.
+    drain_task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await drain_task
+
+    # Release the event so any stragglers can unblock cleanly (defensive).
+    blocking.release.set()
+
+    assert blocking.cancel_count == 1, (
         "client abort must propagate CancelledError into the in-flight "
-        f"tool body; got cancel_count={blocking.cancel_count}"
+        f"tool body exactly once; got cancel_count={blocking.cancel_count}"
     )
 
 
@@ -997,12 +1014,24 @@ async def test_t05_logfire_span_records_happy_path_attributes(capfire_chat: Any)
     finally:
         teardown()
 
-    # Find the ``chat.turn`` span the route emitted. Other spans (e.g.
-    # Pydantic AI internals) may show up; we filter by name.
-    spans = [s for s in capfire_chat.exported_spans if s.name == "chat.turn"]
+    # Find the ``chat.turn`` span the route emitted. Logfire emits a
+    # ``pending_span`` *and* the final ``span`` per ``with
+    # logfire.span(...)`` — we want the final one (the
+    # ``logfire.span_type == "span"`` row carries the attributes set
+    # inside the context manager via ``span.set_attribute(...)``).
+    spans = [
+        s
+        for s in capfire_chat.exported_spans
+        if s.name == "chat.turn"
+        and dict(s.attributes or {}).get("logfire.span_type") == "span"
+    ]
+    all_spans_summary = [
+        (s.name, dict(s.attributes or {}).get("logfire.span_type"))
+        for s in capfire_chat.exported_spans
+    ]
     assert len(spans) == 1, (
-        f"expected exactly one chat.turn span; got {len(spans)} "
-        f"(all spans: {[s.name for s in capfire_chat.exported_spans]!r})"
+        f"expected exactly one final chat.turn span; got {len(spans)} "
+        f"(all spans: {all_spans_summary!r})"
     )
     attrs = dict(spans[0].attributes or {})
     assert attrs.get("user_id") == _FAKE_USER_ID, (
@@ -1050,8 +1079,15 @@ async def test_t05_logfire_span_records_error_path_status(capfire_chat: Any) -> 
     finally:
         teardown()
 
-    spans = [s for s in capfire_chat.exported_spans if s.name == "chat.turn"]
-    assert len(spans) == 1, f"expected one chat.turn span; got {len(spans)}"
+    # Logfire emits a ``pending_span`` plus the final ``span`` per
+    # ``with logfire.span(...)``; filter for the final row.
+    spans = [
+        s
+        for s in capfire_chat.exported_spans
+        if s.name == "chat.turn"
+        and dict(s.attributes or {}).get("logfire.span_type") == "span"
+    ]
+    assert len(spans) == 1, f"expected one final chat.turn span; got {len(spans)}"
     attrs = dict(spans[0].attributes or {})
     assert attrs.get("status") == "no_snapshots_available", (
         f"error-path status attribute drifted: {attrs.get('status')!r}"
@@ -1117,7 +1153,9 @@ async def test_t05_ndjson_wire_format_is_byte_stable() -> None:
     # 1. Each non-empty line ends with ``b"\n"`` after the split.
     #    More precisely: the full payload ends with ``b"\n"`` and every
     #    non-final newline is preceded by a JSON object.
-    assert raw.endswith(b"\n"), f"NDJSON payload must terminate with \\n; got {raw[-1:]}"
+    assert raw.endswith(b"\n"), (
+        f"NDJSON payload must terminate with \\n; got {raw[-1:]!r}"
+    )
     lines_with_newline: list[bytes] = []
     cursor = raw
     while cursor:

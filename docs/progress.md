@@ -326,3 +326,4 @@
 - 2026-04-28T14:55Z  CHAIN  PAUSED  user requested session restart for token-cost (coverage HTML removed; restart cleaner than compact); HANDOFF.md updated; resume at dashboard-age-mileage T05
 - 2026-04-28T15:35Z  ai-fleet-chat  T01  IMPL  done — bootstrap + ADC verified (gemini-2.5-pro live in europe-west4) + failing REQ-1 test (fails on content, not import)
 - 2026-04-28T16:00Z  ai-fleet-chat  T02  IMPL  done — schemas + NDJSON frame contract; 28 schema tests green (ChatMessage/ChatRequest/ChartSpec/discriminated ChatFrame via TypeAdapter/frame_to_ndjson); scoped ruff+mypy clean
+- 2026-04-28T19:55Z  ai-fleet-chat  T05  IMPL  done — 64/64 chat tests green (16 endpoint + 28 schemas + 20 tools); cancellation test rewritten to drive route generator directly (httpx hangs under blocked ASGI); Logfire span tests filter by span_type=="span" (Logfire emits pending+final per span); design.md error-code table added pinning vertex_quota

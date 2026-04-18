@@ -354,13 +354,27 @@ Behavior:
     derived shape.
 - **Risk**: Vertex AI quota errors / cold-start latency surface as
   unhandled exceptions and crash the response.
-  - **Mitigation**: T04's handler wraps `agent.run_stream` in a
-    `try/except` ladder; every Vertex AI exception class
-    (`google.api_core.exceptions.ResourceExhausted`,
-    `DeadlineExceeded`, `Unauthenticated`, generic `GoogleAPIError`)
-    maps to a typed `error` frame with `code="vertex_<reason>"`
-    followed by a `done` frame, never a 500. T05 has a parametrized
-    test per error class.
+  - **Mitigation**: T04's handler wraps `agent.iter` in a
+    `try/except` ladder; every Vertex AI exception class maps to a
+    typed `error` frame with the canonical code below, followed by a
+    `done` frame, never a 500. T05 has a parametrized test per error
+    class.
+
+    | Caught exception                                | `error.value.code`        |
+    |-------------------------------------------------|---------------------------|
+    | `google.api_core.exceptions.Unauthenticated`    | `vertex_unauthenticated`  |
+    | `google.api_core.exceptions.ResourceExhausted`  | `vertex_quota`            |
+    | `google.api_core.exceptions.DeadlineExceeded`   | `vertex_deadline`         |
+    | `google.api_core.exceptions.GoogleAPIError`     | `vertex_internal`         |
+    | `RuntimeError("no snapshots ingested yet …")`   | `no_snapshots_available`  |
+    | `pydantic.ValidationError` (tool-result drift)  | `tool_error`              |
+    | `pydantic_ai.exceptions.{ModelHTTPError, …}`    | `vertex_internal`         |
+    | catch-all `Exception`                           | `vertex_internal`         |
+
+    Naming reconciliation (T05 follow-up #7): `vertex_quota` —
+    shorter, frontend-friendly — supersedes the earlier provisional
+    `vertex_resource_exhausted` mentioned in T05's task brief. T05's
+    integration tests assert against `vertex_quota`.
 - **Risk**: tool-result serialization drifts from `ChartSpec` and the
   client renders garbage.
   - **Mitigation**: every tool that returns a chart constructs

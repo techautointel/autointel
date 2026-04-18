@@ -719,3 +719,138 @@ T04. Reported to the orchestrator.
   the `Agent`/`AsyncSession`/`User` deps had to escape the
   `TYPE_CHECKING` block for FastAPI's `Annotated[Depends]`
   resolution). No debugger needed.
+
+## T05 notes
+
+### What I did
+
+- T05's prior carry-forward stash (commit `9b5e4c2 next`) had already
+  scaffolded the deepening pass — `tests/chat/conftest.py` ships
+  `RecordingFakeAgent` / `BlockingFakeAgent` / `capfire_chat` /
+  `assert_history_round_trip_byte_exact` + 7 of the 8 `test_t05_*`
+  tests in `test_chat_endpoint.py`. T05's implementer pass closed
+  the two remaining gaps and got the suite to 64/64 green:
+  - **Cancellation test rewrite** — `test_t05_abort_propagates_cancellation_to_agent`
+    used to drive cancellation via `client.stream(...)` + `aiter_bytes()`
+    + early break. That hangs forever under `ASGITransport` because
+    httpx's stream `__aexit__` drains the body, but the agent is
+    blocked forever on `BlockingFakeAgent.release.wait()`. The body
+    never finishes → `__aexit__` waits indefinitely. Rewrote to
+    drive `_run_chat_stream` directly (no httpx), spawn the
+    consumer in `asyncio.create_task`, wait for `entered_tool`,
+    then `task.cancel()`. Asserts `cancel_count == 1` (was `>= 1`).
+    Test now runs in <50ms.
+  - **Logfire span filtering** — `test_t05_logfire_span_records_*`
+    asserted `len(spans) == 1`, but Logfire emits TWO spans per
+    `with logfire.span(...)` block: a `pending_span` (logged when
+    the span enters) and a final `span` (logged when the span
+    exits, with all `set_attribute(...)` calls baked in). Filtered
+    by `attrs["logfire.span_type"] == "span"` so we only count the
+    final row that actually carries `tool_call_count` / `status` /
+    token attributes.
+- **design.md naming reconciliation (T05 follow-up #7)** — added an
+  explicit error-code table to design.md's "Risks & rollback" section
+  that locks in `vertex_quota` (shorter, frontend-friendly) for
+  `google.api_core.exceptions.ResourceExhausted`, superseding T05's
+  task-brief mention of `vertex_resource_exhausted`. tasks.md's T05
+  description updated accordingly. The route + tests already used
+  `vertex_quota` from T04; this commit is the doc reconciliation.
+
+### Surprises / decisions worth remembering
+
+- **Logfire's two-span emission per `with logfire.span(...)`**:
+  documented above. Any future test capturing Logfire spans must
+  filter by `logfire.span_type == "span"` to avoid double-counting.
+  This is NOT a bug — Logfire UIs use the `pending_span` for the
+  "in-flight" view and the `span` for the post-completion attrs.
+- **ASGITransport + blocked agent = httpx hang**: tested empirically
+  that an `async with client.stream(...)` block whose ASGI handler
+  is stalled inside an `asyncio.Event.wait()` does NOT clean up at
+  context-manager exit. httpx's `Response.aclose()` waits for
+  `body_iterator` to drain, but the iterator is suspended inside
+  the route's `agent.iter` block, which is suspended inside the
+  tool body. So the test must NOT use httpx for the cancellation
+  scenario; driving the route's async generator directly and
+  `task.cancel()`-ing it is the only reliable way to assert the
+  cancellation contract. Documented in the docstring of
+  `test_t05_abort_propagates_cancellation_to_agent`.
+- **Pydantic AI's testing harness gaps** (the brief asked about
+  this): `FunctionModel` covers happy-path event sequences and is
+  the right harness for the wire-format byte-stability test. What
+  it does NOT give us: (a) a way to drive cancellation from outside
+  (no `AgentRun.cancel()` method exists in v1.87.0); (b) a way to
+  mock `usage()` token counts (always returns 0/0 for FunctionModel,
+  so the Logfire `prompt_tokens` / `completion_tokens` attributes
+  are not asserted in T05 — only `tool_call_count`, `status`,
+  `user_id`, `history_len`); (c) a way to introspect
+  `message_history` from outside the agent (we had to wrap
+  `agent.iter` ourselves via `RecordingFakeAgent`). All three gaps
+  are addressed by the conftest fakes.
+- **`test_t05_ndjson_wire_format_is_byte_stable` is the regression
+  anchor**: it builds the expected bytes via `frame_to_ndjson(...)`
+  (the same helper the route uses) and compares
+  byte-for-byte against the actual stream. If a Pydantic AI version
+  bump silently re-orders / re-keys / re-encodes the output, this
+  test fails with a fielded byte diff. T07's frontend chart code
+  will rely on this byte stability.
+- **`done` is the LAST frame on every error path** —
+  parametrised across two representative exceptions
+  (`RuntimeError("no snapshots …")` → `no_snapshots_available`;
+  generic `Exception` → `vertex_internal`). Test enforces the
+  stronger invariant "error frame is immediately followed by done"
+  (no stray text/chart frames sneak in after error path takes over).
+
+### Followups for T06
+
+- **`StreamingResponse` cancellation contract under real ASGI**:
+  the unit-level cancellation test we ship asserts the route's
+  generator receives `CancelledError` when the consumer cancels.
+  T06 will exercise the same path through the frontend
+  `AbortController.abort()` → `fetch.signal` → ASGI disconnect →
+  route generator. Should work end-to-end, but worth a manual
+  curl-level check during T06.
+- **Token-count assertions deferred**: FunctionModel reports
+  `usage()` as `(0, 0)`. Once we have a real Vertex AI smoke test
+  in T11, `prompt_tokens` / `completion_tokens` attributes can be
+  asserted >0. Not blocking T06.
+- **Singleton state isolation**: T05 does NOT call `build_agent()`
+  directly; tests use `app.dependency_overrides[get_chat_agent]`
+  to inject `FunctionModel`-backed agents. The production
+  Vertex AI singleton is never constructed in CI. If a future
+  integration test wants to assert provider config, call
+  `reset_agent_for_tests()` between cases.
+
+### Accept verification
+
+```
+$ cd backend && uv run pytest tests/chat -v
+...
+64 passed, 1 warning in 6.95s
+
+$ uv run ruff check tests/chat/test_chat_endpoint.py tests/chat/conftest.py
+All checks passed!
+
+$ uv run ruff format --check tests/chat/test_chat_endpoint.py tests/chat/conftest.py
+2 files already formatted
+
+$ uv run mypy tests/chat/test_chat_endpoint.py tests/chat/conftest.py
+Success: no issues found in 2 source files
+```
+
+### Attempts log
+
+- **Attempt 1 — succeeded.** Two iterations:
+  1. Initial run revealed two issues: cancellation test hangs (httpx
+     `client.stream()` `__aexit__` drains a body that is blocked on
+     `BlockingFakeAgent.release.wait()`), and Logfire span tests
+     count 2 spans per `with logfire.span(...)` block (pending +
+     final). Fixed both — cancellation test rewritten to drive the
+     route's generator directly via `asyncio.create_task` +
+     `task.cancel()`; Logfire tests filter by
+     `attrs["logfire.span_type"] == "span"`.
+  2. Cleanup pass: ruff `I001` import sort + `RUF100` unused noqa +
+     `E501` line-length on the new diagnostic message; mypy
+     `str-bytes-safe` on the bytes-in-f-string assertion + 2 pre-
+     existing typing nits in `conftest.py` fixed with targeted
+     `# type: ignore[...]` comments. All gates clean.
+- No debugger needed.

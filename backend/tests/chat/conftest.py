@@ -104,7 +104,7 @@ class RecordingFakeAgent:
         # Pydantic AI's ``Agent.iter`` is bound by ``functools`` /
         # ``contextlib`` decorators; substituting on the *instance* keeps
         # other Agent instances untouched.
-        agent.iter = _recording_iter  # type: ignore[method-assign]
+        agent.iter = _recording_iter  # type: ignore[method-assign,assignment]
 
 
 def make_recording_agent(
@@ -322,7 +322,7 @@ def assert_history_round_trip_byte_exact(
                 f"history[{idx}] expected ModelResponse (assistant); "
                 f"got {type(got).__name__}"
             )
-            parts = list(got.parts)
+            parts = list(got.parts)  # type: ignore[arg-type]
             assert len(parts) == 1
             part = parts[0]
             assert isinstance(part, TextPart), (
@@ -373,4 +373,4 @@ __all__ = [
 
 # Suppress unused-import warnings — these fixtures are autouse-discovered
 # by pytest from this conftest.
-_ = pytest  # noqa: B018
+_ = pytest

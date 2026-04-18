@@ -197,7 +197,7 @@
 
 ## T05 — Backend integration tests: auth, happy path, errors, NDJSON
 
-- **Status**: 🔄 in-progress
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/tests/chat/test_chat_endpoint.py`
   - `backend/tests/chat/conftest.py` (new — fake-agent fixture only)
@@ -222,7 +222,8 @@
       ...}}` then `{"type":"done"}`. Status code is 200 (errors are
       in-stream).
     - `test_vertex_quota_emits_error_frame` — same pattern with
-      `ResourceExhausted` → `code="vertex_resource_exhausted"`.
+      `ResourceExhausted` → `code="vertex_quota"` (naming
+      reconciliation; see design.md error-code table).
     - `test_tool_validation_failure_emits_error_frame` — tool
       returns a malformed dict that fails `ChartSpec.model_validate`;
       response emits `code="tool_<name>_validation"`.
