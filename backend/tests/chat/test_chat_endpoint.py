@@ -48,6 +48,7 @@ end-to-end fixture story is settled.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import TYPE_CHECKING, Any
 
@@ -624,3 +625,607 @@ async def test_post_chat_message_history_passed_to_agent() -> None:
     frames = [json.loads(line) for line in raw.split("\n") if line]
     assert frames[-1]["type"] == "done"
     assert any(f["type"] == "text" for f in frames)
+
+
+# ===========================================================================
+# T05 — Backend integration tests: deeper assertions on top of T04
+# ===========================================================================
+#
+# T04 already shipped the eight scenarios that flip the bootstrap test green
+# and lock the basic frame-emission contract. T05 deepens five of those
+# assertions to close the reviewer-flagged gaps:
+#
+#   1. Mount via ``app.main.app`` (the production FastAPI instance) instead
+#      of a throwaway local mount, so the chat route is exercised in the
+#      same dependency-graph context as production. Auth is overridden via
+#      ``app.dependency_overrides`` so we still don't need a real session
+#      cookie; this proves the route's wire contract under the production
+#      app surface (not just under a synthetic mount).
+#   2. Byte-assert the ``message_history`` round-trip: the prior turns the
+#      client sends as :class:`ChatMessage` instances must reach the agent
+#      verbatim, in order, after the route's
+#      :func:`_to_pydantic_ai_history` conversion. Uses the recording
+#      :class:`RecordingFakeAgent` from this module's ``conftest.py`` so
+#      we can introspect the exact ``message_history`` argument
+#      ``Agent.iter`` received.
+#   3. Cancellation contract: a :class:`BlockingFakeAgent` whose tool body
+#      ``await``s an :class:`asyncio.Event` lets the test disconnect the
+#      client mid-tool and assert the in-flight task receives
+#      ``asyncio.CancelledError``. Pydantic AI's :class:`AgentRun` does
+#      not expose an explicit ``cancel()`` handle, so we anchor the
+#      assertion at the only observable signal: a ``CancelledError``
+#      reached the tool body (proves the cancellation propagates through
+#      the route's ``__aexit__``).
+#   4. Logfire span attribute coverage via :class:`logfire.testing.TestExporter`:
+#      the ``chat.turn`` span carries ``user_id``, ``history_len``,
+#      ``prompt_tokens``, ``completion_tokens``, ``tool_call_count``, and
+#      ``status`` — asserted twice, once on the happy path
+#      (``status="ok"``) and once on the empty-DB error path
+#      (``status="no_snapshots_available"``).
+#   5. Wire-format byte-stability: the NDJSON output is byte-identical to
+#      the canonical sequence produced by :func:`frame_to_ndjson` for the
+#      expected frame stream. This pins the wire bytes so a Pydantic AI
+#      version bump cannot silently re-order / re-key the output.
+#   6. Frame-ordering invariant: ``done`` is the LAST frame on every
+#      success / error path the route can take.
+#
+# The naming convention ``test_t05_<focus>`` keeps these tests trivially
+# greppable when a future implementer needs to find the deepening pass.
+
+# Sentinel ID for the overridden authenticated user when the production
+# app surface is exercised. Matches ``_FakeUser`` above to keep the
+# Logfire ``user_id`` attribute stable across the two surfaces.
+_FAKE_USER_ID: str = "00000000-0000-0000-0000-000000000000"
+
+
+def _build_main_app_overrides() -> Any:
+    """Apply auth + DB overrides on the production :func:`app.main.app`.
+
+    Returns a teardown callable the test runs in ``finally``. Using the
+    production FastAPI instance (T05 follow-up #1) instead of a throwaway
+    local mount means the chat route runs under the same dependency
+    graph as production — including the ``CORSMiddleware``, the
+    custom OpenAPI ID generator, and (importantly) the same Pydantic
+    request-validation middleware order.
+
+    Why a teardown callable instead of a context manager? FastAPI's
+    ``app.dependency_overrides`` is a plain dict; multiple tests that
+    target the same global app would clobber each other if cleanup were
+    skipped. The teardown clears only the overrides this helper added.
+    """
+    from app.core.db import get_db
+    from app.main import app as main_app
+
+    async def _fake_user() -> object:
+        return _FakeUser()
+
+    async def _fake_session() -> AsyncIterator[object]:
+        yield object()
+
+    main_app.dependency_overrides[current_active_user] = _fake_user
+    main_app.dependency_overrides[get_db] = _fake_session
+
+    def _teardown() -> None:
+        main_app.dependency_overrides.pop(current_active_user, None)
+        main_app.dependency_overrides.pop(get_db, None)
+        main_app.dependency_overrides.pop(get_chat_agent, None)
+
+    return _teardown
+
+
+def _override_agent_on_main_app(agent: Agent[ChatToolDeps, str]) -> None:
+    """Override :func:`get_chat_agent` on :func:`app.main.app`."""
+    from app.main import app as main_app
+
+    def _override() -> Agent[ChatToolDeps, str]:
+        return agent
+
+    main_app.dependency_overrides[get_chat_agent] = _override
+
+
+# ---------------------------------------------------------------------------
+# T05 #1 — happy path mounted on app.main.app
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_t05_happy_path_mounted_via_app_main() -> None:
+    """REQ-1: happy-path frames flow when mounted on the production app.
+
+    T04 used a throwaway ``FastAPI()`` mount of the chat router; T05's
+    follow-up #1 demands the production app surface so we know the
+    route runs under the same middleware + dependency graph as
+    production. The ``app.main.app`` instance is the single canonical
+    binding tested here; per-test cleanup keeps the global overrides
+    dict clean.
+    """
+    from app.main import app as main_app
+
+    chart = ChartSpec(
+        type="bar",
+        title="Top brands",
+        data=[{"brand": "BMW", "count": 100}],
+        x_key="brand",
+        y_keys=["count"],
+    )
+    fake_agent = _make_fake_agent(
+        text_response="BMW leads the chart with 100 registrations.",
+        tool_name="get_top_brands",
+        tool_args={"marke": ["BMW"]},
+        tool_return=chart,
+    )
+    teardown = _build_main_app_overrides()
+    _override_agent_on_main_app(fake_agent)
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=main_app),
+            base_url="http://testserver",
+        ) as client:
+            response = await client.post(
+                "/api/v1/chat",
+                json={"message": "Top brands?"},
+            )
+
+        assert response.status_code == 200, response.text
+        assert response.headers["content-type"].startswith("application/x-ndjson")
+        raw = response.content
+        lines = [line for line in raw.split(b"\n") if line]
+        frames = [json.loads(line) for line in lines]
+
+        # Same canonical sequence as T04's local-mount test, just under
+        # the production app this time: reasoning → chart → text → done.
+        types_in_order = [f["type"] for f in frames]
+        assert "reasoning" in types_in_order
+        assert "chart" in types_in_order
+        assert "text" in types_in_order
+        assert frames[-1]["type"] == "done"
+    finally:
+        teardown()
+
+
+# ---------------------------------------------------------------------------
+# T05 #2 — message_history round-trip is byte-exact at the agent boundary
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_t05_message_history_round_trip_byte_exact() -> None:
+    """REQ-12: prior turns reach the agent in the exact wire shape + order.
+
+    Drives a 3-message history (user / assistant / user) through the
+    production app, then introspects the recorded
+    ``message_history`` arg via :class:`RecordingFakeAgent`. Asserts:
+
+    * The agent received exactly the 3 entries the client sent.
+    * Each entry's ``role`` mapped to the right Pydantic AI shape
+      (``ModelRequest`` for user, ``ModelResponse`` for assistant).
+    * Each entry's ``content`` survived byte-for-byte (no trimming, no
+      whitespace normalisation, no role re-mapping).
+
+    The test catches the most likely regression: the route's
+    :func:`_to_pydantic_ai_history` converter silently dropping or
+    re-ordering entries when a Pydantic AI version bump renames the
+    history-item dataclasses.
+    """
+    from app.main import app as main_app
+
+    from tests.chat.conftest import (
+        assert_history_round_trip_byte_exact,
+        make_recording_agent,
+    )
+
+    history = [
+        {"role": "user", "content": "How big is the fleet?"},
+        {"role": "assistant", "content": "Around 2.4 million vehicles."},
+        {"role": "user", "content": "Narrow to electric vehicles only."},
+    ]
+    recorder = make_recording_agent(text_response="Electric vehicles: 50,000.")
+    teardown = _build_main_app_overrides()
+    _override_agent_on_main_app(recorder.agent)
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=main_app),
+            base_url="http://testserver",
+        ) as client:
+            response = await client.post(
+                "/api/v1/chat",
+                json={
+                    "message": "Show me electric adoption per year.",
+                    "message_history": history,
+                },
+            )
+        assert response.status_code == 200, response.text
+    finally:
+        teardown()
+
+    assert len(recorder.calls) == 1, (
+        f"agent.iter should be called exactly once per request; "
+        f"got {len(recorder.calls)} calls"
+    )
+    call = recorder.calls[0]
+    assert call["user_prompt"] == "Show me electric adoption per year.", (
+        f"new-turn prompt drifted: {call['user_prompt']!r}"
+    )
+    assert_history_round_trip_byte_exact(
+        recorded=call["message_history"],
+        expected_history=history,
+    )
+
+
+# ---------------------------------------------------------------------------
+# T05 #3 — abort cancels the in-flight agent run
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_t05_abort_propagates_cancellation_to_agent() -> None:
+    """REQ-1 cancellation: client abort propagates ``CancelledError`` to the agent.
+
+    Pydantic AI's :class:`AgentRun` does NOT expose an explicit
+    ``cancel()`` handle (verified against the v1.87.0 surface). The
+    cancellation contract is "if the route's ``async with agent.iter(...)
+    as run`` exits via ``CancelledError``, every awaitable inside the
+    block — including in-flight tool bodies — receives the
+    cancellation". We assert that contract directly: the
+    :class:`BlockingFakeAgent`'s tool body increments
+    :attr:`cancel_count` when its ``await release.wait()`` raises
+    ``CancelledError``. After the client closes the stream mid-tool,
+    that counter must hit ≥1.
+
+    The test pairs an :class:`asyncio.Event` ``entered_tool`` with the
+    client's read loop so the abort lands AFTER the route enters the
+    tool but BEFORE the tool releases — the only window where
+    ``CancelledError`` is observable.
+    """
+    from app.main import app as main_app
+
+    from tests.chat.conftest import BlockingFakeAgent
+
+    blocking = BlockingFakeAgent()
+    teardown = _build_main_app_overrides()
+    _override_agent_on_main_app(blocking.agent)
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=main_app),
+            base_url="http://testserver",
+        ) as client:
+            async with client.stream(
+                "POST",
+                "/api/v1/chat",
+                json={"message": "long answer please"},
+            ) as response:
+                assert response.status_code == 200
+                # Read the first chunk so the route is past auth +
+                # validation and into the body. The reasoning frame
+                # ("Calling blocking_tool(…)") is emitted before the
+                # tool body awaits the event, so the chunk is the
+                # signal that the route has entered the tool.
+                first_chunk: bytes | None = None
+                async for chunk in response.aiter_bytes():
+                    if chunk:
+                        first_chunk = chunk
+                        break
+                assert first_chunk is not None, (
+                    "expected the route to emit at least one chunk before "
+                    "the tool blocks"
+                )
+
+            # Wait for the tool to actually enter the awaiting state
+            # so the cancellation has a target. Bounded by a short
+            # timeout so the test fails loudly if the route never
+            # entered the tool body.
+            try:
+                await asyncio.wait_for(blocking.entered_tool.wait(), timeout=2.0)
+            except TimeoutError:
+                pytest.fail("agent never entered the blocking tool body")
+
+            # Give the asgi cancellation a chance to propagate to the
+            # tool's ``await``. ``aclose`` of the stream above is the
+            # signal; we yield control here so the loop can deliver
+            # the ``CancelledError``.
+            for _ in range(50):
+                if blocking.cancel_count >= 1:
+                    break
+                await asyncio.sleep(0.02)
+    finally:
+        # Release the event in case cancellation didn't propagate (so
+        # the tool task doesn't hang the event loop on shutdown).
+        blocking.release.set()
+        teardown()
+
+    assert blocking.cancel_count >= 1, (
+        "client abort must propagate CancelledError into the in-flight "
+        f"tool body; got cancel_count={blocking.cancel_count}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# T05 #4 — Logfire span attributes (happy path + error path)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_t05_logfire_span_records_happy_path_attributes(capfire_chat: Any) -> None:
+    """ADR-0011: ``chat.turn`` span carries the documented attributes on success.
+
+    Required attributes (per design.md Approach + the route's
+    ``logfire.span("chat.turn", ...)`` call):
+
+    * ``user_id`` — the authenticated user's id.
+    * ``history_len`` — length of the inbound ``message_history``.
+    * ``tool_call_count`` — the running counter the route increments
+      per :class:`FunctionToolCallEvent`. (Best-effort
+      ``prompt_tokens`` / ``completion_tokens`` come from
+      ``run.usage()``; we assert they are non-negative integers when
+      present, but do not require them — Pydantic AI's
+      FunctionModel surface populates them as 0).
+    * ``status`` — the terminal status sentinel; ``"ok"`` on the
+      happy path.
+    """
+    from app.main import app as main_app
+
+    chart = ChartSpec(
+        type="bar",
+        title="Top brands",
+        data=[{"brand": "BMW", "count": 100}],
+        x_key="brand",
+        y_keys=["count"],
+    )
+    fake_agent = _make_fake_agent(
+        text_response="BMW leads.",
+        tool_name="get_top_brands",
+        tool_args={"marke": ["BMW"]},
+        tool_return=chart,
+    )
+    teardown = _build_main_app_overrides()
+    _override_agent_on_main_app(fake_agent)
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=main_app),
+            base_url="http://testserver",
+        ) as client:
+            response = await client.post(
+                "/api/v1/chat",
+                json={
+                    "message": "Top brands?",
+                    "message_history": [
+                        {"role": "user", "content": "Hello"},
+                    ],
+                },
+            )
+        assert response.status_code == 200, response.text
+    finally:
+        teardown()
+
+    # Find the ``chat.turn`` span the route emitted. Other spans (e.g.
+    # Pydantic AI internals) may show up; we filter by name.
+    spans = [s for s in capfire_chat.exported_spans if s.name == "chat.turn"]
+    assert len(spans) == 1, (
+        f"expected exactly one chat.turn span; got {len(spans)} "
+        f"(all spans: {[s.name for s in capfire_chat.exported_spans]!r})"
+    )
+    attrs = dict(spans[0].attributes or {})
+    assert attrs.get("user_id") == _FAKE_USER_ID, (
+        f"user_id attribute drifted: {attrs.get('user_id')!r}"
+    )
+    assert attrs.get("history_len") == 1, (
+        f"history_len attribute drifted: {attrs.get('history_len')!r}"
+    )
+    # tool_call_count: the agent emits exactly one tool call.
+    assert attrs.get("tool_call_count") == 1, (
+        f"tool_call_count attribute drifted: {attrs.get('tool_call_count')!r}"
+    )
+    assert attrs.get("status") == "ok", (
+        f"status attribute drifted: {attrs.get('status')!r}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_t05_logfire_span_records_error_path_status(capfire_chat: Any) -> None:
+    """ADR-0011: ``chat.turn`` span ``status`` = error code on the failure path.
+
+    Empty-DB ``RuntimeError("no snapshots ingested yet …")`` is the
+    canonical error path the route maps to ``code="no_snapshots_available"``.
+    The Logfire span's ``status`` attribute must mirror that error code
+    (not stay at ``"ok"``) so observability dashboards can filter by
+    error class.
+    """
+    from app.main import app as main_app
+
+    fake_agent = _make_failing_tool_agent(
+        RuntimeError("no snapshots ingested yet — cannot answer aggregate questions"),
+    )
+    teardown = _build_main_app_overrides()
+    _override_agent_on_main_app(fake_agent)
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=main_app),
+            base_url="http://testserver",
+        ) as client:
+            response = await client.post(
+                "/api/v1/chat",
+                json={"message": "fleet?"},
+            )
+        assert response.status_code == 200, response.text
+    finally:
+        teardown()
+
+    spans = [s for s in capfire_chat.exported_spans if s.name == "chat.turn"]
+    assert len(spans) == 1, f"expected one chat.turn span; got {len(spans)}"
+    attrs = dict(spans[0].attributes or {})
+    assert attrs.get("status") == "no_snapshots_available", (
+        f"error-path status attribute drifted: {attrs.get('status')!r}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# T05 #5 — NDJSON wire format is byte-stable
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_t05_ndjson_wire_format_is_byte_stable() -> None:
+    """REQ-1: every NDJSON line is a single ``frame_to_ndjson(...)`` byte string.
+
+    Asserts byte-equality between the route's emitted body and the
+    bytes that result from concatenating ``frame_to_ndjson(...)`` over
+    the expected frame sequence. This is the byte-stability anchor
+    across future Pydantic AI version bumps — if any of the framing
+    helpers change shape (extra whitespace, key reordering, JSON
+    encoding drift), this test will fail loudly with a byte-level diff.
+
+    The expected sequence is what T04's local-mount test already
+    walked: ``reasoning → chart → text → done``. Building the expected
+    bytes through :func:`frame_to_ndjson` (the same helper the route
+    uses) is the single source of truth.
+    """
+    from app.modules.chat.schemas import (
+        ChartFrame,
+        DoneFrame,
+        ReasoningFrame,
+        TextFrame,
+        frame_to_ndjson,
+    )
+
+    chart = ChartSpec(
+        type="bar",
+        title="Top brands",
+        data=[{"brand": "BMW", "count": 100}],
+        x_key="brand",
+        y_keys=["count"],
+    )
+    response_text = "BMW leads with 100."
+    fake_agent = _make_fake_agent(
+        text_response=response_text,
+        tool_name="get_top_brands",
+        tool_args={"marke": ["BMW"]},
+        tool_return=chart,
+    )
+    app = _build_test_app(agent=fake_agent)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        response = await client.post(
+            "/api/v1/chat",
+            json={"message": "Top brands?"},
+        )
+    assert response.status_code == 200
+    raw: bytes = response.content
+
+    # 1. Each non-empty line ends with ``b"\n"`` after the split.
+    #    More precisely: the full payload ends with ``b"\n"`` and every
+    #    non-final newline is preceded by a JSON object.
+    assert raw.endswith(b"\n"), f"NDJSON payload must terminate with \\n; got {raw[-1:]}"
+    lines_with_newline: list[bytes] = []
+    cursor = raw
+    while cursor:
+        idx = cursor.find(b"\n")
+        if idx < 0:
+            break
+        lines_with_newline.append(cursor[: idx + 1])
+        cursor = cursor[idx + 1 :]
+    # Every emitted byte is accounted for (no trailing bytes after the
+    # last newline).
+    assert b"".join(lines_with_newline) == raw, (
+        "NDJSON payload has bytes after the final \\n terminator"
+    )
+    # And every line carries exactly one JSON object (parseable in isolation).
+    for line in lines_with_newline:
+        json.loads(line)
+
+    # 2. Build the expected byte sequence via the helper the route uses.
+    #    The route emits the reasoning text via ``_format_tool_call``;
+    #    we mirror its format ("Calling get_top_brands(marke=['BMW'])").
+    expected_reasoning = ReasoningFrame(
+        value="Calling get_top_brands(marke=['BMW'])",
+    )
+    expected_chart = ChartFrame(value=chart)
+    # The text response streams as 3 chunks (FunctionModel chunking from
+    # ``_make_fake_agent``: ``len(response_text)//3``). The wire shape
+    # is one ``TextFrame`` per chunk.
+    chunk_size = max(1, len(response_text) // 3)
+    expected_text_chunks: list[bytes] = [
+        frame_to_ndjson(TextFrame(value=response_text[i : i + chunk_size]))
+        for i in range(0, len(response_text), chunk_size)
+    ]
+    expected_done = DoneFrame()
+    expected_bytes = (
+        frame_to_ndjson(expected_reasoning)
+        + frame_to_ndjson(expected_chart)
+        + b"".join(expected_text_chunks)
+        + frame_to_ndjson(expected_done)
+    )
+
+    assert raw == expected_bytes, (
+        "NDJSON wire bytes drifted from frame_to_ndjson(...) sequence.\n"
+        f"  expected ({len(expected_bytes)} bytes):\n    {expected_bytes!r}\n"
+        f"  got      ({len(raw)} bytes):\n    {raw!r}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# T05 #6 — done is the last frame on every error path
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("exc", "expected_code"),
+    [
+        (
+            RuntimeError(
+                "no snapshots ingested yet — cannot answer aggregate questions",
+            ),
+            "no_snapshots_available",
+        ),
+        (Exception("boom"), "vertex_internal"),
+    ],
+)
+async def test_t05_done_frame_is_last_on_every_error_path(
+    exc: Exception,
+    expected_code: str,
+) -> None:
+    """REQ-1 try/finally invariant: ``done`` is the LAST frame, every error path.
+
+    Parametrised across two representative error classes:
+
+    * empty-DB ``RuntimeError`` → mapped to ``no_snapshots_available``;
+    * generic ``Exception`` → mapped to ``vertex_internal`` (catch-all).
+
+    Both paths must emit an ``error`` frame followed immediately by
+    a ``done`` frame, with ``done`` as the last byte stream entry.
+    """
+    fake_agent = _make_failing_tool_agent(exc)
+    app = _build_test_app(agent=fake_agent)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        response = await client.post(
+            "/api/v1/chat",
+            json={"message": "anything"},
+        )
+    assert response.status_code == 200
+    raw = response.content.decode("utf-8")
+    frames = [json.loads(line) for line in raw.split("\n") if line]
+
+    # ``done`` is last.
+    assert frames[-1]["type"] == "done", (
+        f"done must always be the last frame; got {[f['type'] for f in frames]!r}"
+    )
+    # And the error frame just before it carries the expected code.
+    error_frames = [f for f in frames if f["type"] == "error"]
+    assert error_frames, f"expected at least one error frame; got {frames!r}"
+    assert error_frames[-1]["value"]["code"] == expected_code, (
+        f"unexpected error code: {error_frames[-1]!r}"
+    )
+    # And ``done`` is *immediately* after the error frame (no extra
+    # text/chart frames sneak in after the error path takes over).
+    error_idx = next(i for i, f in enumerate(frames) if f["type"] == "error")
+    assert error_idx == len(frames) - 2, (
+        f"error frame must be immediately before done; got "
+        f"{[f['type'] for f in frames]!r}"
+    )

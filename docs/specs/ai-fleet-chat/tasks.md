@@ -197,7 +197,7 @@
 
 ## T05 — Backend integration tests: auth, happy path, errors, NDJSON
 
-- **Status**: ⬜ pending
+- **Status**: 🔄 in-progress
 - **Boundary**:
   - `backend/tests/chat/test_chat_endpoint.py`
   - `backend/tests/chat/conftest.py` (new — fake-agent fixture only)

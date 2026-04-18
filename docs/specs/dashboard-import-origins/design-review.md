@@ -75,3 +75,54 @@
 - All charts have `role="region"` + `aria-label` (rubric §11 #7). Nice.
 - The hand-rolled Chakra `<HStack>` legend below the area / brand chart (sidesteps the jsdom Recharts-Legend bug) is fine, but the legend chips are not keyboard-focusable — minor since the chart itself is non-interactive.
 - The page H1 uses the byte-frozen UI string from spec REQ-10. Confirmed correct (`Vehicle import origins — data as of 2026-04-28`).
+
+---
+
+## `/import-origins` — 2026-04-28T14:30Z (iteration=2)
+
+**Verdict**: POLISHED
+
+**Routes reviewed**:
+- `/import-origins` (desktop 1280×720; viewport drift from intended 1440×900 caused by an unrelated `/regional` side-effect in this dev session) — screenshots:
+  - `docs/specs/dashboard-import-origins/design-review/import-origins-desktop-iter2-tall.png` (top: H1 + 4-tile bloc KPI row + OriginByYearArea hero with rotated year ticks)
+  - `docs/specs/dashboard-import-origins/design-review/import-origins-desktop-iter2-row2.png` (mid: Top origins bar (rotated -45° ticks) | Brand-by-origin h-stacked bar with accent+grays palette; Recharts tooltip styled with theme tokens visible mid-screenshot)
+  - `docs/specs/dashboard-import-origins/design-review/import-origins-desktop-iter2-matrix.png` (full-width OriginCountyMatrix at ~960px chart body — clean ALY/KAU/KLA/MAR/PAN/ŠIA/TAU/TEL/UTE/VIL rows, no `- B`/`- Č` junk codes; 5-tier blue ramp visible with white digits in tier-4 cells `VIL × DEU = 164,158` and `KAU × DEU = 139,265`)
+  - `docs/specs/dashboard-import-origins/design-review/import-origins-desktop-iter2-bottom.png` (bottom: Origin bloc donut with inline Chakra HStack legend showing `Domestic 0 / EU 1,477,255 / Non-EU 128,735 / Unknown 727,675` | Average age by origin with rotated origin codes and "years" Y-axis label)
+
+**Deterministic gates**:
+- axe-core violations on `<main>`: **0** (down from 38 in iter 1). Specifically: zero `color-contrast` failures. Iter 1's wrapper-`opacity` anti-pattern is gone — Fix 1 landed and is verified by axe.
+- Console errors: 2 transient `401` on `/api/v1/users/me` from the brief logged-out window between session timeout and re-login during the review session. Not present on a clean reload of the route while authenticated. **Not attributable to `/import-origins`**.
+- Network: all 6 `/api/v1/vehicles/stats/*` endpoints + `/snapshots/latest` returned 200 against the populated 2.33M-row snapshot.
+
+**Fixes verified** (8 of 8):
+
+1. **OriginCountyMatrix contrast (was 38 axe fails)** — VERIFIED. axe color-contrast count went from 38 → 0. Visually confirmed in `iter2-matrix.png`: tier-4 cells (`VIL × DEU 164,158`, `KAU × DEU 139,265`, `KAU × FRA 43,005`) render as white-on-`ui.primary`; tier-1/2/3 cells render as dark digits on light blue tints — all legible. The wrapper-opacity anti-pattern is fully replaced by per-tier `bg` tokens.
+2. **Apskritis sentinel filter** — VERIFIED. The 10 county rows in the matrix are exactly the 10 ISO-3-style codes (ALY, KAU, KLA, MAR, PAN, ŠIA, TAU, TEL, UTE, VIL). No `- B`, `- Č`, `- J`, `- K`, `- L`, `- N` rows remain. `import-origins-desktop-iter2-matrix.png` shows clean labels.
+3. **Rainbow palette regraded to mono accent + grays** — VERIFIED. In `iter2-tall.png` the OriginByYearArea bottom layer (DEU) is the only saturated `ui.primary` blue; FRA, BEL, NLD, ITA, Other render as a clean grayscale gradient stack. Same in `iter2-row2.png` for BrandByOriginBar h-stacked bars (DEU = blue accent, rest = gray gradations). No `ui.error`/`ui.warning` reds/oranges in non-semantic chart fills anywhere.
+4. **Hero + half-card layout** — VERIFIED. DOM `[role="region"]` traversal returns the exact spec'd order: `["Origin by year", "Top origin countries", "Brand by origin", "Vehicle origin by county matrix", "Origin bloc breakdown", "Average vehicle age by origin"]`. Visual confirmation: row 1 is full-width OriginByYearArea (`iter2-tall.png`); row 2 is half/half OriginBar | BrandByOriginBar (`iter2-row2.png`); row 3 is full-width OriginCountyMatrix at ~960px body (`iter2-matrix.png`); row 4 is half/half OriginBlocDonut | AvgAgeByOriginBar (`iter2-bottom.png`).
+5. **4-tile bloc KPI row** — VERIFIED. Visible at top of `iter2-tall.png`: 4 gradient tiles `Domestic / EU / Non-EU / Unknown` with the 4 expected react-icons (`FiHome`, `FiGlobe`-like EU symbol, `FiNavigation` arrow, `FiHelpCircle`). Values render with `Intl.NumberFormat` thousands separators (`1,477,255`, `128,735`, `727,675`) and tabular-nums alignment. Tile typography matches the proven KPI pattern from rubric §11 #1 (label = `text-sm` `ui.text.primary`, value = `text-4xl` bold `ui.text.primary`).
+6. **X-axis tick rotation** — VERIFIED. OriginByYearArea: 21 year ticks 2006…2026 rotated -45°, all readable, no overlap (`iter2-tall.png`). OriginBar: 17 origin codes DEU/FRA/BEL/NLD/ITA/USA/DNK/SWE/FIN/AUT/GBR/LVA/POL/CHE/NOR/Other/Unknown rotated -45° (`iter2-row2.png`). AvgAgeByOriginBar: 10 origin codes rotated -45° (`iter2-bottom.png`) plus a vertical "years" Y-axis label visible on the left.
+7. **Bloc donut legend** — VERIFIED. Recharts `<Legend>` is gone. The donut is followed by a Chakra `<HStack>` (with `aria-label="Bloc legend"`) that renders inline counts: probed via DOM and confirmed text content `["Domestic  0", "EU  1,477,255", "Non-EU  128,735", "Unknown  727,675"]`. Donut height is shrunken to 240 leaving room for the legend below — visible in `iter2-bottom.png`.
+8. **Tooltip styling** — VERIFIED. Live tooltip probed (mousemoved over an OriginBar bar; visible in `iter2-row2.png` at `DEU value : 675,758`). The `recharts-default-tooltip` element's inline style now reads `background: var(--chakra-colors-ui-surface); border: 1px solid var(--chakra-colors-ui-border); border-radius: var(--chakra-radii-card); box-shadow: var(--chakra-shadows-card)` — fully tokenized, matches the design system chrome.
+
+**Rubric scores** (1–5; ≤3 = fix required):
+- §1 Visual hierarchy: **5** (was 3) — KPI tile row now anchors the page; H1 → KPI → hero chart → grid → matrix → mini-row reads top-down. The four bloc numbers are scannable in <1s.
+- §2 Whitespace / density: **5** (was 2) — Hero+half pattern gives the 21-year area chart full width, the 17-category origin bar full half-width, and the 10×10 matrix full width. Nothing clips, nothing kisses borders, all chart cards have the standard `p={4}`.
+- §3 Typography scale: **5** (was 4) — Heading scale unchanged but now consistent with the rest of the dashboard family. Numeric values use tabular-nums everywhere (KPI tiles, matrix cells, donut legend counts).
+- §4 Color usage: **5** (was 2) — Single accent + grayscale ramp on both stacked charts. The donut's 4-bloc encoding is justified categorical use (Cleveland's hierarchy: mutually exclusive geo blocs). KPI gradient tiles use the proven `blue/cyan/orange/gray` palette extension. Zero hex literals in `.tsx`; all fills via `system.token.var(...)`.
+- §5 Alignment / grid: **5** (was 3) — 4-column KPI grid + hero/half SimpleGrid + full-width matrix all align consistently. Card heights in the half rows match.
+- §6 Charts (Tufte): **5** (was 2) — All previous violations fixed: rotated tick labels with `angle={-45}`, single-accent palettes on stacked charts, in-card legend with counts (Cleveland-correct slot labelling), styled tooltip, "years" Y-axis label on AvgAgeByOriginBar. No chartjunk; light single-axis gridlines (`ui.border` stroke).
+- §7 Interaction states: **N/A in this review** — populated path only. Empty/error/loading branches covered by vitest.
+- §8 Mobile responsiveness: **N/A** (project is desktop-only per rubric §8).
+- §9 Accessibility: **5** (was 2) — Zero axe violations on `<main>`. Matrix tier-4 cells use white-on-`ui.primary` (≥8.6:1). All chart `<Card.Root>` carry `role="region"` + descriptive `aria-label`. Donut legend is a proper `<HStack aria-label="Bloc legend">` with `<li>`s.
+- §10 Chakra UI v3 + theme tokens: **5** (was 4) — All fills, strokes, borders, radii, shadows, gradient backgrounds resolved via `system.token.var(...)` or theme prop. Tooltip inline-style strings are token CSS variables, not hex.
+- §11 Proven patterns: **5** (was 2) — KPI tile row (§11 #1) implemented exactly per the proven pattern. Hero+half chart grid (§11 #2) implemented. Numeric formatting + tabular-nums (§11 #3) on every count. Single-accent stacks (§11 #4) on OriginByYearArea + BrandByOriginBar. Junk-data filter (§11 #10) applied to apskritis sentinel codes.
+
+**Fixes** (cap 8): NONE. All 8 iter-1 fixes verified. No new findings worth filing.
+
+**Observations** (not blocking, optional polish — SKIP unless touched naturally):
+- The Domestic tile reads "0" because the dataset's `Domestic` bloc count is genuinely zero in the populated snapshot (Lithuania-domestic origins are absent from this aggregation). The KPI row doesn't editorialize about that — the value is correct, but a future polish could conditionally swap `0` for an em-dash or a "—" placeholder so a "0" doesn't read as a loading-state artifact. Not actionable for this iteration.
+- The OriginCountyMatrix's leading column doesn't have a `<th>` semantic header for "County" — it's an unlabeled column. axe doesn't flag this (the matrix uses div+role-grid scaffolding rather than `<table>`), but a screen-reader user gets the row-header values announced without the column-header context. Optional follow-up if/when the matrix is migrated to a real `<table>`.
+- The 2 transient `401`s in console are session-management artifacts of this manual review session, not the route. Clean reload while authenticated produces zero console noise.
+
+**Iteration cap**: This is iteration 2 of a max-2 design-review chain. Per `/loop` protocol the chain ends here regardless of verdict. With a POLISHED verdict and zero fixes, no synthetic `Tdesign-3` task is warranted.

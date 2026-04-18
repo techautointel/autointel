@@ -53,6 +53,7 @@ Adopt **GCP Secret Manager** as the single source of truth for all runtime secre
 - `CLAUDE.md` — loop-safety (`.env` deny-listed, secret edits human-gated)
 - `.env.example` — scaffolded env surface for local dev
 - `docs/features.md` — AUTH-2 (initial admin seed credentials)
+- See ADR-0024 — refines this ADR for the AI-agent stack: Vertex AI uses Application Default Credentials (ADC) locally, so no Vertex API key is added to `.env` or Secret Manager in that iteration; the deploy-time identity story (runtime SA + IAM, or Workload Identity) is deferred to a follow-up ADR.
 
 ## Open questions
 

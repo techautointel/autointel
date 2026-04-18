@@ -19,6 +19,7 @@ Lithuanian transport-sector open-data analytics platform. Spec-driven, agent-imp
 - **Deployment**: Cloud Run (API) + GCE VM (Celery + Redis) + Cloud SQL Postgres, europe-west4 (see ADR-0010)
 - **Infrastructure-as-Code**: Terraform (GCS remote state, per-service modules; see ADR-0015)
 - **Secrets**: GCP Secret Manager for runtime; `.env` for local dev only (see ADR-0016)
+- **AI**: Pydantic AI agent + Vertex AI Gemini Pro via google-cloud-aiplatform; ADC auth locally; NDJSON streaming for chat (see ADR-0024)
 
 ## Authoritative docs
 

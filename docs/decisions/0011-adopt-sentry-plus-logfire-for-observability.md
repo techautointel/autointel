@@ -51,3 +51,4 @@ Implementation details (sampling rates, PII scrubbing rules, release tagging, al
 - `.env.example` — `SENTRY_DSN` scaffold (existing intent)
 - ADR-0003 — Modular-monolith layout (where instrumentation hooks land — `core/logging.py`)
 - ADR-0010 — GCP deployment (the environment these tools observe)
+- See ADR-0024 — refines this ADR by extending observability scope to chat turns (per-turn Logfire span with prompt/completion-token counts, tool-call count, status).
