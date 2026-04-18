@@ -854,3 +854,200 @@ Success: no issues found in 2 source files
      existing typing nits in `conftest.py` fixed with targeted
      `# type: ignore[...]` comments. All gates clean.
 - No debugger needed.
+
+## T06 notes
+
+### What I did
+
+- **`frontend/src/lib/chat.ts`** — TypeScript wire types mirror
+  `backend/app/modules/chat/schemas.py` byte-for-byte: `ChatRole =
+  "user" | "assistant"` (backend has only those two literals — system
+  prompts live on the agent side), `ChatMessage`, `ChatRequest`,
+  `ChartType`, `ChartSpec` (with `x_label`/`y_label` nullable +
+  `stacked` defaulting), the five frame variants forming the
+  `ChatFrame` discriminated union, and a `ChatErrorCode` literal
+  union covering the six codes the route ladder emits today
+  (`vertex_unauthenticated`, `vertex_quota`, `vertex_deadline`,
+  `vertex_internal`, `no_snapshots_available`, `tool_error`). The
+  payload `code` is typed as `ChatErrorCode | string` so a future
+  server-side code never breaks the parser.
+- **Pure `parseNdjson(buffer)` parser** — line-by-line
+  `indexOf("\n")` walk; non-empty lines parsed via `JSON.parse`,
+  empty lines skipped, trailing partial line preserved as
+  `remainder`. Diagnostic throw on malformed JSON quotes the offending
+  line up to 120 chars + the `JSON.parse` cause.
+- **`async function* streamChat(req, opts?)`** — fetch carve-out
+  with `credentials: "include"` + `Accept: "application/x-ndjson"`,
+  `body: JSON.stringify(req)`. Reads `response.body.getReader()`,
+  decodes via `TextDecoder`, accumulates buffer, runs parser,
+  yields each frame. Error mapping: 401 → `ChatUnauthorizedError`
+  (re-export of `AuthUnauthorizedError`, same identity); fetch
+  rejection → `ChatNetworkError extends AuthNetworkError`; abort
+  surfaces the native `AbortError` `DOMException` untouched; any
+  other status throws a generic Error with the code in the message.
+- **`frontend/src/contexts/ChatContext.tsx`** — React context
+  provider mounted at app root. State: `messages`, `isStreaming`,
+  `currentReasoning`, `lastError`, `isOpen`. Actions: `sendMessage`,
+  `clearConversation`, `cancelStream`, `openDrawer`, `closeDrawer`,
+  `toggleDrawer`. AbortController in a ref so `cancelStream()` can
+  fire from any component.
+- **Wire-history snapshot via `messagesRef`** — needed because
+  `setMessages((prev) => …)` callbacks run inside React's batch
+  context which does not reliably write back to a closure-bound
+  `let`. `useRef` mirroring `messages` lets `sendMessage` build
+  the wire-history snapshot synchronously *before* the user bubble
+  is appended.
+- **ChatProvider wired at `frontend/src/routes/__root.tsx`** —
+  `<ChatProvider>` wraps `<Outlet />` + the dev-tools `<Suspense>`
+  block so the chat transcript + drawer state persist across
+  client-side route navigation (REQ-13). T10 will exercise this
+  end-to-end.
+- **Tests** — 19 total: 11 in `lib/chat.test.ts` (parser happy /
+  partial-line / re-assembly / empty-line / malformed-throw /
+  chart-frame round-trip; `streamChat` multi-chunk happy path with
+  byte-stable parity to the T05 anchor, abort propagation, 401 →
+  `ChatUnauthorizedError` (asserted both via `instanceof
+  ChatUnauthorizedError` AND `instanceof AuthUnauthorizedError`),
+  network rejection → `ChatNetworkError`, 503 → generic Error);
+  8 in `contexts/ChatContext.test.tsx` (initial state, drawer
+  open/close/toggle, happy path frame phases, follow-up turn
+  preserves message_history, error frame sets `lastError`,
+  `isStreaming` toggles correctly, `clearConversation` resets,
+  `cancelStream` fires the signal + preserves partial content).
+- All 19 Accept-clause tests green; full frontend suite still
+  773/773 green.
+
+### Surprises / decisions worth remembering
+
+- **Backend `ChatRole` is only `"user" | "assistant"`** — the user's
+  brief mentioned `"system"` but the backend Pydantic schema does
+  NOT include it (system prompts live on the agent side, never
+  emitted by the client). Mirrored the backend verbatim per the
+  "snake_case + byte-for-byte" rule.
+- **knip flags type-only exports as unused** — the public types
+  `ChatBubble`, `ChatContextValue`, `ChatProviderProps`, and
+  `StreamChatOptions` are forward-looking (T07/T08 will consume
+  them), but knip's per-task gate fails because nothing imports
+  them today. Fixed by demoting them from `export interface` to
+  plain `interface` with a one-line note explaining T08 will
+  re-export. T08 will need to add `export` back. Better than a
+  per-export `// knip-ignore` pragma (which we don't use elsewhere).
+- **`ChatUnauthorizedError = AuthUnauthorizedError` is class-object
+  identity, not subclass** — same pattern as
+  `DashboardUnauthorizedError` in `lib/dashboard.ts`. Tests can
+  `instanceof`-check either name and both pass.
+- **AbortError swallow inside `sendMessage`** — when
+  `cancelStream()` fires the signal, the underlying iterator
+  throws a `DOMException` with `name === "AbortError"`. We catch
+  it inside `sendMessage` and silently return so the partial
+  assistant content remains rendered (consistent with the chat
+  UX of "you cancelled — see what we already had"). Any *other*
+  error is converted into a synthetic `lastError` payload with
+  `code: "vertex_internal"` so the inline error bubble (T08)
+  surfaces a uniform UI.
+- **Wire-format byte-equivalence proof** — the parser test
+  consumes the exact line a backend `frame_to_ndjson(ChartFrame(value=spec))`
+  call would emit. The literal we used:
+
+  ```
+  '{"type":"chart","value":{"type":"bar","title":"Top brands",' +
+  '"data":[{"brand":"BMW","count":100}],"x_key":"brand","y_keys":["count"],' +
+  '"x_label":null,"y_label":null,"stacked":false}}\n'
+  ```
+
+  Round-trip: `JSON.parse(line)` yields the exact `ChatFrame`
+  union variant the TypeScript types describe; the Pydantic
+  byte-stability anchor in
+  `tests/chat/test_chat_endpoint.py::test_t05_ndjson_wire_format_is_byte_stable`
+  proves the same bytes will land on the wire from the route.
+
+### Wiring decision — `frontend/src/routes/__root.tsx`
+
+Per design.md "Frontend integration" + tasks.md T06 brief: the
+provider lives at `frontend/src/routes/__root.tsx`. Confirmed by
+inspecting the file (already exports a `createRootRouteWithContext`
+that wraps `<Outlet />` + dev-tools). Wrapping `<ChatProvider>`
+around the JSX is the minimum-touch change. Does NOT wrap inside
+the `Suspense` boundary so `ChatProvider` stays mounted even if
+the dev-tools chunk is fetching.
+
+### Followups for T07
+
+- **`InlineChart` consumes `ChartSpec`** from `@/lib/chat`. Tests
+  should round-trip the same `x_label: null`/`y_label: null`/`stacked: false`
+  defaults the backend emits — see the T06 byte-stability literal.
+- **Unused-type re-exports** — `ChatBubble`, `ChatContextValue`,
+  `ChatProviderProps`, `StreamChatOptions` are currently NOT
+  exported (knip would flag them). T08 should re-add the `export`
+  keyword on `ChatBubble` (drawer needs it for message-prop
+  typing) and `ChatProviderProps` (if a story / Storybook harness
+  consumes it). Same for `StreamChatOptions` if the drawer wires
+  it to a manual `signal` injection. The other two
+  (`ChatContextValue`) is consumer-inferred via `useChatContext()`
+  return type and may stay private.
+- **`useChatContext` is the only hook export today** — drawer +
+  sidebar must `import { useChatContext } from
+  "@/contexts/ChatContext"` and read `messages` / `isStreaming` /
+  `lastError` / `isOpen` + the action functions.
+- **`charts` array on assistant bubbles** — design.md left the
+  "split-bubble vs single-bubble with `charts[]`" choice to the
+  implementer. I chose **single-bubble with `charts[]` array**
+  inside the assistant message: `ChatBubble.charts?: ChartSpec[]`.
+  Rationale: simpler state shape, simpler render (one bubble per
+  turn, charts inline below the prose), and matches the wire
+  contract (a single assistant turn can emit multiple chart
+  frames before the final text + done). T08's drawer iterates
+  `assistant.charts ?? []` and renders one `<InlineChart>` per
+  spec inside the bubble.
+- **Reasoning trail** — same single-bubble pattern:
+  `ChatBubble.reasoning?: string[]` collects the active turn's
+  reasoning frames; rendered above the answer text in T08's
+  collapsible "Thinking…" block. The provider also exposes
+  `currentReasoning` as a top-level convenience for a "tail
+  ticker" UI pattern (still per-active-turn) but the canonical
+  store is on the assistant bubble.
+
+### Accept verification
+
+```
+$ cd frontend && npm test -- --run src/lib/chat.test.ts src/contexts/ChatContext.test.tsx
+...
+Test Files  2 passed (2)
+     Tests  19 passed (19)
+
+$ npx eslint src/lib/chat.ts src/lib/chat.test.ts src/contexts/ChatContext.tsx src/contexts/ChatContext.test.tsx src/routes/__root.tsx
+(no output, exit 0)
+
+$ npx prettier --check src/lib/chat.ts src/lib/chat.test.ts src/contexts/ChatContext.tsx src/contexts/ChatContext.test.tsx src/routes/__root.tsx
+All matched files use Prettier code style!
+
+$ npx tsc --noEmit
+(no output, exit 0)
+
+$ npx knip --reporter compact
+(no unused exports — exit 0)
+
+$ npm test -- --run
+Test Files  81 passed (81)
+     Tests  773 passed (773)
+```
+
+### Attempts log
+
+- **Attempt 1 — succeeded.** Single coherent implementation pass
+  with two small adjustments:
+  1. The first run of the follow-up-turn test failed because the
+     `wireHistory` snapshot was captured inside a `setMessages`
+     state-updater callback whose write to a closure-bound `let`
+     didn't propagate back. Fixed by mirroring `messages` into a
+     `useRef` and reading `messagesRef.current` synchronously
+     before calling `setMessages`.
+  2. TS narrowing flagged the `cancelStream` test's
+     `if (resolveBlock) resolveBlock()` as `Type 'never' has no
+     call signatures` because the closure-side assignment isn't
+     visible to control-flow analysis. Cast through a local
+     `releaser` variable.
+  3. Prettier reformatted two files (long parameter lists +
+     consecutive `mockReturnValueOnce` calls) — applied via
+     `npx prettier --write`. No behavioural change.
+- No debugger needed.

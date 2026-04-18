@@ -240,7 +240,7 @@
 
 ## T06 — Frontend chat lib + ChatProvider mounted at root
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/lib/chat.ts`
   - `frontend/src/lib/chat.test.ts`
