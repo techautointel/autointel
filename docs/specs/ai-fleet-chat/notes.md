@@ -1161,3 +1161,211 @@ Test Files  81 passed (81)
 
 - Single attempt (RED on missing import → GREEN on first
   implementation). No debugger needed.
+
+## T08 notes
+
+### What I did
+
+- **`frontend/src/components/Chat/strings.ts`** — frozen UI strings
+  per CLAUDE.md hot rule (every UI literal hoisted as `as const`).
+  Exports `DRAWER_TITLE` ("Fleet AI"), `EMPTY_STATE_HEADING`,
+  `EXAMPLE_PROMPTS` (3 entries), `INPUT_PLACEHOLDER`,
+  `SEND_BUTTON_LABEL`, `STOP_BUTTON_LABEL`, `CLEAR_BUTTON_LABEL`,
+  `CLOSE_BUTTON_LABEL`, `RETRY_BUTTON_LABEL`,
+  `REASONING_TOGGLE_LABEL` ("Thinking…"), and the `ERROR_TITLES`
+  record mapping the 6 `ChatErrorCode` values to user-facing
+  headings + `ERROR_TITLE_DEFAULT` fallback. `SIDEBAR_AI_LABEL`
+  is reserved here (un-exported, knip-suppressed via `void` ref)
+  for T09 to consume.
+- **`frontend/src/components/Chat/ChatDrawer.tsx`** — single-file
+  Chakra v3 `Drawer.*` implementation with `placement="end"`
+  (right edge), fixed `w="420px"` (desktop-only per CLAUDE.md
+  hard rule). Six logical regions inside:
+  1. `DrawerHeader` — title + Clear icon-button (disabled when
+     no messages and no error) + Close icon-button.
+  2. `EmptyState` — centered welcome heading + 3 outlined
+     `Button` rows seeding `sendMessage(prompt)` on click.
+     Renders only when `messages.length === 0`.
+  3. `MessageList` — iterates over `messages` and dispatches to
+     `UserBubble` (right-aligned, `bg="ui.primary"` + white text)
+     or `AssistantBubble` (left-aligned, `bg="ui.surface"` +
+     1px `ui.border`).
+  4. `AssistantBubble` — composes `ReasoningTrail` (above), prose
+     `<Text>` (middle), and an array of `<InlineChart>` (below).
+     `charts[]` array per the T06 single-bubble convention.
+  5. `ReasoningTrail` — native `<details>` with summary
+     "Thinking…" styled in `ui.text.secondary`; collapsed by
+     default. Expansion shows reasoning frames with a
+     `borderLeftColor="ui.border"` rail.
+  6. `ErrorBubble` — `borderColor="ui.error"` +
+     `borderLeftWidth="4px"` accent; title from
+     `ERROR_TITLES[error.code]` or `ERROR_TITLE_DEFAULT` for
+     unknown codes; renders an outlined `RETRY` button that calls
+     `sendMessage(lastUserMessage)`.
+  7. `InputRow` — auto-resizing `<Textarea>` (single row,
+     soft-cap 144px height via a `useEffect` on `scrollHeight`);
+     Enter sends, Shift+Enter inserts a newline. Send button
+     disabled when draft is empty whitespace; replaced (not
+     hidden) by a Stop button while `isStreaming`. Stop button
+     fires `cancelStream()`.
+- **`frontend/src/components/Chat/ChatDrawer.test.tsx`** — 23
+  vitest cases across 8 `describe` blocks (open/close, empty
+  state, sending, streaming state, reasoning trail, inline
+  charts, error bubble + retry, clear, theme tokens). Tests
+  prime `useChatContext()` via `vi.spyOn` returning a synthetic
+  context value; jsdom polyfills (ResizeObserver,
+  getBoundingClientRect) match `InlineChart.test.tsx` for the
+  chart-rendering test.
+- All 23 tests green on first GREEN attempt. Full frontend
+  suite: 812/812 passing (was 789 pre-T08; +23 new).
+
+### Layout decision — single-file vs split
+
+**Single-file.** Six logical regions (header / empty / message
+list / user bubble / assistant bubble / reasoning trail / error
+bubble / input row) live inside `ChatDrawer.tsx`. Rationale:
+
+- The test file asserts every region as one rendered tree —
+  splitting would fragment a single render path that's already
+  easy to read.
+- Each region is small (10-50 lines); the whole file lands at
+  ~430 lines including comments and is well-commented at the
+  top with an ASCII layout diagram.
+- T06 + T07 already established the `Chat/` namespace; further
+  fragmentation here would create a 5-file directory for one
+  feature surface.
+- The brief explicitly permits single-file or split — chose
+  single per the "leave TODOs as TODOs" lean-mode protocol; if
+  T09 / T10 evidence calls for variants (tool-call drill-down,
+  citation chips), the split-out becomes natural at that point.
+
+### Empty-state UX
+
+- Centered heading ("Ask anything about the Lithuanian vehicle
+  fleet") + three outlined `Button` rows.
+- Buttons are full-width (`w="100%"`), left-aligned text
+  (`justifyContent="flex-start"`), normal weight, multi-line
+  capable (`whiteSpace="normal"`, `h="auto"`, `py={3}`).
+- Click immediately calls `sendMessage(prompt)` (no
+  pre-population step) — the drawer transitions straight from
+  empty state to the streaming first turn. Saves the user a tap
+  on the very first message; the test asserts the exact
+  `sendMessage("How many BMWs were registered in Kaunas?")` call.
+- Empty state is replaced by `MessageList` when
+  `messages.length > 0` — a single `?:` ternary gates this.
+
+### Error-code → label table
+
+| `ChatErrorCode` | User-facing title |
+|---|---|
+| `vertex_unauthenticated` | "AI service is not authorized." |
+| `vertex_quota` | "AI quota reached — try again shortly." |
+| `vertex_deadline` | "AI request timed out." |
+| `vertex_internal` | "Something went wrong with the AI." |
+| `no_snapshots_available` | "No fleet data available yet." |
+| `tool_error` | "The AI tried to fetch data and hit an error." |
+| `<unknown / future code>` | `ERROR_TITLE_DEFAULT` = "Something went wrong." |
+
+The wire-level `error.message` from the backend renders below
+the title in `ui.text.secondary` so the user sees both the
+friendly summary AND the exception detail (e.g. "Quota
+exceeded.").
+
+### Surprises / decisions worth remembering
+
+- **Chakra v3 Drawer placement is `"end"`, not `"right"`.** The
+  v3 recipe uses logical-end semantics; LTR layouts render at
+  the right edge. Inferred from
+  `node_modules/@chakra-ui/react/dist/types/theme/recipes/drawer.d.ts`.
+- **`<details>` wins over a Chakra accordion** for the reasoning
+  trail. Native `<details>`/`<summary>` gives free keyboard
+  a11y, no ARIA wiring, and renders correctly in jsdom (Chakra's
+  Accordion has its own jsdom quirks). The `style={{ cursor:
+  "pointer", listStyle: "none" }}` inline override hides the
+  default disclosure triangle and ensures hover semantics.
+- **`useChatContext` mocked via `vi.spyOn(ChatContextModule,
+  "useChatContext").mockReturnValue(...)`** — cleaner than
+  building a synthetic provider tree. Each test calls
+  `renderDrawer({ ...overrides })` to prime the context with a
+  specific state shape; `vi.restoreAllMocks()` in `afterEach`
+  cleans up between tests.
+- **No-hex-literals sentinel in the rendered DOM**: walks every
+  element's `style` / `fill` / `stroke` attrs and refuses
+  `#[0-9a-f]{6}` matches. The test renders ALL UI states
+  (messages, reasoning, error, empty) at once so the regex
+  guard hits the maximum surface area in a single render.
+- **`messages` is typed as `ChatBubble[]`** (UI-extended shape
+  with `reasoning?: string[]` + `charts?: ChartSpec[]`) but the
+  drawer only consumes the public `useChatContext()` return
+  type — the `as ChatBubble[]` cast is a controlled narrowing
+  at the consumer boundary. The wire types in `lib/chat.ts`
+  remain unchanged.
+- **Send button `disabled` condition**: the button is disabled
+  when `draft.trim().length === 0` so a user can't accidentally
+  send a whitespace-only message. Enter on empty input is also
+  short-circuited inside `handleSend`. Two layers of guard
+  because Enter doesn't go through the disabled state path.
+- **`bg="blackAlpha.500"` for backdrop**: same precedent as
+  `FilterModal.tsx`. This is a Chakra-v3 named alpha color, not
+  a hex literal, so the no-hex sentinel passes.
+
+### Followups for T09
+
+- **Re-enable `SIDEBAR_AI_LABEL` export** in
+  `frontend/src/components/Chat/strings.ts` — currently kept
+  as a private const + a `void` ref to silence knip; T09 should
+  delete the `void` line and add `export` back.
+- **Sidebar "AI" entry** must call `useChatContext().toggleDrawer()`
+  on click (matching T09's task brief). The drawer reads `isOpen`
+  from the same context, so toggling from the sidebar opens the
+  drawer instantly.
+- **The drawer is mounted somewhere** — but where? T08 ships
+  the component but does NOT mount it; per the task brief, T09
+  is responsible for both the sidebar entry AND ensuring
+  `<ChatDrawer />` is rendered somewhere in the tree (likely
+  `__root.tsx` next to `<ChatProvider>`). If T09 forgets that
+  side, the drawer never appears even when `isOpen=true`.
+  **Surface this to T09 explicitly.**
+- **Empty-state prompt seeding**: T09 might want the sidebar
+  entry to also reset focus to the textarea after toggling
+  open, but that's a polish concern for T11's manual smoke,
+  not a T09 contract.
+
+### Accept verification
+
+```
+$ cd frontend && npm test -- --run src/components/Chat/ChatDrawer.test.tsx
+Test Files  1 passed (1)
+     Tests  23 passed (23)
+
+$ npx eslint src/components/Chat/ChatDrawer.tsx src/components/Chat/ChatDrawer.test.tsx src/components/Chat/strings.ts
+(no output, exit 0)
+
+$ npx prettier --check src/components/Chat/ChatDrawer.tsx src/components/Chat/ChatDrawer.test.tsx src/components/Chat/strings.ts
+All matched files use Prettier code style!
+
+$ npx tsc --noEmit
+(no output, exit 0)
+
+$ npx knip --reporter compact
+(no unused exports — exit 0)
+
+$ npm test -- --run
+Test Files  83 passed (83)
+     Tests  812 passed (812)
+```
+
+### Attempts log
+
+- **Attempt 1 — succeeded.** Single coherent implementation
+  pass. Three small cleanups after first GREEN:
+  1. Prettier reformatted `ChatDrawer.tsx` (one long line
+     wrapped in `<Drawer.Footer>` props; one in
+     `<Drawer.Title>`).
+  2. Knip flagged `SIDEBAR_AI_LABEL` (T09 will consume) — fixed
+     by demoting from `export const` to private `const` + a
+     `void` ref to silence the unused-variable warning.
+  3. ESLint flagged the `// eslint-disable-next-line` comment
+     I'd initially added next to `SIDEBAR_AI_LABEL`; removed
+     because the `void` ref already prevents the warning.
+- No debugger needed.

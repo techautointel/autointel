@@ -307,7 +307,7 @@
 
 ## T08 — `<ChatDrawer>` UI
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/components/Chat/ChatDrawer.tsx`
   - `frontend/src/components/Chat/ChatDrawer.test.tsx`
