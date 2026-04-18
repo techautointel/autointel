@@ -189,6 +189,18 @@ class Settings(BaseSettings):
     LOGFIRE_TRACES_SAMPLE_RATE: float = 0.1
     GIT_SHA: str | None = None
 
+    # --- Vertex AI wiring (ai-fleet-chat T01; ADR-0024) -------------------
+    # ``VERTEX_AI_PROJECT_ID`` is the GCP project id used by Pydantic AI's
+    # Vertex AI adapter; ``None`` means "fall back to ADC's default
+    # project" (``GOOGLE_CLOUD_PROJECT`` / ``gcloud config`` resolution
+    # inside ``google-cloud-aiplatform``). Both fields are non-secret and
+    # read directly from env per ADR-0016 — Vertex AI auth itself is ADC
+    # in this iteration, no API key in env or Secret Manager.
+    # ``VERTEX_AI_LOCATION`` defaults to ``europe-west4`` (ADR-0010 region
+    # match; ADR-0024 lock).
+    VERTEX_AI_PROJECT_ID: str | None = None
+    VERTEX_AI_LOCATION: str = "europe-west4"
+
     @computed_field  # type: ignore[prop-decorator]
     @property
     def all_cors_origins(self) -> list[str]:

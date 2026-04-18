@@ -14,6 +14,7 @@
 
 | Feature | Phase | Task | Last update | Status |
 |---|---|---|---|---|
+| ai-fleet-chat | plan done, impl pending | T01 next | 2026-04-28 | 11 tasks; ADR-0024 + design.md + tasks.md ready |
 
 ## Done
 
@@ -43,6 +44,10 @@
 
 <!-- Format: `- YYYY-MM-DDTHH:MMZ  <slug>  <task|phase>  <transition>  <note>` -->
 
+- 2026-04-28T18:15Z  ai-fleet-chat  PLAN  created  11 tasks (T01 bootstrap+ADC+failing test; T02 schemas; T03 tool registry [reviewer]; T04 agent+streaming endpoint [reviewer]; T05 backend integ test; T06 chat ctx+NDJSON parser; T07 InlineChart; T08 ChatDrawer [reviewer]; T09 sidebar entry; T10 cross-page nav test; T11 manual smoke+EOS gate); risks flagged: unbounded message_history (cap 200) + ADC bootstrap misconfig as 500 → mapped to setup-prompt error frame
+- 2026-04-28T18:00Z  architecture  DECIDE  1 ADR created: 0024 (AI agent stack — Pydantic AI + Vertex AI Gemini Pro; Option A tools strategy; ADC auth local-only; europe-west4; NDJSON streaming); refines ADR-0011 (observability scope extended to chat) + ADR-0016 (Vertex AI uses ADC, no key in env); CLAUDE.md ## Stack synced with new AI bullet
+- 2026-04-28T17:50Z  ai-fleet-chat  SPEC  refined  all 15 open Qs resolved (Q2=Pydantic AI tools, Q3=threaded, Q4=client-owned no-persist, Q5=no rate cap, Q6=ChartSpec, Q7=FiZap+"AI", Q8=fetch+ReadableStream NDJSON, Q9=aggregate-only, Q10=EN, Q11=deferred local-dev-only, Q12=europe-west4, Q13=reasoning always shown, Q14=informational SLO, Q15=single ADR-0024); 12 REQs (REQ-4 dropped per Q5); user granted full autonomous execution; ready for /decide → /plan
+- 2026-04-28T17:30Z  ai-fleet-chat  SPEC  created  13 REQs, 15 open Qs (Q2 = LLM tooling A/B/C blocks /plan; Q3-Q15 cover conversation state, persistence, rate cap, ChartSpec contract, sidebar icon, streaming protocol, row-level access, language, IAM/SA, Vertex region, perf SLO, ADR scope, module/route naming, reasoning transparency); v1 of roadmap row 18 (`market-insights-llm` AI-2)
 - 2026-04-27T23:55Z  fleet-database  FEATURE  DONE  14/14 tasks ✅; backend gate 1017/1, frontend gate 414/41; T13 EXPLAIN ANALYZE PASS (95.7ms cold / <5ms warm against 2.33M rows, no Seq Scan on vehicle_snapshots); per-REQ matrix verified; T14 final-gate green; no commits per memory `feedback_no_auto_commits`
 - 2026-04-27T23:30Z  fleet-database  T12  IMPL→REVIEW  reviewer ACCEPT (backend 1010/1 + frontend 414/41; per-REQ matrix appended; T10 flake didn't recur)
 - 2026-04-27T22:50Z  fleet-database  T11  IMPL→REVIEW  reviewer ACCEPT (Sidebar entry index 1, FiDatabase, /fleet/explore; 13 sidebar tests)
@@ -319,3 +324,4 @@
 - 2026-04-28T14:46Z  dashboard-age-mileage  T03  IMPL  done — auto-commit cbec5a7; 28-row fixture covering 21 high-mileage pairs + all 7 mileage bins + REQ-2 distinctness row
 - 2026-04-28T14:52Z  dashboard-age-mileage  T04  IMPL  done — commit d0cfe47 (status flip; bulk in 07bcb6e); _year_histogram_buckets shared helper + REQ-2 distinctness verified
 - 2026-04-28T14:55Z  CHAIN  PAUSED  user requested session restart for token-cost (coverage HTML removed; restart cleaner than compact); HANDOFF.md updated; resume at dashboard-age-mileage T05
+- 2026-04-28T15:35Z  ai-fleet-chat  T01  IMPL  done — bootstrap + ADC verified (gemini-2.5-pro live in europe-west4) + failing REQ-1 test (fails on content, not import)

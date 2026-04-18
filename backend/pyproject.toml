@@ -21,6 +21,8 @@ dependencies = [
     "typer>=0.12",
     "celery[redis]>=5.3",
     "fastapi-users[sqlalchemy]>=13",
+    "pydantic-ai>=1.87.0",
+    "google-cloud-aiplatform>=1.149.0",
 ]
 
 [dependency-groups]
