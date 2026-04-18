@@ -145,9 +145,19 @@ def test_req3_no_module_is_mounted_under_more_than_one_prefix() -> None:
     legacy ``/api/v1/vehicles`` mount — the new vehicles module is a
     purpose-built bounded context per ADR-0003, not the old analytics-style
     legacy mount.
+
+    Widened per ai-fleet-chat T04: ``/api/v1/chat`` is a legitimate
+    additional prefix for the new ``chat`` bounded context (REQ-1
+    streaming chat endpoint, ADR-0024).
     """
     allowed_api_prefixes = EXPECTED_MODULE_PREFIXES | frozenset(
-        {"/api/v1/users", "/api/v1/utils", "/api/v1/settings", "/api/v1/vehicles"}
+        {
+            "/api/v1/users",
+            "/api/v1/utils",
+            "/api/v1/settings",
+            "/api/v1/vehicles",
+            "/api/v1/chat",
+        }
     )
     api_route_paths = [route.path for route in app.routes if isinstance(route, APIRoute)]
     for path in api_route_paths:

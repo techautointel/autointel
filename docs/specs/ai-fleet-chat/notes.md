@@ -434,3 +434,288 @@ Success: no issues found in 2 source files
   reverting the `date`-into-TYPE_CHECKING change after a
   Pydantic AI runtime `NameError`. No test changes between RED
   and GREEN.
+
+## T04 notes
+
+### What I did
+
+- **`agent.py`** — implemented `build_agent()` lazy module-level
+  singleton + `SYSTEM_PROMPT` frozen constant + `reset_agent_for_tests()`
+  helper. The `Agent` is constructed with `GoogleModel("gemini-2.5-pro",
+  provider=GoogleProvider(project=..., location=...))`, registered with
+  the 10 tools from `tools.build_tools()`, `deps_type=ChatToolDeps`.
+  Singleton rationale: `Agent` is request-stateless because deps are
+  passed at run-time via `agent.iter(..., deps=...)`, so there's no
+  reason to construct a fresh `GoogleProvider` (which would import
+  `google-genai` HTTP clients) on every request.
+- **`routes.py`** — replaced T01's placeholder with the real handler.
+  Pattern: `agent.iter(message, deps=ChatToolDeps(session=...),
+  message_history=...)` walks the agent graph node-by-node. For
+  `ModelRequestNode` the handler opens `node.stream(run.ctx)` and emits
+  a `TextFrame` per `PartStartEvent(part=TextPart)` /
+  `PartDeltaEvent(delta=TextPartDelta)`. For `CallToolsNode` it opens
+  `node.stream(run.ctx)` and emits a `ReasoningFrame` per
+  `FunctionToolCallEvent` and a `ChartFrame` per
+  `FunctionToolResultEvent` whose `result.content` validates as
+  `ChartSpec`. The whole turn is wrapped in
+  `logfire.span("chat.turn", user_id=..., history_len=...)` with
+  `prompt_tokens` / `completion_tokens` / `tool_call_count` / `status`
+  attributes (best-effort via `with contextlib.suppress(Exception)` for
+  the usage-stats access — observability gravy, not a contract).
+- **Exception ladder** — see "Exception mapping table" below. ALWAYS
+  emits a final `DoneFrame` via try/finally so REQ-1 holds even on
+  error paths.
+- **`get_chat_agent` dependency** — module-level FastAPI dependency
+  function so tests can override it via `app.dependency_overrides` to
+  inject a `FunctionModel`-backed agent. Production resolves to
+  `build_agent()`.
+- **Wired the router** — `app/api/main.py` now imports + mounts
+  `chat_router`. `/api/v1/chat` is live in the full app.
+- **`tests/chat/test_chat_endpoint.py`** — flipped the original T01
+  test from RED to GREEN by adding agent dependency override; added 7
+  new tests covering the auth gate (401), chart-frame ordering
+  (reasoning → chart → text → done), empty-DB error path
+  (`no_snapshots_available`), tool-validation error path
+  (`tool_error`), `done`-always-last contract, abort-mid-stream
+  cleanup, and `message_history` round-trip.
+- **One regression-fix outside the planner-stated boundary**:
+  `tests/modules/test_integration_layout.py::test_req3_no_module_is_
+  mounted_under_more_than_one_prefix` enforces an allow-list of
+  `/api/v1/<ctx>` prefixes; T04 added a 9th prefix (`/api/v1/chat`).
+  This is the same mechanical widening the test has accepted on every
+  prior bounded-context add (`users`, `utils`, `settings`, `vehicles`).
+  Surfaced as a deviation in the implementer report.
+
+### Model + provider configuration settled on
+
+- **Model name**: `gemini-2.5-pro` (NOT `gemini-1.5-pro` — see T01
+  notes; Google's per-region lifecycle deprecated 1.5 in
+  `europe-west4`).
+- **Provider**: `pydantic_ai.providers.google.GoogleProvider` with
+  `project=settings.VERTEX_AI_PROJECT_ID` (None ⇒ ADC default project)
+  and `location=settings.VERTEX_AI_LOCATION` (default `europe-west4`).
+- **Why no explicit `vertexai=True`?** The typed overload that accepts
+  `project`+`location` rejects `vertexai=True` simultaneously. Reading
+  `GoogleProvider.__init__` source: `vertex_ai_args_used = bool(location
+  or project or credentials); if vertexai is None: vertexai =
+  vertex_ai_args_used`. So passing `project`+`location` implicitly
+  flips `vertexai` to `True`. Type checker stays happy, runtime
+  behaviour is identical.
+- **Auth**: ADC only (no API key, no `.env` secret). Local dev:
+  `gcloud auth application-default login` (already done per T01
+  pre-flight). Cloud Run identity story deferred per ADR-0024.
+
+### System prompt verbatim
+
+```
+You are AutoIntel Fleet Assistant, an English-only AI agent that answers questions about the Lithuanian vehicle registry (the "fleet").
+Rules you must follow on every turn:
+
+1. ALWAYS use the registered tools to retrieve data. NEVER invent numbers, percentages, dates, or counts. If no tool can answer the question with the data it has, say so plainly instead of guessing.
+
+2. Filter axes — `marke`, `modelis`, `region`, `fuel`, `owner_type`, `year_from`, `year_to` — are honored ONLY on the tools `get_top_brands`, `get_top_models`, and `get_by_year`. The other tools (`get_by_region`, `get_by_fuel_detail`, `get_ev_adoption_by_year`, `get_age_mileage_matrix`, `get_origin_bloc_breakdown`, `get_by_origin`, `get_total`) do NOT accept those filters; if the user asks for one of those tools narrowed by such a filter, retrieve the unfiltered data and politely tell the user the requested filter is not supported on that tool yet.
+
+3. When a tool returns chart-shaped data (a `ChartSpec`), the chart is rendered automatically inline in the chat. Do NOT re-describe the chart's full data in prose. A one-sentence summary that highlights the headline finding (the top bar, the trend direction, the dominant slice) is enough.
+
+4. Keep every answer concise — one short paragraph, or a couple of bullet points, plus the chart when relevant. Use plain English. Do not include disclaimers, hedges, or apology paragraphs.
+
+5. If the user asks about anything outside the fleet / vehicle registry domain (general knowledge, code, personal advice, other countries' data), decline politely in one sentence and remind them you only answer Lithuanian fleet questions.
+
+6. Omit the `snapshot_date` argument unless the user names a specific date — every tool falls back to the most recent snapshot automatically. If the database has no snapshots ingested yet, the tool will raise an error which the chat surface will render directly to the user.
+```
+
+### Exception mapping table
+
+| Caught exception | Error code in `error` frame | Notes |
+|---|---|---|
+| `google.api_core.exceptions.Unauthenticated` | `vertex_unauthenticated` | ADC missing / token expired. |
+| `google.api_core.exceptions.ResourceExhausted` | `vertex_quota` | Per-project Vertex AI quota / 429. |
+| `google.api_core.exceptions.DeadlineExceeded` | `vertex_deadline` | RPC timeout. |
+| `google.api_core.exceptions.GoogleAPIError` | `vertex_internal` | Catch-all base for any other Vertex AI error. |
+| `RuntimeError("no snapshots ingested yet …")` | `no_snapshots_available` | T03 carry-forward; `_resolve_or_today` raises this. The route inspects the message prefix to disambiguate from other RuntimeErrors. |
+| `RuntimeError(...)` (other) | `vertex_internal` | Defensive bucket. |
+| `pydantic.ValidationError` | `tool_error` | Tool result didn't match its declared shape (e.g. `ChartSpec.model_validate` rejected the payload). |
+| `pydantic_ai.exceptions.ModelHTTPError` | `vertex_internal` | Pydantic AI's wrapper around upstream HTTP errors. |
+| `pydantic_ai.exceptions.UnexpectedModelBehavior` | `vertex_internal` | Model returned a malformed response. |
+| `pydantic_ai.exceptions.UserError` | `vertex_internal` | Misconfiguration in our agent setup. |
+| `Exception` (last-resort) | `vertex_internal` | Logged at `logger.exception` level so the stack trace lands in Sentry/Logfire. |
+
+In every case, the route emits one `error` frame followed by exactly
+one `done` frame. HTTP status code stays `200` — errors are in-band
+per REQ-3.
+
+### Surprises / decisions worth remembering
+
+- **`Annotated[X, Depends(...)]` runtime resolution**: FastAPI evaluates
+  the `Annotated` metadata via `typing.get_type_hints` at decoration
+  time. With `from __future__ import annotations`, the type names must
+  still be resolvable at runtime — pushing `User` / `AsyncSession` /
+  `Agent` into a `TYPE_CHECKING` block makes FastAPI fail to find them
+  and fall back to treating the parameters as query params (status 422
+  with "missing query parameter user/session/agent"). The fix is
+  module-level imports + `# noqa: TC001/TC002` to silence ruff.
+- **Pydantic AI's `agent.iter` API is the right seam** — not
+  `agent.run_stream`. `run_stream` returns the final result + a flat
+  text stream; it does NOT expose tool-call decisions as discrete
+  events that we can map to `reasoning` frames. `agent.iter(...)`
+  yields graph nodes (`UserPromptNode` / `ModelRequestNode` /
+  `CallToolsNode` / `End`) and each of `ModelRequestNode` /
+  `CallToolsNode` exposes a `.stream(run.ctx)` async-context-manager
+  that yields the granular events we need
+  (`PartStartEvent` / `PartDeltaEvent` / `FunctionToolCallEvent` /
+  `FunctionToolResultEvent`). I verified this empirically with two
+  small POCs before writing the route.
+- **`FunctionModel(function=..., stream_function=...)` is Pydantic AI's
+  documented testing harness**. The `function` callable handles
+  non-streaming requests (used by `agent.run`) and `stream_function`
+  handles streaming requests (used by `agent.iter` via
+  `run_stream`). The route calls `agent.iter` which exclusively uses
+  the streaming path, but the non-streaming `function` is still
+  required by Pydantic AI's `FunctionModel` invariants for the
+  fallback path during retries — without it, you get
+  `AssertionError: FunctionModel must receive a 'function' to support
+  non-streamed requests` mid-test. Both must be supplied.
+- **No real Vertex AI call in CI**: every test in
+  `test_chat_endpoint.py` overrides `get_chat_agent` to return a
+  `FunctionModel`-backed agent built in the test. The production
+  Vertex AI singleton in `agent.build_agent()` is NEVER constructed
+  during tests (which is good — `gcloud auth application-default login`
+  isn't a CI dependency). The singleton lives behind a lazy guard so
+  importing `app.modules.chat.agent` doesn't open a network
+  connection.
+- **Discriminator on `ChatFrame` matters here**: every emitted bytes
+  literal goes through `frame_to_ndjson(<concrete frame>)` so Pydantic
+  re-validates each frame on the way out. A drift between e.g.
+  `ChartSpec` schema and a tool's payload now fails *inside the
+  generator* and is caught by the `ValidationError` branch of the
+  exception ladder → `tool_error` frame. T05's reviewer will assert
+  this directly.
+- **Logfire span is fired even when `logfire.configure()` hasn't
+  been called** — it's a no-op (with a warning) in test environments.
+  The span code therefore stays inside the production path without a
+  test-side guard. The `LogfireNotConfiguredWarning` shows up in test
+  output exactly once (for the first test that triggers it) and is
+  suppressible via `LOGFIRE_IGNORE_NO_CONFIG=1`; not adding that env
+  var here so the warning serves as a reminder.
+- **Layout regression-test widening** — `tests/modules/test_integration_
+  layout.py` enforces an explicit allow-list of `/api/v1/<prefix>`
+  segments. Adding the chat module needed one extra entry in the
+  allow-list (mechanical, same shape every other bounded-context
+  addition has done — `users`, `utils`, `settings`, `vehicles` were
+  all widened the same way). This file is OUTSIDE the planner's
+  declared T04 boundary; surfaced as a deviation in the final report.
+
+### Deviations from the planner's task spec
+
+- **Boundary expansion**: I touched
+  `tests/modules/test_integration_layout.py` (one-line allow-list
+  widening) — outside the planner-declared T04 boundary
+  (`{agent.py, routes.py, app/api/main.py}`). The user's explicit
+  T04 brief widened the boundary to include the test file
+  `test_chat_endpoint.py`, which I followed. The integration-layout
+  edit was a transitive consequence of `app/api/main.py` mounting
+  the new router; without the widening, that planner-boundary file
+  alone would fail an unrelated guard test.
+- **Test override pattern, not module-level monkey-patch**: the
+  planner's task brief mentioned "module-level singleton" for the
+  agent. I implemented a lazy singleton inside `build_agent()` plus
+  a `get_chat_agent()` FastAPI dependency for test injection — a
+  cleaner seam than `monkey-patch(_agent)`. Tests use
+  `app.dependency_overrides[get_chat_agent]` rather than poking
+  the module's `_agent` global. `reset_agent_for_tests()` exists
+  for completeness but no current test needs it.
+- **`pydantic_ai.exceptions.{ModelHTTPError, UnexpectedModelBehavior,
+  UserError}` are caught in addition to the four `google.api_core`
+  classes**. The planner's brief enumerated only the Vertex AI
+  classes. Pydantic AI sometimes wraps Vertex AI errors in its own
+  exception hierarchy before they reach the route, so catching the
+  Pydantic AI classes is necessary belt-and-braces. All three map
+  to `vertex_internal` — same behaviour as the planner's contract.
+
+### Followups for T05
+
+- **Mount via `app.main.app`**: my tests use a throwaway local
+  `FastAPI()` mount of the router at `/api/v1`. T05's brief says to
+  add a parallel suite using `app.main.app` once the end-to-end
+  fixture story (real session-cookie login, real DB session) is
+  settled. The current local-mount + `dependency_overrides` pattern
+  is sufficient for T04's gate but T05 should mirror the
+  `tests/modules/vehicles/...` pattern of `tests/conftest.py`'s
+  `authenticated_client` fixture.
+- **`test_message_history_passed_to_agent` is a smoke test**, not
+  a deep assertion. T05's brief calls for asserting "the fake agent
+  received that exact list" — needs a fake-agent harness that
+  records the `message_history` argument it was called with. The
+  current `FunctionModel` callback receives `messages: list[ModelMessage]`
+  but they include the system prompt + the new user prompt; T05's
+  test will need to filter for `ModelRequest` / `ModelResponse`
+  pairs that match the request's `message_history` byte-for-byte
+  after the `_to_pydantic_ai_history` conversion.
+- **Real abort-mid-stream test** — my `test_post_chat_aborted_midstream
+  _terminates_cleanly` reads one chunk + closes the stream. This
+  exercises the asgi cancellation path but doesn't verify that the
+  agent's `cancel()` was awaited exactly once (REQ-1 cancellation
+  acceptance). Pydantic AI's cancellation contract is honoured by
+  `asyncio.CancelledError` propagation; T05 should add a fake-agent
+  fixture that records the cancel call.
+- **Token-count assertions** — the Logfire span sets `prompt_tokens`
+  / `completion_tokens` from `agent_run.usage()`. Tests don't assert
+  on these because Logfire isn't configured in CI. T05 might add a
+  `logfire.testing.CaptureLogfire` fixture to assert the attributes
+  land.
+- **Singleton state isolation** — tests use the dependency override
+  so the production singleton in `_agent` is untouched. If T05 adds
+  a test that hits `build_agent()` directly (e.g. to verify
+  `GoogleProvider` is constructed correctly), it needs to call
+  `reset_agent_for_tests()` between cases to avoid one test's
+  provider config bleeding into the next.
+- **`vertex_quota` vs `vertex_resource_exhausted` naming**: the
+  planner's task brief used both names interchangeably ("quota →
+  `vertex_quota`" in the prompt; "ResourceExhausted →
+  `vertex_resource_exhausted`" in the design.md task description for
+  T05). I went with `vertex_quota` (shorter; matches the prompt's
+  exception-mapping table). T05's test should match this. If T05
+  prefers `vertex_resource_exhausted`, this is a one-line change in
+  `routes.py`.
+
+### Accept verification
+
+```
+$ cd backend && uv run pytest tests/chat/test_chat_endpoint.py::test_post_chat_streams_text_frame -v
+...
+1 passed in 0.99s
+
+$ cd backend && uv run pytest tests/chat/ -v
+...
+56 passed in 6.96s
+
+$ uv run ruff check app/modules/chat/agent.py app/modules/chat/routes.py app/api/main.py tests/chat/test_chat_endpoint.py
+All checks passed!
+
+$ uv run ruff format --check app/modules/chat/agent.py app/modules/chat/routes.py app/api/main.py tests/chat/test_chat_endpoint.py
+4 files already formatted
+
+$ uv run mypy app/modules/chat/agent.py app/modules/chat/routes.py app/api/main.py tests/chat/test_chat_endpoint.py
+Success: no issues found in 4 source files
+```
+
+Full backend suite: 1215 passed, 1 skipped, 2 xfailed, 1 xpassed,
+1 failed. The single failure is
+`test_index_ddl_constant` in `tests/modules/vehicles/test_stream_
+ingest_perf.py`; verified pre-existing on the unmodified `main`
+branch (failure persists with `git stash` applied). Not caused by
+T04. Reported to the orchestrator.
+
+### Attempts log
+
+- **Attempt 1 — succeeded.** Single coherent implementation pass.
+  Cleanup needed two ruff cycles
+  (TC001/TC002/TC003 → switched to noqa for runtime-needed FastAPI
+  deps; I001 import-block sort; UP017 datetime UTC; SIM117 nested
+  with; S110 try/except/pass → contextlib.suppress; RUF100 unused
+  noqa → removed). Two test-iteration cycles
+  (the `_make_failing_tool_agent` helper needed both `function` and
+  `stream_function` because `agent.iter` uses the streaming path;
+  the `Agent`/`AsyncSession`/`User` deps had to escape the
+  `TYPE_CHECKING` block for FastAPI's `Annotated[Depends]`
+  resolution). No debugger needed.

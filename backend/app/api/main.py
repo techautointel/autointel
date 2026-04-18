@@ -4,6 +4,7 @@ from app.api.routes import health, observability
 from app.modules.analytics.routes import router as analytics_router
 from app.modules.auth.routes import router as auth_router
 from app.modules.auth.routes import users_router
+from app.modules.chat.routes import router as chat_router
 from app.modules.ingestion.routes import router as ingestion_router
 from app.modules.recommendations.routes import router as recommendations_router
 from app.modules.settings.routes import router as settings_router
@@ -17,6 +18,7 @@ api_router.include_router(analytics_router)
 api_router.include_router(recommendations_router)
 api_router.include_router(settings_router)
 api_router.include_router(vehicles_router)
+api_router.include_router(chat_router)
 api_router.include_router(auth_router)
 # users_router is returned by fastapi-users without prefix/tags; apply
 # them here so the existing custom_generate_unique_id (reads

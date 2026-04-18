@@ -143,7 +143,7 @@
 
 ## T04 — Pydantic AI Agent + streaming `POST /api/v1/chat` handler
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/chat/agent.py`
   - `backend/app/modules/chat/routes.py`
@@ -450,3 +450,30 @@ Appended by implementer/debugger. One section per task.
   `model_dump_json` — no custom encoder. Scoped ruff / format / mypy
   all green on the two boundary files.
 - Single attempt; no debugger needed.
+
+### T04 notes
+
+- See `docs/specs/ai-fleet-chat/notes.md` § "T04 notes" for the full
+  implementer log: lazy `build_agent()` singleton; system prompt
+  pinned in `SYSTEM_PROMPT`; `agent.iter` graph-walk pattern emitting
+  `ReasoningFrame` per `FunctionToolCallEvent`, `ChartFrame` per
+  chart-shaped `FunctionToolResultEvent`, `TextFrame` per
+  `PartStartEvent` / `PartDeltaEvent`; full exception ladder mapping
+  Vertex AI + tool errors to typed in-band `error` frames followed by
+  always-`done`; Logfire `chat.turn` span with token + tool-call
+  attributes.
+- Tests: T01's failing test flipped GREEN. Added 7 new tests covering
+  the auth gate (401), chart-frame ordering, empty-DB error path
+  (`no_snapshots_available`), tool-validation path (`tool_error`),
+  done-always-last, abort-mid-stream cleanup, and message_history
+  round-trip. All 8 chat-endpoint tests pass; the full chat module
+  (schemas + tools + endpoint) ships 56/56 green.
+- Singleton seam for tests: `get_chat_agent()` FastAPI dependency that
+  defers to `build_agent()` in production; tests override it via
+  `app.dependency_overrides[get_chat_agent]` to inject a
+  `pydantic_ai.models.function.FunctionModel`-backed agent (no real
+  Vertex AI call in CI).
+- Model: `gemini-2.5-pro` via `GoogleProvider(project=...,
+  location=...)` (NOT `gemini-1.5-pro`; T01 notes record the regional
+  deprecation).
+- Single attempt; reviewer required next per Lean Tier 1 carve-out.
