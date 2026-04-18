@@ -325,3 +325,4 @@
 - 2026-04-28T14:52Z  dashboard-age-mileage  T04  IMPL  done — commit d0cfe47 (status flip; bulk in 07bcb6e); _year_histogram_buckets shared helper + REQ-2 distinctness verified
 - 2026-04-28T14:55Z  CHAIN  PAUSED  user requested session restart for token-cost (coverage HTML removed; restart cleaner than compact); HANDOFF.md updated; resume at dashboard-age-mileage T05
 - 2026-04-28T15:35Z  ai-fleet-chat  T01  IMPL  done — bootstrap + ADC verified (gemini-2.5-pro live in europe-west4) + failing REQ-1 test (fails on content, not import)
+- 2026-04-28T16:00Z  ai-fleet-chat  T02  IMPL  done — schemas + NDJSON frame contract; 28 schema tests green (ChatMessage/ChatRequest/ChartSpec/discriminated ChatFrame via TypeAdapter/frame_to_ndjson); scoped ruff+mypy clean

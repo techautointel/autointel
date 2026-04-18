@@ -194,3 +194,78 @@ done is last) all passed. T01 RED-state contract met.
 
 - **Attempt 1 — succeeded.** Single pass. Wiring + dep + test all
   green-on-RED on the first run.
+
+## T02 notes
+
+### What I did
+
+- Implemented `app/modules/chat/schemas.py` per design.md "Data model"
+  verbatim: `ChatRole` literal, `ChatMessage`, `ChatRequest` (with
+  `message` `min_length=1, max_length=4_000` + `message_history`
+  `Field(default_factory=list, max_length=200)`), `ChartType` literal,
+  `ChartSpec` (with `y_keys: list[str] = Field(min_length=1)`),
+  `ReasoningFrame` / `TextFrame` / `ChartFrame` / `ErrorFrame` /
+  `DoneFrame`, `ErrorPayload`, the `ChatFrame` discriminated-union
+  alias, and the `frame_to_ndjson(frame) -> bytes` helper.
+- Wrote `backend/tests/chat/test_schemas.py` with 28 tests across 5
+  test classes: `TestChatMessage` (3), `TestChatRequest` (5),
+  `TestChartSpec` (8 — incl. parametrize over the 4 chart types),
+  `TestFrameRoundTrip` (7 — round-trip per frame variant + unknown
+  discriminator + default-type assertions), `TestFrameToNdjson` (4 —
+  byte exactness, single terminator, multi-byte unicode, ChartFrame
+  one-line serialisation).
+- Scoped gates green on both boundary files: `uv run ruff check` /
+  `uv run ruff format --check` / `uv run mypy`. Accept clause
+  `cd backend && uv run pytest backend/tests/chat/test_schemas.py -v`
+  passes 28/28 in 0.07s.
+
+### Surprises / decisions worth remembering
+
+- **Pydantic's `Annotated[Union[...], Field(discriminator="type")]`
+  alias does NOT expose `model_validate_json`** — it's a typing alias,
+  not a model class. The fix is a `TypeAdapter`: I exported
+  `ChatFrameAdapter: TypeAdapter[...] = TypeAdapter(ChatFrame)` and
+  callers use `ChatFrameAdapter.validate_json(line)` to parse a frame
+  off the wire. Production *emission* still uses the concrete
+  subclasses directly (`TextFrame(value=...)`), so the adapter is
+  parser-only. The task brief asked for "Pydantic's discriminated-union
+  pattern" — the adapter is the canonical Pydantic 2.x way to expose
+  parsing on a union alias.
+- **Ruff UP007 forbids `Union[...]`** under `from __future__ import
+  annotations` — switched to `A | B | C | D | E` syntax inside
+  `Annotated[...]`. Pydantic 2.13.3 accepts the PEP-604 form for
+  discriminated unions; verified by the round-trip tests.
+- **`Field(min_length=1)` on `y_keys`** is the validator that rejects
+  empty `y_keys` lists. The design.md model spec didn't explicitly
+  call out a length constraint, but a chart with zero series is
+  unrenderable — codified the implicit invariant as a Pydantic check.
+- **`extra="forbid"`** on every model in this module. Wire formats
+  should not silently accept unknown keys; if the frontend ships a
+  request with a typo'd field, we want a 422 not a silent drop.
+- **Note for T04**: the streaming route should call
+  `frame_to_ndjson(frame)` (not `frame.model_dump_json().encode() +
+  b"\n"` inline) — the helper is the byte-stable contract anchor and
+  T05 asserts byte-equality against it.
+
+### Accept verification
+
+```
+$ cd backend && uv run pytest tests/chat/test_schemas.py -v
+...
+28 passed in 0.07s
+
+$ uv run ruff check app/modules/chat/schemas.py tests/chat/test_schemas.py
+All checks passed!
+
+$ uv run ruff format --check app/modules/chat/schemas.py tests/chat/test_schemas.py
+2 files already formatted
+
+$ uv run mypy app/modules/chat/schemas.py tests/chat/test_schemas.py
+Success: no issues found in 2 source files
+```
+
+### Attempts log
+
+- **Attempt 1 — succeeded.** Single pass. RED on import (empty
+  placeholder), GREEN on first implementation. One ruff UP007 +
+  format pass needed; no test changes.

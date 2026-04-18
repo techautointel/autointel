@@ -78,7 +78,7 @@
 
 ## T02 — Pydantic schemas + NDJSON frame contract
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/chat/schemas.py`
   - `backend/tests/chat/test_schemas.py`
@@ -431,4 +431,22 @@ Appended by implementer/debugger. One section per task.
 - Test fails on content (`<T01 placeholder — populated in T04>`
   doesn't satisfy the natural-English-marker assertion); wiring
   passes. T04 flips it green.
+- Single attempt; no debugger needed.
+
+### T02 notes
+
+- See `docs/specs/ai-fleet-chat/notes.md` § "T02 notes" for the full
+  implementer log: 28 tests across `ChatMessage` / `ChatRequest` /
+  `ChartSpec` / discriminated frame union / `frame_to_ndjson`. RED
+  on import (schemas.py was empty placeholder), GREEN after one
+  implementation pass.
+- Discriminated union exposed via `ChatFrameAdapter` (a `TypeAdapter`)
+  — Pydantic 2.13 does not put `model_validate_json` on a bare
+  `Annotated[Union[...]]` alias, so the adapter is the validator
+  handle. Frame *emission* uses concrete subclasses directly
+  (`TextFrame(value=...)`); only parsing goes through the adapter.
+  T05 will reuse this same adapter when verifying the wire bytes.
+- `frame_to_ndjson` is a 1-line helper backed by Pydantic's
+  `model_dump_json` — no custom encoder. Scoped ruff / format / mypy
+  all green on the two boundary files.
 - Single attempt; no debugger needed.
