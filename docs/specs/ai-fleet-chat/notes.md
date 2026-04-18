@@ -1051,3 +1051,113 @@ Test Files  81 passed (81)
      consecutive `mockReturnValueOnce` calls) — applied via
      `npx prettier --write`. No behavioural change.
 - No debugger needed.
+
+## T07 notes
+
+### What I did
+
+- Created `frontend/src/components/Chat/InlineChart.tsx` — a generic
+  Recharts wrapper with a single top-level switch on `spec.type`
+  dispatching to four typed sub-components (`InlineBarChart`,
+  `InlineLineChart`, `InlinePieChart`, `InlineAreaChart`). One outer
+  `InlineChart` component, four siblings underneath — chosen over a
+  4-component public surface because the chat drawer (T08) only knows
+  about the dispatcher and a single import keeps the module boundary
+  clean.
+- All four chart kinds wrap in a shared `<ChartCard>` chrome
+  (`Card.Root` + `Card.Header` + `Card.Body`, `cursor="default"`,
+  `data-testid="inline-chart"`, `role="region"`, `aria-label={title}`).
+  Theme-token discipline verified by per-test `assertNoHexInColorAttrs`
+  helper that walks every fill/stroke/style attr in the rendered tree
+  and rejects 6-digit hex literals.
+- 16 vitest cases across 5 `describe` blocks (bar, line, pie, area,
+  numeric formatting). All green on first GREEN attempt.
+- Wrote tests FIRST (RED): the test file imported `./InlineChart` while
+  the component didn't exist; vitest reported `Failed to resolve
+  import` — confirmed RED for the right reason (missing module, not
+  assertion failure). After implementing the component, all 16 cases
+  passed in 1.89s.
+- Lint, prettier (via eslint config), tsc, and knip all clean on the
+  two new boundary files.
+
+### Decisions
+
+- **Switch shape**: one outer `InlineChart` dispatching to four named
+  sibling sub-components inside the same file. Rationale: T08 only
+  imports `<InlineChart spec={…} />`; keeping the four chart-kind
+  components private keeps the module boundary minimal (knip clean) and
+  matches the dashboard chart precedents which export a single named
+  component per file.
+- **Gray-ladder palette**: a single shared 6-slot `PALETTE` const used
+  by every chart type:
+  `[ui.primary, gray.700, gray.500, gray.400, gray.300, ui.text.muted]`.
+  - **Bar / Line / Area (multi-series)**: focal at slot 0
+    (`ui.primary`); subsequent series walk slots 1..5.
+  - **Pie**: `argmax(value)` slice gets `ui.primary`; remaining slices
+    walk the gray slice of the same palette (slots 1..N) — mirroring
+    `PowertrainChart`'s "single-accent for the dominant slice"
+    convention.
+  - **Bar (single-series)**: defaults to slot 0 (`ui.primary`).
+  - The trailing slot (`ui.text.muted`) is used as a non-text
+    decorative fill ONLY (CLAUDE.md hot-rule (a) — `ui.text.muted` is
+    never used for actual text in this component).
+- **Legend strategy** (per chart type):
+  - **Bar / Line / Area**: Chakra `<HStack>` legend below the chart
+    (`data-testid="inline-chart-legend"`) — bypasses the Recharts
+    `<Legend>` jsdom collapse-bug (precedent: `EuroByFuelChart`,
+    `EvAdoptionChart`, `OriginByYearArea`).
+  - **Pie**: Recharts `<Legend>` with the formatter-override pattern
+    pinning each label color to `LEGEND_TEXT_COLOR =
+    ui.text.primary` (precedent: `PowertrainChart`).
+  - Bar legend renders only when `y_keys.length > 1`; line/area always
+    render the legend (multi-series is the common case for those
+    types).
+- **Tick rotation**: bar chart auto-rotates X-axis labels -45° + bumps
+  axis height to 80 when `data.length > 8` (matches the
+  `EmissionStandardChart` cleanup-pass pattern). Line + area use
+  `interval="preserveStartEnd"` so Recharts auto-thins ticks at narrow
+  widths (matches `OriginByYearArea`).
+- **Tooltip styling**: same `TOOLTIP_CONTENT_STYLE` /
+  `TOOLTIP_LABEL_STYLE` pattern as `OriginByYearArea` — tooltip chrome
+  pinned to `ui.surface` / `ui.border` / `ui.text.primary` via CSS
+  custom-property strings (no hex). `formatTooltipValue` uses
+  `Intl.NumberFormat("en-US")`.
+- **Numeric tick formatter**: shared `formatAxisTick` collapses
+  >999 → `Nk`, >1M → `N.MM`. The numeric-formatting test asserts the
+  raw 5-digit form (`12345`) does NOT appear in the Y-axis tick set —
+  this guards the regression where a missing `tickFormatter` causes
+  Recharts to render the raw number (which fails CLAUDE.md hot-rule
+  (b)).
+
+### Surprises
+
+- The "Could not parse CSS stylesheet" jsdom warnings (~50/test) come
+  from Chakra v3 emitting CSS with `@layer { ... }` and `:where(...)`
+  selectors that jsdom's CSS parser can't handle. They are noise, not
+  failures — every test still passes. Same pattern surfaces in every
+  other Chakra chart test file in the repo.
+- Pie chart: didn't use the Chakra-side legend pattern because Recharts
+  `<Legend>` works fine for pie charts in jsdom (the collapse bug is
+  cartesian-only). The `PowertrainChart` precedent confirmed this
+  works; saved a sub-component.
+
+### Follow-ups for T08
+
+- The Chakra `<HStack>` legend pattern is exported as a private
+  `<SeriesLegend>` helper. T08's `<ChatDrawer>` does not need to import
+  it — `<InlineChart>` is the only public surface.
+- The chart card's `aria-label` defaults to `spec.title`. T08 should
+  ensure the assistant bubble wraps the chart in a parent that does NOT
+  also expose the title (otherwise screen-readers will read it twice).
+- `formatTooltipValue` and `numberFormatter` are private to
+  `InlineChart.tsx`; T08's `<ChatDrawer>` should hoist its own
+  `Intl.NumberFormat` instance for any non-chart numeric values
+  (per CLAUDE.md hot-rule (b)).
+- The component does not handle empty `data: []` arrays specially —
+  Recharts renders an empty plot. If T08 wants to short-circuit with a
+  "No data" message, do it in the drawer (out of T07 boundary).
+
+### Attempts
+
+- Single attempt (RED on missing import → GREEN on first
+  implementation). No debugger needed.

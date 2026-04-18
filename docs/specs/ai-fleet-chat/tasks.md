@@ -276,7 +276,7 @@
 
 ## T07 — Generic `<InlineChart>` Recharts component
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/components/Chat/InlineChart.tsx`
   - `frontend/src/components/Chat/InlineChart.test.tsx`
