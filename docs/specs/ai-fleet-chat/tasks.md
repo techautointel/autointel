@@ -105,7 +105,7 @@
 
 ## T03 — Tool registry: 10 bounded tools wrapping vehicles services
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/chat/tools.py`
   - `backend/tests/chat/test_tools.py`

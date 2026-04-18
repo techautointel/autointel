@@ -1,7 +1,653 @@
-"""Bounded Pydantic AI tool surface (ai-fleet-chat T03).
+"""Bounded Pydantic AI tool surface for the AI fleet-chat agent (T03).
 
-Populated by T03 with 10 ``@agent.tool`` callables wrapping the existing
-``app.modules.vehicles.{services,stats,regional}`` helpers per the
-catalog in ``docs/specs/ai-fleet-chat/design.md``. T01 leaves this
-module empty — the placeholder route does not call any tool.
+Realises ``docs/specs/ai-fleet-chat/design.md`` § "Tool catalog" + Q2
+Option A (no SQL escape hatch — tools-only) per ADR-0024. The 10 tools
+wrap the highest-value :mod:`app.modules.vehicles` aggregate helpers as
+:class:`pydantic_ai.Tool` callables; T04 registers them with the
+:class:`pydantic_ai.Agent` constructed in :mod:`app.modules.chat.agent`.
+
+Design constraints:
+
+* **Aggregate-only** (Q9 spec resolution): every tool returns either
+  count-by-bucket aggregates or a typed Pydantic envelope. NO tool
+  surfaces row-level vehicle identity columns (``MARKE`` paired with
+  registration date / mileage / commercial name; ``KILMES_SALIS`` with
+  ``GAMYBOS_METAI``; etc.). Tests pin this contract.
+* **Snapshot-defaulting**: every tool accepts ``snapshot_date: date |
+  None = None`` and resolves ``None`` via
+  :func:`services.resolve_snapshot_date` (the canonical default-to-
+  latest helper). Tool docstrings tell the LLM "Omit ``snapshot_date``
+  to use the most recent snapshot." so questions like "in 2026 January"
+  still work without the LLM having to know the snapshot date.
+* **Docstrings are LLM-load-bearing**: each tool's docstring is the
+  ONLY signal Pydantic AI gives the model for *when* to call. We write
+  them as crisp imperative one-liners with hints for typical questions
+  (≥20 chars per the test guard).
+* **No helper widening** (per task brief): when a helper's signature
+  doesn't expose a filter axis (e.g. ``stats_top_brands`` has fixed
+  ``_TOP_BRANDS_LIMIT=20``), we use the helper as-is and document the
+  substitution rather than touching ``app.modules.vehicles.stats``.
+* **ChartSpec on the chart-shaped tools**: bar / line / pie tools build
+  a :class:`ChartSpec` inside the tool body before returning, so any
+  drift fails *inside* the tool (the route's error ladder catches it
+  as a ``tool_<name>_validation`` error frame in T04). The age-mileage
+  matrix is the lone outlier — a 7x6 grid has no clean Recharts mapping,
+  so it returns a structured :class:`AgeMileageMatrix` Pydantic model
+  that the chat answer summarises textually.
+* **Pure tool bodies**: no module-level state mutation, no DB connection
+  pooling — every tool reads the request session via
+  ``ctx.deps.session`` and returns. Tool registration is via
+  :func:`build_tools` (factory) so T04 can mount the same set on a
+  fresh :class:`Agent` per process.
+
+Public API:
+
+* :class:`ChatToolDeps` — deps dataclass passed at agent run-time;
+  carries the request :class:`AsyncSession`.
+* :class:`AgeMileageMatrix` / :class:`AgeMileageMatrixCell` — typed
+  return shape for :func:`get_age_mileage_matrix`.
+* The 10 tool callables (``get_total``, ``get_top_brands``, …,
+  ``get_by_origin``) — exported individually so unit tests can call
+  them with a hand-built :class:`pydantic_ai.RunContext`.
+* :func:`build_tools` — registry factory the agent (T04) consumes.
 """
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date  # noqa: TC003 — runtime-resolved by Pydantic AI tool schema
+from typing import TYPE_CHECKING, Any
+
+from pydantic import BaseModel, ConfigDict
+from pydantic_ai import RunContext, Tool
+
+from app.modules.chat.schemas import ChartSpec
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+
+# ---------------------------------------------------------------------------
+# Deps + return shapes
+# ---------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class ChatToolDeps:
+    """Run-time deps the agent injects into each tool call.
+
+    Pydantic AI passes this object to every tool body via
+    ``ctx.deps`` (where ``ctx: RunContext[ChatToolDeps]``). The route
+    handler in T04 constructs one per request, carrying the request's
+    :class:`AsyncSession`. Tools NEVER open their own session.
+
+    Slots are enabled so a typo on the dotted access surfaces as
+    ``AttributeError`` immediately rather than silently growing a stray
+    attribute on the deps instance.
+    """
+
+    session: AsyncSession
+
+
+class AgeMileageMatrixCell(BaseModel):
+    """One cell of the 7x6 age x mileage matrix returned by
+    :func:`get_age_mileage_matrix`.
+
+    Mirrors the helper's row shape verbatim (``age_bucket`` + ``mileage_bucket``
+    + ``count``); kept as a typed Pydantic model so any drift between the
+    helper's projection and the LLM-consumed shape fails Pydantic-validation
+    at the tool boundary.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    age_bucket: str
+    mileage_bucket: str
+    count: int
+
+
+class AgeMileageMatrix(BaseModel):
+    """Typed envelope for :func:`get_age_mileage_matrix` (REQ-2 question family).
+
+    The matrix is 7 age buckets x 6 mileage buckets = 42 cells in the
+    fixed order documented by :func:`stats.stats_age_mileage_matrix`.
+    Returned to the LLM as a structured Pydantic model rather than a
+    :class:`ChartSpec` because a heatmap-style cross-tab has no clean
+    Recharts mapping in v1; the chat answer summarises it textually
+    (e.g. "37% of cars 6-10 years old fall in the 100-200k mileage
+    band").
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    snapshot_date: date
+    cells: list[AgeMileageMatrixCell]
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+async def _resolve_or_today(
+    session: AsyncSession,
+    snapshot_date: date | None,
+) -> date:
+    """Resolve ``snapshot_date`` to a concrete date, falling back to the
+    latest successful import.
+
+    Wraps :func:`services.resolve_snapshot_date` and adds the
+    "no-snapshots-yet" guard. When ``snapshot_date is None`` and no
+    successful import exists (an empty DB), the resolver returns
+    ``None``; we promote that to a :class:`RuntimeError` so the agent's
+    error ladder (T04) maps it to an ``error`` frame rather than letting
+    a downstream helper crash with a TypeError on ``None``.
+    """
+    from app.modules.vehicles.services import resolve_snapshot_date
+
+    resolved = await resolve_snapshot_date(session, snapshot_date)
+    if resolved is None:
+        msg = "no snapshots ingested yet — cannot answer aggregate questions"
+        raise RuntimeError(msg)
+    return resolved
+
+
+def _build_brand_model_filters(
+    *,
+    snapshot_date: date,
+    marke: list[str] | None = None,
+    modelis: list[str] | None = None,
+    year_from: int | None = None,
+    year_to: int | None = None,
+    region: list[str] | None = None,
+    fuel: list[str] | None = None,
+    owner_type: list[str] | None = None,
+) -> Any:
+    """Construct a :class:`BrandModelFilters` from flat scalar / list args.
+
+    The brand-model dashboard helpers accept a 7-axis
+    :class:`BrandModelFilters` Pydantic model. We expose flat arguments
+    on the tool surface so the LLM can fill them naturally (Pydantic AI
+    handles nested-model schema generation, but flat scalars are easier
+    for the model to reason about and for our tests to exercise).
+
+    The ``modelis`` arg is named to avoid the Python builtin ``model``
+    clash that the brand-model dashboard's HTTP query parameter
+    intentionally accepts; the underlying field on
+    :class:`BrandModelFilters` is ``model``.
+
+    Returns ``None`` when every axis is empty so the helper takes the
+    no-filter fast path (mirrors the design.md "no filter -> byte-
+    identical SQL to the legacy aggregate" invariant).
+    """
+    from app.modules.vehicles.filters import BrandModelFilters
+
+    has_axis = any(
+        (
+            marke,
+            modelis,
+            year_from is not None,
+            year_to is not None,
+            region,
+            fuel,
+            owner_type,
+        )
+    )
+    if not has_axis:
+        return None
+    return BrandModelFilters(
+        snapshot_date=snapshot_date,
+        brand=list(marke) if marke else [],
+        model=list(modelis) if modelis else [],
+        year_from=year_from,
+        year_to=year_to,
+        region=list(region) if region else [],
+        fuel=list(fuel) if fuel else [],
+        owner_type=list(owner_type) if owner_type else [],
+    )
+
+
+# ---------------------------------------------------------------------------
+# Tool 1 — get_total
+# ---------------------------------------------------------------------------
+
+
+async def get_total(
+    ctx: RunContext[ChatToolDeps],
+    snapshot_date: date | None = None,
+) -> Any:
+    """Return total / active / deregistered vehicle counts for the snapshot.
+
+    Use this for fleet-size questions like "How big is the Lithuanian
+    fleet?" or "How many active vehicles are there?". Omit
+    ``snapshot_date`` to use the most recent snapshot.
+    """
+    from app.modules.vehicles.schemas import StatsTotal
+    from app.modules.vehicles.stats import stats_total
+
+    resolved = await _resolve_or_today(ctx.deps.session, snapshot_date)
+    counts = await stats_total(ctx.deps.session, resolved)
+    return StatsTotal(
+        snapshot_date=resolved,
+        total_active=counts["total_active"],
+        total_deregistered=counts["total_deregistered"],
+        total=counts["total"],
+    )
+
+
+# ---------------------------------------------------------------------------
+# Tool 2 — get_top_brands
+# ---------------------------------------------------------------------------
+
+
+async def get_top_brands(
+    ctx: RunContext[ChatToolDeps],
+    snapshot_date: date | None = None,
+    marke: list[str] | None = None,
+    year_from: int | None = None,
+    year_to: int | None = None,
+    region: list[str] | None = None,
+    fuel: list[str] | None = None,
+    owner_type: list[str] | None = None,
+) -> ChartSpec:
+    """Return the top brands in the fleet as a bar chart, optionally narrowed
+    by brand / production-year range / region / fuel / owner type.
+
+    Use this for "Top brands in Kaunas" / "Most popular makes" /
+    "BMW vs AUDI registrations" style questions. The chart shows up to
+    20 distinct brands plus an ``Other`` roll-up. Omit ``snapshot_date``
+    to use the most recent snapshot.
+    """
+    from app.modules.vehicles.stats import stats_top_brands
+
+    resolved = await _resolve_or_today(ctx.deps.session, snapshot_date)
+    filters = _build_brand_model_filters(
+        snapshot_date=resolved,
+        marke=marke,
+        year_from=year_from,
+        year_to=year_to,
+        region=region,
+        fuel=fuel,
+        owner_type=owner_type,
+    )
+    rows = await stats_top_brands(ctx.deps.session, resolved, filters)
+    return ChartSpec(
+        type="bar",
+        title="Top brands by registration count",
+        data=[{"brand": row["brand"], "count": row["count"]} for row in rows],
+        x_key="brand",
+        y_keys=["count"],
+        x_label="Brand",
+        y_label="Registrations",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Tool 3 — get_top_models
+# ---------------------------------------------------------------------------
+
+
+async def get_top_models(
+    ctx: RunContext[ChatToolDeps],
+    snapshot_date: date | None = None,
+    marke: list[str] | None = None,
+    modelis: list[str] | None = None,
+    year_from: int | None = None,
+    year_to: int | None = None,
+    region: list[str] | None = None,
+    fuel: list[str] | None = None,
+    owner_type: list[str] | None = None,
+) -> ChartSpec:
+    """Return the top (brand, model) pairs as a bar chart, optionally narrowed
+    by brand / model / year range / region / fuel / owner type.
+
+    Use this for "Top BMW models" / "Most common cars in Vilnius" /
+    "Most popular electric models" style questions. Up to 15 distinct
+    pairs plus an ``Other`` roll-up. Omit ``snapshot_date`` to use the
+    most recent snapshot.
+    """
+    from app.modules.vehicles.stats import stats_top_models
+
+    resolved = await _resolve_or_today(ctx.deps.session, snapshot_date)
+    filters = _build_brand_model_filters(
+        snapshot_date=resolved,
+        marke=marke,
+        modelis=modelis,
+        year_from=year_from,
+        year_to=year_to,
+        region=region,
+        fuel=fuel,
+        owner_type=owner_type,
+    )
+    rows = await stats_top_models(ctx.deps.session, resolved, filters)
+    return ChartSpec(
+        type="bar",
+        title="Top models by registration count",
+        data=[
+            {"brand": row["brand"], "model": row["model"], "count": row["count"]}
+            for row in rows
+        ],
+        x_key="model",
+        y_keys=["count"],
+        x_label="Model",
+        y_label="Registrations",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Tool 4 — get_by_year
+# ---------------------------------------------------------------------------
+
+
+async def get_by_year(
+    ctx: RunContext[ChatToolDeps],
+    snapshot_date: date | None = None,
+    marke: list[str] | None = None,
+    modelis: list[str] | None = None,
+    region: list[str] | None = None,
+    fuel: list[str] | None = None,
+    owner_type: list[str] | None = None,
+) -> ChartSpec:
+    """Return registrations bucketed by production year as a bar chart,
+    optionally narrowed by brand / model / region / fuel / owner type.
+
+    Use this for "Registrations by production year" / "Age distribution
+    of BMWs" / "How old are the cars in Kaunas?" style questions. The
+    chart has a fixed 31-bucket layout: 30 individual recent years plus
+    a ``>30 yrs`` catch-all. Omit ``snapshot_date`` to use the most
+    recent snapshot.
+    """
+    from app.modules.vehicles.stats import stats_by_year
+
+    resolved = await _resolve_or_today(ctx.deps.session, snapshot_date)
+    filters = _build_brand_model_filters(
+        snapshot_date=resolved,
+        marke=marke,
+        modelis=modelis,
+        region=region,
+        fuel=fuel,
+        owner_type=owner_type,
+    )
+    rows = await stats_by_year(ctx.deps.session, resolved, filters)
+    return ChartSpec(
+        type="bar",
+        title="Registrations by production year",
+        data=[{"year_bucket": row["year_bucket"], "count": row["count"]} for row in rows],
+        x_key="year_bucket",
+        y_keys=["count"],
+        x_label="Production year",
+        y_label="Registrations",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Tool 5 — get_by_region
+# ---------------------------------------------------------------------------
+
+
+async def get_by_region(
+    ctx: RunContext[ChatToolDeps],
+    snapshot_date: date | None = None,
+    granularity: str = "county",
+) -> ChartSpec:
+    """Return per-region registration counts as a bar chart, with a
+    ``county`` (10 apskritis buckets) or ``municipality`` (60 savivaldybe
+    buckets) granularity.
+
+    Use this for "Vehicles per county" / "Top regions by fleet size" /
+    "Where are most cars registered?" style questions. NULL-region rows
+    fall into a single ``Unknown`` bucket. Omit ``snapshot_date`` to use
+    the most recent snapshot.
+    """
+    from app.modules.vehicles.regional import stats_by_region
+
+    resolved = await _resolve_or_today(ctx.deps.session, snapshot_date)
+    rows = await stats_by_region(ctx.deps.session, resolved, granularity=granularity)
+    return ChartSpec(
+        type="bar",
+        title=f"Registrations by {granularity}",
+        data=[
+            {
+                "region_code": row["region_code"],
+                "count": row["count"],
+            }
+            for row in rows
+        ],
+        x_key="region_code",
+        y_keys=["count"],
+        x_label=("County" if granularity == "county" else "Municipality"),
+        y_label="Registrations",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Tool 6 — get_by_fuel_detail
+# ---------------------------------------------------------------------------
+
+
+async def get_by_fuel_detail(
+    ctx: RunContext[ChatToolDeps],
+    snapshot_date: date | None = None,
+) -> ChartSpec:
+    """Return the fuel-code distribution across the active fleet as a bar
+    chart (one bar per ``DEGALAI`` lookup code, sorted by count desc).
+
+    Use this for "Fuel breakdown" / "Diesel vs petrol counts" / "How
+    many electric cars are there?" style questions. Surfaces every
+    distinct fuel code (no top-N truncation); NULL-fuel rows fall into
+    a single ``Unknown`` bucket. Omit ``snapshot_date`` to use the most
+    recent snapshot.
+    """
+    from app.modules.vehicles.stats import stats_by_fuel_detail
+
+    resolved = await _resolve_or_today(ctx.deps.session, snapshot_date)
+    rows = await stats_by_fuel_detail(ctx.deps.session, resolved)
+    return ChartSpec(
+        type="bar",
+        title="Vehicles by fuel type",
+        data=[
+            {"degalai_code": row["degalai_code"], "count": row["count"]} for row in rows
+        ],
+        x_key="degalai_code",
+        y_keys=["count"],
+        x_label="Fuel",
+        y_label="Vehicles",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Tool 7 — get_ev_adoption_by_year
+# ---------------------------------------------------------------------------
+
+
+async def get_ev_adoption_by_year(
+    ctx: RunContext[ChatToolDeps],
+    snapshot_date: date | None = None,
+) -> ChartSpec:
+    """Return BEV and Hybrid registration counts per production year as a
+    multi-series line chart over the most-recent 15-year window.
+
+    Use this for "EV adoption per year" / "Hybrid vs electric trend" /
+    "Are people buying more electric cars?" style questions. Two series:
+    ``bev_count`` (battery-electric) and ``hybrid_count`` (any hybrid
+    powertrain). Leading zero years are trimmed. Omit ``snapshot_date``
+    to use the most recent snapshot.
+    """
+    from app.modules.vehicles.stats import stats_ev_adoption_by_year
+
+    resolved = await _resolve_or_today(ctx.deps.session, snapshot_date)
+    rows = await stats_ev_adoption_by_year(ctx.deps.session, resolved)
+    return ChartSpec(
+        type="line",
+        title="EV and hybrid adoption per year",
+        data=[
+            {
+                "year": row["year"],
+                "bev_count": row["bev_count"],
+                "hybrid_count": row["hybrid_count"],
+            }
+            for row in rows
+        ],
+        x_key="year",
+        y_keys=["bev_count", "hybrid_count"],
+        x_label="Production year",
+        y_label="Registrations",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Tool 8 — get_age_mileage_matrix
+# ---------------------------------------------------------------------------
+
+
+async def get_age_mileage_matrix(
+    ctx: RunContext[ChatToolDeps],
+    snapshot_date: date | None = None,
+) -> AgeMileageMatrix:
+    """Return the 7x6 age x mileage matrix for the snapshot — 42 cells of
+    ``(age_bucket, mileage_bucket, count)`` triples.
+
+    Use this for "How does mileage relate to age?" / "Where do high
+    mileage cars cluster?" / "Age vs km" style questions. Rows where
+    mileage is unknown are excluded. Returns a typed Pydantic envelope
+    (NOT a chart) — the chat answer summarises the cells textually
+    because a 7x6 cross-tab has no clean line/bar mapping. Omit
+    ``snapshot_date`` to use the most recent snapshot.
+    """
+    from app.modules.vehicles.stats import stats_age_mileage_matrix
+
+    resolved = await _resolve_or_today(ctx.deps.session, snapshot_date)
+    rows = await stats_age_mileage_matrix(ctx.deps.session, resolved)
+    cells = [
+        AgeMileageMatrixCell(
+            age_bucket=row["age_bucket"],
+            mileage_bucket=row["mileage_bucket"],
+            count=row["count"],
+        )
+        for row in rows
+    ]
+    return AgeMileageMatrix(snapshot_date=resolved, cells=cells)
+
+
+# ---------------------------------------------------------------------------
+# Tool 9 — get_origin_bloc_breakdown
+# ---------------------------------------------------------------------------
+
+
+async def get_origin_bloc_breakdown(
+    ctx: RunContext[ChatToolDeps],
+    snapshot_date: date | None = None,
+) -> ChartSpec:
+    """Return the four-bucket geopolitical origin breakdown
+    (Domestic / EU / Non-EU / Unknown) as a pie chart.
+
+    Use this for "Domestic vs EU vs non-EU" / "Where do our cars come
+    from?" / "Lithuanian-origin share" style questions. Always returns
+    exactly four slices in fixed order; an empty bucket appears with
+    ``count=0``. Omit ``snapshot_date`` to use the most recent
+    snapshot.
+    """
+    from app.modules.vehicles.services import stats_origin_bloc_breakdown
+
+    resolved = await _resolve_or_today(ctx.deps.session, snapshot_date)
+    envelope = await stats_origin_bloc_breakdown(ctx.deps.session, resolved)
+    return ChartSpec(
+        type="pie",
+        title="Vehicles by geopolitical origin",
+        data=[{"bloc": item.bloc, "count": item.count} for item in envelope.items],
+        x_key="bloc",
+        y_keys=["count"],
+        x_label="Origin bloc",
+        y_label="Vehicles",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Tool 10 — get_by_origin
+# ---------------------------------------------------------------------------
+
+
+async def get_by_origin(
+    ctx: RunContext[ChatToolDeps],
+    snapshot_date: date | None = None,
+) -> ChartSpec:
+    """Return the top origin countries as a bar chart — top 15
+    ``KILMES_SALIS`` codes plus an ``Other`` roll-up plus an
+    ``Unknown`` bucket.
+
+    Use this for "Top origin countries" / "Where are most imports
+    from?" / "How many cars come from Germany?" style questions.
+    Sorted by count desc; ``Other`` and ``Unknown`` always appear last
+    (when present). Omit ``snapshot_date`` to use the most recent
+    snapshot.
+    """
+    from app.modules.vehicles.services import stats_by_origin
+
+    resolved = await _resolve_or_today(ctx.deps.session, snapshot_date)
+    envelope = await stats_by_origin(ctx.deps.session, resolved)
+    return ChartSpec(
+        type="bar",
+        title="Vehicles by origin country",
+        data=[
+            {
+                "kilmes_salis_code": item.kilmes_salis_code,
+                "count": item.count,
+            }
+            for item in envelope.items
+        ],
+        x_key="kilmes_salis_code",
+        y_keys=["count"],
+        x_label="Origin country",
+        y_label="Vehicles",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Registry factory — T04's :class:`Agent` constructor consumes this
+# ---------------------------------------------------------------------------
+
+
+def build_tools() -> list[Tool[ChatToolDeps]]:
+    """Build the 10 :class:`pydantic_ai.Tool` instances for the chat agent.
+
+    T04's :func:`agent.build_agent` calls this when constructing the
+    Pydantic AI :class:`Agent` so every tool registered with the agent
+    has the same docstring / arg schema / wrapping that this module
+    exposes individually for direct unit testing.
+
+    Pydantic AI infers the LLM-visible schema (name, description,
+    JSON-arg shape) from each function's signature + docstring; we do
+    NOT pass explicit ``name=`` / ``description=`` overrides so the
+    docstring stays the single source of truth.
+    """
+
+    return [
+        Tool(get_total),
+        Tool(get_top_brands),
+        Tool(get_top_models),
+        Tool(get_by_year),
+        Tool(get_by_region),
+        Tool(get_by_fuel_detail),
+        Tool(get_ev_adoption_by_year),
+        Tool(get_age_mileage_matrix),
+        Tool(get_origin_bloc_breakdown),
+        Tool(get_by_origin),
+    ]
+
+
+__all__ = [
+    "AgeMileageMatrix",
+    "AgeMileageMatrixCell",
+    "ChatToolDeps",
+    "build_tools",
+    "get_age_mileage_matrix",
+    "get_by_fuel_detail",
+    "get_by_origin",
+    "get_by_region",
+    "get_by_year",
+    "get_ev_adoption_by_year",
+    "get_origin_bloc_breakdown",
+    "get_top_brands",
+    "get_top_models",
+    "get_total",
+]

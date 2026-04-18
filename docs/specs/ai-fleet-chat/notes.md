@@ -269,3 +269,168 @@ Success: no issues found in 2 source files
 - **Attempt 1 — succeeded.** Single pass. RED on import (empty
   placeholder), GREEN on first implementation. One ruff UP007 +
   format pass needed; no test changes.
+
+## T03 notes
+
+### What I did
+
+- Implemented 10 Pydantic AI tool wrappers in
+  `app/modules/chat/tools.py` per the design.md catalog: `get_total`,
+  `get_top_brands`, `get_top_models`, `get_by_year`, `get_by_region`,
+  `get_by_fuel_detail`, `get_ev_adoption_by_year`,
+  `get_age_mileage_matrix`, `get_origin_bloc_breakdown`,
+  `get_by_origin`. Each is an async function taking
+  `RunContext[ChatToolDeps]` + flat scalar / list-of-string args; tool
+  bodies delegate to the existing
+  `app.modules.vehicles.{services,stats,regional}` helpers verbatim
+  and either construct a `ChartSpec` (bar / line / pie tools) or
+  return a typed Pydantic envelope (`StatsTotal` for `get_total`,
+  `AgeMileageMatrix` for the matrix tool).
+- `ChatToolDeps` is a `@dataclass(slots=True)` carrying a single
+  `session: AsyncSession`. T04's route handler builds one per request
+  and Pydantic AI threads it through every tool call via `ctx.deps`.
+- `build_tools() -> list[Tool[ChatToolDeps]]` is the registry factory
+  T04's agent constructor consumes. Each entry is a plain
+  `Tool(function)` — Pydantic AI infers name + description + arg
+  schema from the function's signature + docstring, so we do NOT
+  pass explicit overrides (docstring stays the SSoT).
+- `_resolve_or_today` wraps the existing
+  `services.resolve_snapshot_date(...)` and promotes the
+  empty-DB-`None` outcome to a `RuntimeError` so the agent's error
+  ladder (T04) maps it to a typed `error` frame rather than a
+  TypeError downstream. Every tool calls it before delegating.
+- `_build_brand_model_filters` builds a `BrandModelFilters` from the
+  flat scalar args exposed on tool surfaces (`marke`, `modelis`,
+  `region`, `fuel`, `owner_type`, `year_from`, `year_to`); returns
+  `None` when no axis is populated so the helpers take their
+  no-filter fast path. The arg name `modelis` (Lithuanian for
+  "model") avoids the Python builtin clash that the brand-model
+  HTTP route accepts as `model`; the underlying field is still
+  `model` on the filter object.
+- Wrote `backend/tests/chat/test_tools.py` with 20 tests across 12
+  test classes: `TestBuildTools` (4), `TestChatToolDeps` (1), one
+  `TestGet<Tool>` per tool (10 classes, 12 tests total — `get_total`
+  + `get_top_brands` each ship two tests for the
+  `snapshot_date=None` resolution path; `get_by_region` ships two
+  for the granularity dispatch), and one
+  `TestAggregateOnlyContract` test that scans every chart-shaped
+  tool's `data` rows for forbidden identity column keys. RED on
+  import (`build_tools` missing), GREEN on first implementation
+  pass after one ruff format pass.
+- Tests use the existing `async_db_session` testcontainers fixture
+  and ingest the 15-row `sample-brand-model.csv` (covering brands,
+  fuel codes, regions, production years, origin countries) — gives
+  every tool a realistic populated session in a single fixture.
+
+### Service-helper substitutions
+
+None of the 10 helpers exposed the exact `limit` or filter axis
+suggested by the planner's task brief; substitutions:
+
+- **`get_top_brands`**: brief said "Default limit 15", but
+  `stats.stats_top_brands` has a fixed `_TOP_BRANDS_LIMIT=20`
+  (top-20 + Other). Used the helper's fixed limit; tool docstring
+  documents "up to 20 distinct brands plus an Other roll-up". Did
+  NOT widen the helper (per task brief's "decline the tool addition
+  rather than widen the helper" rule).
+- **`get_top_models`**: same — helper has fixed `_TOP_MODELS_LIMIT=15`
+  (top-15 + Other). No widening.
+- **`get_by_region`**: TWO helpers exist with the same name —
+  `stats.stats_by_region` (filter-aware, county-only) and
+  `regional.stats_by_region` (granularity-aware, county OR
+  municipality). Used `regional.stats_by_region` per the design.md
+  catalog (the "one that takes `granularity`"); the brand-model
+  filter axes are NOT plumbed through. T04's system prompt should
+  hint that brand-model filters are only honored on the brand-model
+  / fuel / year tools, not the region tool.
+- **`get_by_fuel_detail`**: helper does NOT accept `BrandModelFilters`
+  (it's the dashboard-fuel-emissions endpoint, not a brand-model
+  one). Tool exposes only `snapshot_date`; no filter args.
+- **`get_total`**: helper returns a plain dict `{"total_active",
+  "total_deregistered", "total"}` — the tool wraps it in
+  `StatsTotal(snapshot_date=resolved, **counts)` so the LLM sees a
+  typed envelope.
+- **`get_origin_bloc_breakdown`** + **`get_by_origin`**: both
+  helpers return Pydantic envelope objects (`StatsOriginBlocBreakdown`
+  / `StatsByOrigin`) from `services.py`; the tools unwrap
+  `envelope.items` into plain dict rows before constructing the
+  `ChartSpec` so the chart `data` shape matches the other bar / pie
+  tools.
+
+### Decisions worth remembering
+
+- **`build_tools()` takes no args** (deviated from the planner's
+  recommended `build_tools(deps: ChatToolDeps)`). Pydantic AI's
+  pattern is that deps are passed at run time via
+  `agent.run(..., deps=deps)`, not baked into Tool instances. Tool
+  bodies access `ctx.deps.session` at call time. This matches the
+  Pydantic AI docs verbatim. T04's `build_agent()` will likely
+  wrap a TopLevel `Agent[ChatToolDeps, str](tools=build_tools())`.
+- **`from datetime import date` is module-scope, not under
+  `TYPE_CHECKING`** (with a `# noqa: TC003`). Pydantic AI's tool
+  schema generator calls `typing.get_type_hints(...)` at
+  `Tool(...)` construction time which evaluates the string
+  annotations; `date` MUST be runtime-resolvable. Hit a
+  `NameError: name 'date' is not defined` when I first tried the
+  TC003 fix. Same will likely apply to T04 if it adds new tools.
+- **Aggregate-only contract test** (`test_no_chart_data_carries_
+  raw_vehicle_identity_columns`) scans every chart tool's `data`
+  rows for forbidden keys (`pirm_reg_data_lt`, `rida`,
+  `vald_gim_dat_int`, `registration_date`, `vehicle_id`,
+  `row_hash`). Cheap regression guard if a future iteration adds a
+  tool that accidentally projects identity columns. The forbidden
+  list is non-exhaustive — adjust if/when a future tool family
+  introduces a new identity-leak axis.
+- **`@dataclass(slots=True)` on `ChatToolDeps`** so a typo on
+  `ctx.deps.session` (e.g. `ctx.deps.sessoin`) surfaces as
+  `AttributeError` immediately instead of growing a stray attr.
+
+### Accept verification
+
+```
+$ cd backend && uv run pytest tests/chat/test_tools.py -v
+...
+20 passed in 7.13s
+
+$ uv run ruff check app/modules/chat/tools.py tests/chat/test_tools.py
+All checks passed!
+
+$ uv run ruff format --check app/modules/chat/tools.py tests/chat/test_tools.py
+2 files already formatted
+
+$ uv run mypy app/modules/chat/tools.py tests/chat/test_tools.py
+Success: no issues found in 2 source files
+```
+
+### Followups for T04
+
+- **System prompt** must hint that brand-model filter axes
+  (`marke` / `modelis` / `year_from` / `year_to` / `region` /
+  `fuel` / `owner_type`) are only honored on `get_top_brands`,
+  `get_top_models`, `get_by_year` — NOT on `get_by_region`,
+  `get_by_fuel_detail`, `get_ev_adoption_by_year`,
+  `get_age_mileage_matrix`, `get_origin_*`, `get_by_origin`. If
+  the LLM hallucinates a filter on those it'll just get ignored;
+  the prompt should preempt that.
+- **Empty-DB error handling**: `_resolve_or_today` raises
+  `RuntimeError` when no snapshots exist. T04's error ladder
+  should map this to an `error` frame with a friendly code (e.g.
+  `code="no_snapshots_available"`). Mentioned here because the
+  tool body raises before reaching `agent.run_stream`'s
+  exception path; the route's wrapper needs to catch it.
+- **Logfire span attribution**: T04 wraps the per-turn body in
+  `logfire.span("chat.turn", ...)`. Tool calls inside that span
+  will already inherit it via Pydantic AI's instrumentation
+  (which the lib opts into automatically when Logfire is
+  installed) — should not need extra plumbing.
+- **`build_tools` is constant per process**; T04 can call it once
+  during `build_agent()` rather than per-request.
+
+### Attempts log
+
+- **Attempt 1 — succeeded.** Single pass. Tests RED on import,
+  GREEN after the first implementation. Two cleanup passes:
+  (a) ruff TC003 / RUF002 / E501 fixes + ruff format, (b)
+  reverting the `date`-into-TYPE_CHECKING change after a
+  Pydantic AI runtime `NameError`. No test changes between RED
+  and GREEN.
