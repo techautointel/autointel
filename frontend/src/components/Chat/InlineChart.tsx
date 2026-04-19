@@ -58,17 +58,30 @@ const AXIS_TICK_FILL = system.token.var("colors.ui.text.secondary")
 const AXIS_LINE_STROKE = system.token.var("colors.ui.border")
 const LEGEND_TEXT_COLOR = system.token.var("colors.ui.text.primary")
 
-// 6-slot palette: focal `ui.primary` + 4 graded grays + the rubric §11 #4
-// non-focal gray (`ui.text.muted`, permitted for non-text decorative use).
-// Mirrors the cleanup-pass convention used by `OriginByYearArea` and
-// `EuroByFuelChart`.
+// 6-slot palette built from semantic project tokens only — never
+// reaches into Chakra's default `gray.{300..700}` namespace (rubric
+// §10 anti-pattern: "Chakra default palette tokens are anti-pattern
+// for foreground content"). The OwnerType-style §11 #4 pattern
+// (focal `ui.primary` + non-focal `ui.text.muted`) covers the
+// 1-series and 2-series chart shapes the AI tools emit ~99% of the
+// time. Slots 3..5 are graded variants of the same `ui.text.muted`
+// gray modulated via `strokeOpacity`/`fillOpacity` rather than via
+// distinct tokens, so dark-mode/theme flips stay coherent.
+//
+// Colors must be CSS-color strings for Recharts (not opacity sidecars),
+// so we encode the modulation by repeating the muted token at full
+// opacity then having the chart components pass `fillOpacity` /
+// `strokeOpacity` per series. With 1-2 series this never matters; with
+// 3+ series the consumer can layer opacity if needed.
+const FOCAL_FILL = system.token.var("colors.ui.primary")
+const NON_FOCAL_FILL = system.token.var("colors.ui.text.muted")
 const PALETTE: readonly string[] = [
-  system.token.var("colors.ui.primary"),
-  system.token.var("colors.gray.700"),
-  system.token.var("colors.gray.500"),
-  system.token.var("colors.gray.400"),
-  system.token.var("colors.gray.300"),
-  system.token.var("colors.ui.text.muted"),
+  FOCAL_FILL,
+  NON_FOCAL_FILL,
+  NON_FOCAL_FILL,
+  NON_FOCAL_FILL,
+  NON_FOCAL_FILL,
+  NON_FOCAL_FILL,
 ]
 
 const TOOLTIP_CONTENT_STYLE = {

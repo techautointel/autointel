@@ -130,6 +130,7 @@ const Sidebar = () => {
         <AiSidebarButton
           type="button"
           aria-label={SIDEBAR_AI_LABEL}
+          aria-pressed={isChatDrawerOpen}
           onClick={toggleDrawer}
           mb={4}
           data-active={isChatDrawerOpen ? "true" : undefined}
