@@ -123,9 +123,15 @@ export function ChatDrawer() {
             bg="ui.surface"
             borderLeftWidth="1px"
             borderLeftColor="ui.border"
-            // Desktop-only fixed width per CLAUDE.md hard rule.
-            w="420px"
-            maxW="420px"
+            // UX feedback: chat needs the horizontal real estate to
+            // render multi-series charts + multi-paragraph reasoning
+            // trails comfortably. Pinned to 45vw with a 720px floor so
+            // the drawer stays usable on narrower desktop monitors.
+            // Project is desktop-only per CLAUDE.md hard rule, no
+            // mobile responsive variants.
+            w="45vw"
+            minW="720px"
+            maxW="45vw"
             display="flex"
             flexDirection="column"
             data-testid="chat-drawer-content"
@@ -269,6 +275,33 @@ interface MessageListProps {
 }
 
 function MessageList({ messages }: MessageListProps) {
+  // Auto-scroll to bottom whenever new content arrives — both for new
+  // messages (length grows) and for streaming text deltas (last
+  // message's content / charts / reasoning grows). The scroll signature
+  // is a cheap fingerprint of the full transcript size; it changes on
+  // every render that adds content, which is exactly when we want to
+  // scroll. Using a sentinel div + `scrollIntoView` (rather than
+  // setting `scrollTop` on the parent) gracefully no-ops in jsdom and
+  // works inside Chakra's `<Drawer.Body overflow="auto">` in the
+  // browser without us needing to forward a ref through the Drawer.
+  const endRef = useRef<HTMLDivElement | null>(null)
+  const scrollSignature = messages
+    .map((msg) => {
+      const reasoningLen = (msg.reasoning ?? []).reduce((acc, r) => acc + r.length, 0)
+      const chartsLen = (msg.charts ?? []).length
+      return `${msg.role}:${msg.content.length}:${reasoningLen}:${chartsLen}`
+    })
+    .join("|")
+
+  useEffect(() => {
+    // Guard for jsdom + older browsers without `scrollIntoView`.
+    // jsdom doesn't implement layout, so calling this in tests would
+    // throw; production browsers all have it.
+    if (typeof endRef.current?.scrollIntoView === "function") {
+      endRef.current.scrollIntoView({ behavior: "smooth", block: "end" })
+    }
+  }, [scrollSignature])
+
   return (
     <Flex direction="column" gap={3} data-testid="chat-message-list">
       {messages.map((msg, idx) =>
@@ -283,6 +316,7 @@ function MessageList({ messages }: MessageListProps) {
           />
         ),
       )}
+      <Box ref={endRef} aria-hidden="true" data-testid="chat-message-list-end" />
     </Flex>
   )
 }

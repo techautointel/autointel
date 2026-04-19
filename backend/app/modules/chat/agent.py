@@ -84,6 +84,25 @@ Rules you must follow on every turn:
    politely tell the user the requested filter is not supported on \
    that tool yet.
 
+   When you DO use the filter axes, the canonical vocabulary is: \
+
+   - `region` (county): one of `VIL` (Vilnius), `KAU` (Kaunas), \
+     `KLA` (Klaipėda), `ŠIA` (Šiauliai), `PAN` (Panevėžys), \
+     `ALY` (Alytus), `MAR` (Marijampolė), `TAU` (Tauragė), \
+     `TEL` (Telšiai), `UTE` (Utena). City names and county names \
+     ("Kauno apskritis") are normalised automatically — but prefer \
+     the 3-letter code for clarity.
+   - `fuel`: one of `Benzinas` (petrol), `Dyzelinas` (diesel), \
+     `Elektra` (electric), `Dujos` (gas/LPG), or hybrid combinations \
+     (e.g. `Benzinas / Elektra`). English keywords \
+     (`petrol`/`diesel`/`electric`/`hybrid`) are normalised.
+   - `owner_type`: `Fizinis` (private/individual) or \
+     `Juridinis` (corporate/business). English `private`/`corporate` \
+     are normalised.
+   - `marke` and `modelis`: exact registry strings, ALL UPPERCASE \
+     (e.g. `BMW`, `AUDI`, `VOLKSWAGEN`).
+   - `year_from` / `year_to`: production-year integers, inclusive.
+
 3. When a tool returns chart-shaped data (a `ChartSpec`), the chart \
    is rendered automatically inline in the chat. Do NOT re-describe \
    the chart's full data in prose. A one-sentence summary that \

@@ -537,27 +537,24 @@ describe("Sidebar — AI entry (ai-fleet-chat T09 / REQ-7)", () => {
     expect(iconMarker).not.toBeNull()
   })
 
-  it("places the AI entry at the bottom of the nav list, immediately above Settings", async () => {
+  it("places the AI entry at the top of the sidebar, above all nav links", async () => {
     const { router, queryClient } = buildRouter({ initialPath: "/" })
     const { container } = renderWithProviders(<RouterProvider router={router} />, { queryClient })
 
     await screen.findByRole("button", { name: "AI", ...ROLE_OPTS })
 
-    // Walk every focusable nav row in DOM order and project to its visible
-    // label. The order assertion is: every nav-list item BEFORE "AI" is a
-    // link, and the row immediately after "AI" is the Settings link.
+    // Cleanup pass — UX feedback "the button has to stand out": pulled
+    // the AI row OUT of the main nav VStack and pinned it as a
+    // gradient hero button at the top of the sidebar (above the
+    // navigation links, separated by a dashed divider).
     //
     // jsdom + Chakra's `display={{ base: 'none', md: 'flex' }}` collapses the
     // `<nav aria-label="Primary">` out of the accessibility tree at the
     // base breakpoint, so `getByRole("navigation", { hidden: true })` does
-    // not find it. Drop down to the DOM and query the `<nav>` element
-    // directly — this is a structural DOM-order assertion, not an a11y
-    // assertion (those live in the role-based tests above).
+    // not find it. Drop down to the DOM and query directly — this is a
+    // structural DOM-order assertion.
     const nav = container.querySelector('nav[aria-label="Primary"]')
     expect(nav).not.toBeNull()
-    // The `<a>` (links) and `<button>` (AI) entries are the only direct
-    // descendants we care about. Project them to a [label, kind] tuple
-    // walking DOM document order.
     const rows: Array<readonly [string, "link" | "button"]> = []
     nav!.querySelectorAll("a, button").forEach((el) => {
       const label = el.textContent?.trim() ?? ""
@@ -565,13 +562,14 @@ describe("Sidebar — AI entry (ai-fleet-chat T09 / REQ-7)", () => {
       rows.push([label, el.tagName.toLowerCase() === "a" ? "link" : "button"])
     })
 
-    const aiIdx = rows.findIndex(([label]) => label === "AI")
-    expect(aiIdx).toBeGreaterThanOrEqual(0)
-    // AI is exactly above Settings.
-    expect(rows[aiIdx + 1]).toEqual(["Settings", "link"])
+    // AI is the FIRST focusable row. Every other row is a `<Link>`.
+    expect(rows[0]).toEqual(["AI", "button"])
     // AI is the only "button"-kind nav row.
     const buttonRows = rows.filter(([, kind]) => kind === "button")
     expect(buttonRows).toEqual([["AI", "button"]])
+    // Settings is still in the list (didn't accidentally drop it during
+    // the restructure) — it's now somewhere AFTER AI in the link group.
+    expect(rows.some(([label]) => label === "Settings")).toBe(true)
   })
 
   it("clicking the AI entry calls useChatContext().toggleDrawer()", async () => {
@@ -590,16 +588,15 @@ describe("Sidebar — AI entry (ai-fleet-chat T09 / REQ-7)", () => {
     const { router, queryClient } = buildRouter({ initialPath: "/" })
     renderWithProviders(<RouterProvider router={router} />, { queryClient })
 
-    // Same active-state convention as Settings/Fleet Database: when the AI
-    // entry is "active" the inner Flex carries the semibold font-weight
-    // CSS variable. The AI row uses `isOpen` (chat drawer open) as its
-    // active-state predicate, NOT `currentPath === item.to`.
+    // Cleanup pass: the AI button is now a gradient hero button. Its
+    // label is ALWAYS semibold; active-state is signaled via the
+    // `data-active="true"` attribute, which a CSS rule on the button
+    // hooks into to paint the purple-200 glow ring. The data
+    // attribute is the canonical test signal — Chakra-emitted CSS
+    // class names + computed `box-shadow` aren't readable from
+    // jsdom inline styles.
     const aiButton = await screen.findByRole("button", { name: "AI", ...ROLE_OPTS })
-    const innerFlex = aiButton.firstElementChild as HTMLElement | null
-    expect(innerFlex).not.toBeNull()
-    expect(innerFlex).toHaveStyle({
-      fontWeight: "var(--chakra-font-weights-semibold)",
-    })
+    expect(aiButton.getAttribute("data-active")).toBe("true")
   })
 
   it("does NOT render the AI entry with active-state styling when `isOpen === false`", async () => {
@@ -608,11 +605,7 @@ describe("Sidebar — AI entry (ai-fleet-chat T09 / REQ-7)", () => {
     renderWithProviders(<RouterProvider router={router} />, { queryClient })
 
     const aiButton = await screen.findByRole("button", { name: "AI", ...ROLE_OPTS })
-    const innerFlex = aiButton.firstElementChild as HTMLElement | null
-    expect(innerFlex).not.toBeNull()
-    expect(innerFlex).not.toHaveStyle({
-      fontWeight: "var(--chakra-font-weights-semibold)",
-    })
+    expect(aiButton.getAttribute("data-active")).toBeNull()
   })
 
   it("uses the canonical SIDEBAR_AI_LABEL string from Chat/strings.ts (no hardcoded 'AI' literal)", async () => {

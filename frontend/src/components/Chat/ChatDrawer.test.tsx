@@ -87,6 +87,13 @@ class ResizeObserverPolyfill {
   disconnect() {}
 }
 
+// jsdom doesn't implement Element.prototype.scrollIntoView; the
+// `<MessageList>` auto-scroll calls it on every render. Keep a no-op
+// at the prototype level for every test so the call is harmless;
+// the auto-scroll describe block re-spies on its own copy when it
+// needs to assert call counts.
+const originalScrollIntoView = Element.prototype.scrollIntoView
+
 beforeEach(() => {
   originalResizeObserver = globalThis.ResizeObserver
   globalThis.ResizeObserver = ResizeObserverPolyfill as unknown as typeof globalThis.ResizeObserver
@@ -104,6 +111,7 @@ beforeEach(() => {
       toJSON() {},
     }
   }
+  Element.prototype.scrollIntoView = vi.fn() as unknown as typeof Element.prototype.scrollIntoView
 })
 
 afterEach(() => {
@@ -111,6 +119,7 @@ afterEach(() => {
     globalThis.ResizeObserver = originalResizeObserver
   }
   Element.prototype.getBoundingClientRect = originalGetBoundingClientRect
+  Element.prototype.scrollIntoView = originalScrollIntoView
   vi.restoreAllMocks()
 })
 
@@ -437,6 +446,67 @@ describe("<ChatDrawer> — error bubble + retry", () => {
 // ---------------------------------------------------------------------------
 // Clear conversation
 // ---------------------------------------------------------------------------
+
+describe("<ChatDrawer> — auto-scroll", () => {
+  // jsdom doesn't implement layout, so we spy on Element.prototype.scrollIntoView
+  // and assert it was invoked when content arrives. The sentinel
+  // `<div data-testid="chat-message-list-end" />` at the tail of MessageList
+  // is the element scrollIntoView is called on; we verify the sentinel
+  // exists and that scrollIntoView fires on initial mount + on subsequent
+  // content growth (streaming text deltas, new messages).
+
+  it("renders a tail sentinel and calls scrollIntoView on initial mount with messages", () => {
+    const scrollSpy = vi.fn()
+    Element.prototype.scrollIntoView = scrollSpy as unknown as typeof Element.prototype.scrollIntoView
+
+    renderDrawer({
+      isOpen: true,
+      messages: [
+        { role: "user", content: "Hi" },
+        { role: "assistant", content: "Hello." },
+      ],
+    })
+
+    // Sentinel mounted as last child of the message list.
+    const sentinel = screen.getByTestId("chat-message-list-end")
+    expect(sentinel).toBeInTheDocument()
+    // scrollIntoView fired on initial render — at least once.
+    expect(scrollSpy).toHaveBeenCalled()
+  })
+
+  it("calls scrollIntoView again when streaming text grows the last assistant message", () => {
+    const scrollSpy = vi.fn()
+    Element.prototype.scrollIntoView = scrollSpy as unknown as typeof Element.prototype.scrollIntoView
+
+    const ctx1 = buildContextValue({
+      isOpen: true,
+      messages: [
+        { role: "user", content: "Hi" },
+        { role: "assistant", content: "Partial" },
+      ],
+    })
+    const spy = vi.spyOn(ChatContextModule, "useChatContext").mockReturnValue(ctx1)
+    const { rerender } = renderWithProviders(<ChatDrawer />)
+
+    const callsAfterInitial = scrollSpy.mock.calls.length
+    expect(callsAfterInitial).toBeGreaterThan(0)
+
+    // Simulate a text-delta arriving — swap the mocked context for the
+    // grown-content state and re-render.
+    spy.mockReturnValue(
+      buildContextValue({
+        isOpen: true,
+        messages: [
+          { role: "user", content: "Hi" },
+          { role: "assistant", content: "Partial-then-completed." },
+        ],
+      }),
+    )
+    rerender(<ChatDrawer />)
+
+    expect(scrollSpy.mock.calls.length).toBeGreaterThan(callsAfterInitial)
+  })
+})
 
 describe("<ChatDrawer> — clear conversation", () => {
   it("clicking Clear calls `clearConversation`", () => {

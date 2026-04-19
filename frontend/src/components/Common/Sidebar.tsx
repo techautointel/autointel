@@ -23,14 +23,10 @@ interface NavItem {
 }
 
 // Order matters: the visual layout of the sidebar mirrors this array.
-// The "AI" row (T09) is intentionally NOT a member of this list — it's
-// rendered as a sibling sub-block below the loop because:
-//   - It does not navigate (no `to` route).
-//   - Its active-state predicate is `isOpen` from `ChatContext`, not
-//     `currentPath === item.to`.
-// Inlining it as a special-case branch inside the iteration would couple
-// two unrelated active-state predicates; the sibling-block model keeps
-// each predicate scoped to its own JSX.
+// The "AI" row is intentionally NOT a member of this list — it lives in
+// its own pinned-to-top sibling block above the navigation, with an
+// AI-themed purple→pink gradient so it reads as the platform's hero
+// action rather than a sibling navigation item.
 const navItems: NavItem[] = [
   { label: "Fleet Overview", icon: FiHome, to: "/" },
   { label: "Fleet Database", icon: FiDatabase, to: "/fleet/explore" },
@@ -43,27 +39,38 @@ const navItems: NavItem[] = [
   { label: "Settings", icon: FiSettings, to: "/settings" },
 ]
 
-// Index of the "Settings" entry — the AI sibling row renders directly
-// before it so the visual order is `… Analytics → AI → Settings`.
-const SETTINGS_INDEX = navItems.findIndex((i) => i.to === "/settings")
-
-// `chakra("button", ...)` factory for the AI nav row — gives us a real
-// `<button type="button">` (so the test's `tagName !== "a"` assertion
-// holds and the row participates in the keyboard-tab order) while keeping
-// the same hover / focus-visible affordances as the other nav links. The
-// per-instance `bg` / `color` / `fontWeight` (active-state) are passed as
-// inline style props on the inner Flex, mirroring the link rows.
+// `chakra("button", ...)` factory for the AI hero button — gives us a
+// real `<button type="button">` (so the test's `tagName !== "a"`
+// assertion holds and the row participates in keyboard-tab order)
+// while keeping a custom AI-themed gradient identity.
+//
+// Gradient palette is the de-facto "AI" convention used across modern
+// developer tooling (v0, Cursor, Linear AI, etc.) — Chakra's default
+// `purple.500` → `pink.500` reads as "AI" at a glance without needing
+// a custom theme token. White foreground is mandatory for AA contrast
+// against the saturated gradient.
 const AiSidebarButton = chakra("button", {
   base: {
     width: "100%",
     textAlign: "left",
-    background: "transparent",
     border: "none",
     padding: 0,
     cursor: "pointer",
+    borderRadius: "lg",
+    background:
+      "linear-gradient(135deg, var(--chakra-colors-purple-500) 0%, var(--chakra-colors-pink-500) 100%)",
+    color: "white",
+    boxShadow: "sm",
+    transition: "all 0.2s",
+    _hover: {
+      background:
+        "linear-gradient(135deg, var(--chakra-colors-purple-600) 0%, var(--chakra-colors-pink-600) 100%)",
+      boxShadow: "md",
+      transform: "translateY(-1px)",
+    },
     _focusVisible: {
       outline: "2px solid",
-      outlineColor: "ui.primary",
+      outlineColor: "purple.300",
       outlineOffset: "2px",
     },
   },
@@ -72,7 +79,7 @@ const AiSidebarButton = chakra("button", {
 const Sidebar = () => {
   const routerState = useRouterState()
   const currentPath = routerState.location.pathname
-  // T09: the AI row toggles the chat drawer's `isOpen` state. We read the
+  // The AI row toggles the chat drawer's `isOpen` state. We read the
   // context via the non-strict `useOptionalChatContext()` so the Sidebar
   // can render outside a `<ChatProvider>` — the strict variant would
   // throw and break every legacy synthetic-router integration test that
@@ -113,11 +120,43 @@ const Sidebar = () => {
           />
         </Box>
 
-        {/* Navigation */}
+        {/* AI hero button — pinned above the main navigation, separated
+            from it by a dotted divider + bottom spacing. Uses the
+            project's de-facto AI gradient (purple→pink) with white
+            foreground for AA contrast. The active-state glow ring
+            (`isOpen`) makes the open-state legible without changing
+            the gradient (so the AI button reads as "AI" first,
+            "active" second). */}
+        <AiSidebarButton
+          type="button"
+          aria-label={SIDEBAR_AI_LABEL}
+          onClick={toggleDrawer}
+          mb={4}
+          data-active={isChatDrawerOpen ? "true" : undefined}
+          css={{
+            "&[data-active='true']": {
+              boxShadow: "0 0 0 3px var(--chakra-colors-purple-200)",
+            },
+          }}
+        >
+          <Flex align="center" gap={3} px={4} py={3}>
+            <Box as="span" data-icon="FiZap" display="inline-flex">
+              <FiZap size={18} />
+            </Box>
+            <Text fontSize="sm" fontWeight="semibold" letterSpacing="wide">
+              {SIDEBAR_AI_LABEL}
+            </Text>
+          </Flex>
+        </AiSidebarButton>
+
+        {/* Divider between AI and main nav. */}
+        <Box borderTop="1px dashed" borderColor="ui.border" mb={4} />
+
+        {/* Main navigation */}
         <VStack align="stretch" gap={1}>
-          {navItems.map((item, idx) => {
+          {navItems.map((item) => {
             const isActive = currentPath === item.to
-            const linkRow = (
+            return (
               <Link key={item.to} to={item.to} style={{ textDecoration: "none" }}>
                 <Flex
                   align="center"
@@ -136,40 +175,6 @@ const Sidebar = () => {
                 </Flex>
               </Link>
             )
-
-            // Render the AI sibling row immediately before the Settings
-            // entry so the visual order is `… Analytics → AI → Settings`.
-            if (idx === SETTINGS_INDEX) {
-              return (
-                <Box key="__ai-and-settings__" display="contents">
-                  <AiSidebarButton
-                    type="button"
-                    aria-label={SIDEBAR_AI_LABEL}
-                    onClick={toggleDrawer}
-                  >
-                    <Flex
-                      align="center"
-                      gap={3}
-                      px={4}
-                      py={3}
-                      borderRadius="lg"
-                      bg={isChatDrawerOpen ? "blue.50" : "transparent"}
-                      color={isChatDrawerOpen ? "ui.primary" : "ui.text.secondary"}
-                      fontWeight={isChatDrawerOpen ? "semibold" : "normal"}
-                      _hover={{ bg: isChatDrawerOpen ? "blue.50" : "gray.50" }}
-                      transition="all 0.2s"
-                    >
-                      <Box as="span" data-icon="FiZap" display="inline-flex">
-                        <FiZap size={18} />
-                      </Box>
-                      <Text fontSize="sm">{SIDEBAR_AI_LABEL}</Text>
-                    </Flex>
-                  </AiSidebarButton>
-                  {linkRow}
-                </Box>
-              )
-            }
-            return linkRow
           })}
         </VStack>
       </Flex>

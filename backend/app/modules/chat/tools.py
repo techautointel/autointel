@@ -152,6 +152,152 @@ async def _resolve_or_today(
     return resolved
 
 
+# ---------------------------------------------------------------------------
+# Filter-value normalisers — defensive layer between the LLM and the
+# strict 3-letter-code / Lithuanian-label vocabulary the SQL filters
+# expect. Without this, follow-up questions like "narrow to Kaunas" or
+# "electric only" silently match zero rows because the LLM passes the
+# user's natural-language phrasing instead of the canonical code (the
+# T11 smoke surfaced this on "How many BMWs in Kaunas region?" → LLM
+# sent `region="Kauno apskritis"` → 0 rows → "I cannot answer").
+# ---------------------------------------------------------------------------
+
+# 10 county codes (apskritis_code), mapped from common English /
+# Lithuanian phrasings the LLM might emit. Keys are lower-cased + ASCII-
+# folded; the normaliser does the same on incoming values before lookup.
+_REGION_ALIASES: dict[str, str] = {
+    # canonical codes (case-insensitive)
+    "vil": "VIL",
+    "kau": "KAU",
+    "kla": "KLA",
+    "sia": "ŠIA",
+    "pan": "PAN",
+    "aly": "ALY",
+    "mar": "MAR",
+    "tau": "TAU",
+    "tel": "TEL",
+    "ute": "UTE",
+    # English city / region names
+    "vilnius": "VIL",
+    "kaunas": "KAU",
+    "klaipeda": "KLA",
+    "siauliai": "ŠIA",
+    "panevezys": "PAN",
+    "alytus": "ALY",
+    "marijampole": "MAR",
+    "taurage": "TAU",
+    "telsiai": "TEL",
+    "utena": "UTE",
+    # Lithuanian county names ("Kauno apskritis" → KAU; the LLM tends
+    # to copy the user's phrasing, so cover both bare and -as suffixed)
+    "vilniaus": "VIL",
+    "vilniaus apskritis": "VIL",
+    "kauno": "KAU",
+    "kauno apskritis": "KAU",
+    "klaipedos": "KLA",
+    "klaipedos apskritis": "KLA",
+    "siauliu": "ŠIA",
+    "siauliu apskritis": "ŠIA",
+    "panevezio": "PAN",
+    "panevezio apskritis": "PAN",
+    "alytaus": "ALY",
+    "alytaus apskritis": "ALY",
+    "marijampoles": "MAR",
+    "marijampoles apskritis": "MAR",
+    "taurages": "TAU",
+    "taurages apskritis": "TAU",
+    "telsiu": "TEL",
+    "telsiu apskritis": "TEL",
+    "utenos": "UTE",
+    "utenos apskritis": "UTE",
+}
+
+# Fuel codes (degalai_code) are Lithuanian labels; the LLM almost
+# always sees English input. Map the obvious English keywords +
+# the canonical Lithuanian forms back to the canonical labels.
+# Multi-fuel variants ("petrol/electric" hybrids) collapse to the
+# closest single canonical bucket; the chat answer mentions the
+# substitution if it matters.
+_FUEL_ALIASES: dict[str, str] = {
+    # canonical (Lithuanian)
+    "benzinas": "Benzinas",
+    "dyzelinas": "Dyzelinas",
+    "elektra": "Elektra",
+    "dujos": "Dujos",
+    # English keywords
+    "petrol": "Benzinas",
+    "gasoline": "Benzinas",
+    "gas": "Benzinas",
+    "diesel": "Dyzelinas",
+    "electric": "Elektra",
+    "ev": "Elektra",
+    "bev": "Elektra",
+    "lpg": "Dujos",
+    "cng": "Dujos",
+    # Common hybrid variants → map to the closest single bucket;
+    # the LLM should prefer `get_ev_adoption_by_year` for true
+    # hybrid trend questions anyway.
+    "hybrid": "Benzinas / Elektra",
+    "phev": "Benzinas / Elektra",
+    "petrol hybrid": "Benzinas / Elektra",
+    "diesel hybrid": "Dyzelinas / Elektra",
+}
+
+_OWNER_TYPE_ALIASES: dict[str, str] = {
+    "fizinis": "Fizinis",
+    "juridinis": "Juridinis",
+    "private": "Fizinis",
+    "personal": "Fizinis",
+    "individual": "Fizinis",
+    "corporate": "Juridinis",
+    "company": "Juridinis",
+    "business": "Juridinis",
+    "legal": "Juridinis",
+    "legal entity": "Juridinis",
+}
+
+
+def _ascii_fold(s: str) -> str:
+    """Lower-case + strip Lithuanian diacritics for alias lookup.
+
+    The LLM often emits "Šiauliai" / "Telšiai" / "Tauragė"; the alias
+    table is keyed without diacritics so a single lookup covers both
+    diacritic and ASCII-fold input. Pure ASCII helper — no `unicodedata`
+    import (we only need to handle the 9 LT diacritics in the lookup
+    table).
+    """
+    return (
+        s.lower()
+        .replace("ą", "a")
+        .replace("č", "c")
+        .replace("ę", "e")
+        .replace("ė", "e")
+        .replace("į", "i")
+        .replace("š", "s")
+        .replace("ų", "u")
+        .replace("ū", "u")
+        .replace("ž", "z")
+        .strip()
+    )
+
+
+def _normalize_codes(values: list[str] | None, table: dict[str, str]) -> list[str] | None:
+    """Apply an alias table to a list of LLM-supplied filter values.
+
+    Returns ``None`` for ``None`` (no-filter passthrough) and ``[]`` for
+    an empty list. Unknown values are passed through verbatim — the SQL
+    layer's ``EXISTS`` subquery will simply not match, which is the
+    correct behaviour (better than guessing wrong).
+    """
+    if values is None:
+        return None
+    out: list[str] = []
+    for v in values:
+        key = _ascii_fold(v)
+        out.append(table.get(key, v))
+    return out
+
+
 def _build_brand_model_filters(
     *,
     snapshot_date: date,
@@ -195,15 +341,22 @@ def _build_brand_model_filters(
     )
     if not has_axis:
         return None
+    # Normalise the LLM-supplied values to canonical codes / labels
+    # before constructing the strict Pydantic filter model. T11 smoke
+    # surfaced silent zero-result queries when the LLM passed
+    # natural-language phrasings instead of canonical 3-letter codes.
+    region_codes = _normalize_codes(region, _REGION_ALIASES) or []
+    fuel_codes = _normalize_codes(fuel, _FUEL_ALIASES) or []
+    owner_type_codes = _normalize_codes(owner_type, _OWNER_TYPE_ALIASES) or []
     return BrandModelFilters(
         snapshot_date=snapshot_date,
         brand=list(marke) if marke else [],
         model=list(modelis) if modelis else [],
         year_from=year_from,
         year_to=year_to,
-        region=list(region) if region else [],
-        fuel=list(fuel) if fuel else [],
-        owner_type=list(owner_type) if owner_type else [],
+        region=region_codes,
+        fuel=fuel_codes,
+        owner_type=owner_type_codes,
     )
 
 
@@ -254,9 +407,27 @@ async def get_top_brands(
     by brand / production-year range / region / fuel / owner type.
 
     Use this for "Top brands in Kaunas" / "Most popular makes" /
-    "BMW vs AUDI registrations" style questions. The chart shows up to
-    20 distinct brands plus an ``Other`` roll-up. Omit ``snapshot_date``
-    to use the most recent snapshot.
+    "BMW vs AUDI registrations" / "How many BMWs in Kaunas region?" style
+    questions.
+
+    Filter-arg vocabulary (synonyms are accepted — a normaliser maps
+    common English/Lithuanian phrasings to the canonical codes):
+    - ``marke``: brand names exactly as in the registry, UPPERCASE
+      (e.g. ``["BMW"]``, ``["AUDI", "VOLKSWAGEN"]``).
+    - ``region``: county codes (10): ``VIL`` (Vilnius), ``KAU`` (Kaunas),
+      ``KLA`` (Klaipėda), ``ŠIA`` (Šiauliai), ``PAN`` (Panevėžys),
+      ``ALY`` (Alytus), ``MAR`` (Marijampolė), ``TAU`` (Tauragė),
+      ``TEL`` (Telšiai), ``UTE`` (Utena). Pass either the 3-letter code
+      or the city / county name; the tool normalises.
+    - ``fuel``: ``Benzinas`` (petrol), ``Dyzelinas`` (diesel),
+      ``Elektra`` (electric/EV), ``Dujos`` (gas/LPG), or hybrid variants
+      (``Benzinas / Elektra``). English keywords accepted.
+    - ``owner_type``: ``Fizinis`` (private/individual) or ``Juridinis``
+      (corporate/business). English keywords accepted.
+    - ``year_from`` / ``year_to``: production-year integers (inclusive).
+
+    The chart shows up to 20 distinct brands plus an ``Other`` roll-up.
+    Omit ``snapshot_date`` to use the most recent snapshot.
     """
     from app.modules.vehicles.stats import stats_top_brands
 
@@ -303,8 +474,18 @@ async def get_top_models(
 
     Use this for "Top BMW models" / "Most common cars in Vilnius" /
     "Most popular electric models" style questions. Up to 15 distinct
-    pairs plus an ``Other`` roll-up. Omit ``snapshot_date`` to use the
-    most recent snapshot.
+    pairs plus an ``Other`` roll-up.
+
+    Filter-arg vocabulary — same canonical codes as ``get_top_brands``
+    (synonyms accepted; normaliser maps to canonical):
+    - ``marke``: brand names UPPERCASE (e.g. ``["BMW"]``).
+    - ``modelis``: model names UPPERCASE (e.g. ``["3 SERIES"]``).
+    - ``region``: county codes ``VIL/KAU/KLA/ŠIA/PAN/ALY/MAR/TAU/TEL/UTE``
+      or city/county names (Vilnius, Kauno apskritis, …).
+    - ``fuel``: ``Benzinas/Dyzelinas/Elektra/Dujos`` or English equivalents.
+    - ``owner_type``: ``Fizinis/Juridinis`` or ``private/corporate``.
+
+    Omit ``snapshot_date`` to use the most recent snapshot.
     """
     from app.modules.vehicles.stats import stats_top_models
 
@@ -354,8 +535,16 @@ async def get_by_year(
     Use this for "Registrations by production year" / "Age distribution
     of BMWs" / "How old are the cars in Kaunas?" style questions. The
     chart has a fixed 31-bucket layout: 30 individual recent years plus
-    a ``>30 yrs`` catch-all. Omit ``snapshot_date`` to use the most
-    recent snapshot.
+    a ``>30 yrs`` catch-all.
+
+    Filter-arg vocabulary — same canonical codes as ``get_top_brands``
+    (synonyms accepted; normaliser maps to canonical). Region accepts
+    3-letter codes ``VIL/KAU/KLA/ŠIA/PAN/ALY/MAR/TAU/TEL/UTE`` or city
+    names. Fuel accepts ``Benzinas/Dyzelinas/Elektra/Dujos`` or English
+    equivalents. Owner-type accepts ``Fizinis/Juridinis`` or
+    ``private/corporate``.
+
+    Omit ``snapshot_date`` to use the most recent snapshot.
     """
     from app.modules.vehicles.stats import stats_by_year
 

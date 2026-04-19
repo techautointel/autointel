@@ -71,6 +71,8 @@ from app.modules.vehicles.models import (  # noqa: F401 — registers tables
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from app.modules.vehicles.filters import BrandModelFilters
+
 
 _FIXTURE_PATH: Path = (
     Path(__file__).parent.parent / "vehicles" / "fixtures" / "sample-brand-model.csv"
@@ -268,6 +270,101 @@ class TestGetTopBrands:
 
         result = await get_top_brands(_make_ctx(populated_session), snapshot_date=None)
         assert len(result.data) == 10  # Fixture's 10 distinct brands.
+
+
+class TestFilterValueNormalisation:
+    """T11 follow-up: normaliser maps natural-language filter values
+    (e.g. ``region="Kauno apskritis"``, ``fuel="electric"``,
+    ``owner_type="corporate"``) to the canonical 3-letter codes /
+    Lithuanian labels the SQL filters expect. The T11 smoke surfaced
+    silent zero-result queries when the LLM passed un-normalised values.
+
+    These tests exercise ``_build_brand_model_filters`` directly (the
+    only entry point that builds a ``BrandModelFilters`` from
+    LLM-supplied args) so we don't need a populated session.
+    """
+
+    @staticmethod
+    def _build(
+        *,
+        marke: list[str] | None = None,
+        modelis: list[str] | None = None,
+        year_from: int | None = None,
+        year_to: int | None = None,
+        region: list[str] | None = None,
+        fuel: list[str] | None = None,
+        owner_type: list[str] | None = None,
+    ) -> BrandModelFilters | None:
+        from app.modules.chat.tools import _build_brand_model_filters
+
+        result = _build_brand_model_filters(
+            snapshot_date=_SNAPSHOT_DATE,
+            marke=marke,
+            modelis=modelis,
+            year_from=year_from,
+            year_to=year_to,
+            region=region,
+            fuel=fuel,
+            owner_type=owner_type,
+        )
+        # `_build_brand_model_filters` is typed `Any` to dodge a circular
+        # import in the production path; cast back here so callers get
+        # full attribute typing on `.region` / `.fuel` / `.owner_type`.
+        from typing import cast
+
+        return cast("BrandModelFilters | None", result)
+
+    def test_region_lithuanian_phrase_maps_to_three_letter_code(self) -> None:
+        f = self._build(region=["Kauno apskritis"])
+        assert f is not None
+        assert f.region == ["KAU"]
+
+    def test_region_english_city_name_maps_to_three_letter_code(self) -> None:
+        f = self._build(region=["Vilnius"])
+        assert f is not None
+        assert f.region == ["VIL"]
+
+    def test_region_already_canonical_passes_through(self) -> None:
+        f = self._build(region=["KAU", "VIL"])
+        assert f is not None
+        assert f.region == ["KAU", "VIL"]
+
+    def test_region_diacritic_maps_to_canonical(self) -> None:
+        # Šiauliai (Lithuanian) → ŠIA (canonical with diacritic)
+        f = self._build(region=["Šiauliai"])
+        assert f is not None
+        assert f.region == ["ŠIA"]
+
+    def test_region_unknown_value_passes_through_verbatim(self) -> None:
+        # Better to surface zero rows than silently coerce to a wrong
+        # county; the LLM gets a chance to retry with a better value.
+        f = self._build(region=["Atlantis"])
+        assert f is not None
+        assert f.region == ["Atlantis"]
+
+    def test_fuel_english_keyword_maps_to_lithuanian_label(self) -> None:
+        f = self._build(fuel=["electric"])
+        assert f is not None
+        assert f.fuel == ["Elektra"]
+
+    def test_fuel_diesel_maps_to_dyzelinas(self) -> None:
+        f = self._build(fuel=["diesel"])
+        assert f is not None
+        assert f.fuel == ["Dyzelinas"]
+
+    def test_owner_type_corporate_maps_to_juridinis(self) -> None:
+        f = self._build(owner_type=["corporate"])
+        assert f is not None
+        assert f.owner_type == ["Juridinis"]
+
+    def test_owner_type_private_maps_to_fizinis(self) -> None:
+        f = self._build(owner_type=["private"])
+        assert f is not None
+        assert f.owner_type == ["Fizinis"]
+
+    def test_no_filter_axis_returns_none(self) -> None:
+        # No-filter fast path preserved end-to-end.
+        assert self._build() is None
 
 
 @pytest.mark.asyncio
