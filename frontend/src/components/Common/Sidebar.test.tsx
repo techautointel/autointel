@@ -21,6 +21,7 @@ import {
 import { fireEvent, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+import { SIDEBAR_AI_LABEL } from "@/components/Chat/strings"
 import * as ChatContextModule from "@/contexts/ChatContext"
 import { renderWithProviders } from "@/test/renderWithProviders"
 
@@ -503,20 +504,21 @@ describe("Sidebar — Import Origins dashboard entry (dashboard-import-origins T
 })
 
 describe("Sidebar — AI entry (ai-fleet-chat T09 / REQ-7)", () => {
-  // T09 adds an "AI" row at the bottom of the sidebar (above Settings) that
+  // T09 adds an AI row at the bottom of the sidebar (above Settings) that
   // toggles the chat drawer's `isOpen` state. Unlike every other nav entry,
   // this row is NOT a `<Link>` — clicking it does not navigate; it calls
-  // `useChatContext().toggleDrawer()`. The frozen label `"AI"` is sourced
-  // from `Chat/strings.ts#SIDEBAR_AI_LABEL`.
+  // `useChatContext().toggleDrawer()`. The frozen label is sourced from
+  // `Chat/strings.ts#SIDEBAR_AI_LABEL` (current value: "AI Analytic"); tests
+  // import the const so any future relabel automatically flows through.
 
-  it("renders an AI entry as a button (not a link) with byte-exact label 'AI'", async () => {
+  it("renders an AI entry as a button (not a link) with the canonical SIDEBAR_AI_LABEL", async () => {
     const { router, queryClient } = buildRouter({ initialPath: "/" })
     renderWithProviders(<RouterProvider router={router} />, { queryClient })
 
     await screen.findByRole("link", { name: "Fleet Overview", ...ROLE_OPTS })
 
     // Byte-exact label assertion via getByRole.
-    const aiButton = screen.getByRole("button", { name: "AI", ...ROLE_OPTS })
+    const aiButton = screen.getByRole("button", { name: SIDEBAR_AI_LABEL, ...ROLE_OPTS })
     expect(aiButton).toBeInTheDocument()
     // Defensive: ensure no `<a href="...">` was emitted for the AI row —
     // clicking AI must not navigate.
@@ -528,11 +530,11 @@ describe("Sidebar — AI entry (ai-fleet-chat T09 / REQ-7)", () => {
     const { router, queryClient } = buildRouter({ initialPath: "/" })
     renderWithProviders(<RouterProvider router={router} />, { queryClient })
 
-    await screen.findByRole("button", { name: "AI", ...ROLE_OPTS })
+    await screen.findByRole("button", { name: SIDEBAR_AI_LABEL, ...ROLE_OPTS })
     // The icon is wrapped in a `data-icon="FiZap"` marker so tests can
     // identify it without depending on the `<svg>` internals from
     // `react-icons/fi`.
-    const aiButton = screen.getByRole("button", { name: "AI", ...ROLE_OPTS })
+    const aiButton = screen.getByRole("button", { name: SIDEBAR_AI_LABEL, ...ROLE_OPTS })
     const iconMarker = aiButton.querySelector('[data-icon="FiZap"]')
     expect(iconMarker).not.toBeNull()
   })
@@ -541,7 +543,7 @@ describe("Sidebar — AI entry (ai-fleet-chat T09 / REQ-7)", () => {
     const { router, queryClient } = buildRouter({ initialPath: "/" })
     const { container } = renderWithProviders(<RouterProvider router={router} />, { queryClient })
 
-    await screen.findByRole("button", { name: "AI", ...ROLE_OPTS })
+    await screen.findByRole("button", { name: SIDEBAR_AI_LABEL, ...ROLE_OPTS })
 
     // Cleanup pass — UX feedback "make the button at the bottom of the
     // sidebar": the AI row lives in its own pinned-to-bottom sibling
@@ -564,10 +566,10 @@ describe("Sidebar — AI entry (ai-fleet-chat T09 / REQ-7)", () => {
     })
 
     // AI is the LAST focusable row. Every other row is a `<Link>`.
-    expect(rows[rows.length - 1]).toEqual(["AI", "button"])
+    expect(rows[rows.length - 1]).toEqual([SIDEBAR_AI_LABEL, "button"])
     // AI is the only "button"-kind nav row.
     const buttonRows = rows.filter(([, kind]) => kind === "button")
-    expect(buttonRows).toEqual([["AI", "button"]])
+    expect(buttonRows).toEqual([[SIDEBAR_AI_LABEL, "button"]])
     // Settings is still in the list (didn't accidentally drop it during
     // the restructure) — it's now somewhere BEFORE AI in the link group.
     expect(rows.some(([label]) => label === "Settings")).toBe(true)
@@ -577,7 +579,7 @@ describe("Sidebar — AI entry (ai-fleet-chat T09 / REQ-7)", () => {
     const { router, queryClient } = buildRouter({ initialPath: "/" })
     renderWithProviders(<RouterProvider router={router} />, { queryClient })
 
-    const aiButton = await screen.findByRole("button", { name: "AI", ...ROLE_OPTS })
+    const aiButton = await screen.findByRole("button", { name: SIDEBAR_AI_LABEL, ...ROLE_OPTS })
     // The chevron is wrapped in a marker `<span data-icon="FiChevronRight">`
     // (same convention as the leading `FiZap` glyph). Asserting the marker
     // is more stable than asserting the SVG path/role.
@@ -590,7 +592,7 @@ describe("Sidebar — AI entry (ai-fleet-chat T09 / REQ-7)", () => {
     const { router, queryClient } = buildRouter({ initialPath: "/" })
     renderWithProviders(<RouterProvider router={router} />, { queryClient })
 
-    const aiButton = await screen.findByRole("button", { name: "AI", ...ROLE_OPTS })
+    const aiButton = await screen.findByRole("button", { name: SIDEBAR_AI_LABEL, ...ROLE_OPTS })
     fireEvent.click(aiButton)
 
     expect(ctx.toggleDrawer).toHaveBeenCalledTimes(1)
@@ -608,7 +610,7 @@ describe("Sidebar — AI entry (ai-fleet-chat T09 / REQ-7)", () => {
     // attribute is the canonical test signal — Chakra-emitted CSS
     // class names + computed `box-shadow` aren't readable from
     // jsdom inline styles.
-    const aiButton = await screen.findByRole("button", { name: "AI", ...ROLE_OPTS })
+    const aiButton = await screen.findByRole("button", { name: SIDEBAR_AI_LABEL, ...ROLE_OPTS })
     expect(aiButton.getAttribute("data-active")).toBe("true")
   })
 
@@ -617,11 +619,11 @@ describe("Sidebar — AI entry (ai-fleet-chat T09 / REQ-7)", () => {
     const { router, queryClient } = buildRouter({ initialPath: "/" })
     renderWithProviders(<RouterProvider router={router} />, { queryClient })
 
-    const aiButton = await screen.findByRole("button", { name: "AI", ...ROLE_OPTS })
+    const aiButton = await screen.findByRole("button", { name: SIDEBAR_AI_LABEL, ...ROLE_OPTS })
     expect(aiButton.getAttribute("data-active")).toBeNull()
   })
 
-  it("uses the canonical SIDEBAR_AI_LABEL string from Chat/strings.ts (no hardcoded 'AI' literal)", async () => {
+  it("uses the canonical SIDEBAR_AI_LABEL string from Chat/strings.ts (no hardcoded label literal)", async () => {
     // Source-level discipline: the canonical label lives in
     // `Chat/strings.ts` as `SIDEBAR_AI_LABEL`. The Sidebar must import +
     // use it rather than re-declare a parallel string. This guards against

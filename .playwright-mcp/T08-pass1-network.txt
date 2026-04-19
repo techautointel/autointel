@@ -1,9 +1,0 @@
-[GET] http://localhost:5173/api/v1/vehicles/snapshots/latest => [200] OK
-[GET] http://localhost:5173/api/v1/vehicles/stats/total => [200] OK
-[GET] http://localhost:5173/api/v1/vehicles/stats/by-category => [200] OK
-[GET] http://localhost:5173/api/v1/vehicles/stats/by-fuel => [200] OK
-[GET] http://localhost:5173/api/v1/vehicles/stats/by-owner-type => [200] OK
-[GET] http://localhost:5173/api/v1/vehicles/stats/by-county => [200] OK
-[GET] http://localhost:5173/api/v1/vehicles/stats/by-age => [200] OK
-[GET] http://localhost:5173/api/v1/vehicles/stats/by-powertrain => [200] OK
-[GET] http://localhost:5173/api/v1/vehicles/stats/by-emission-standard => [200] OK
