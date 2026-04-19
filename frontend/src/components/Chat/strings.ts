@@ -56,7 +56,7 @@ export const REASONING_TOGGLE_LABEL = "Thinking…" as const
  * `frontend/src/components/Common/Sidebar.tsx` (T09) as the byte-exact
  * label rendered for the AI row.
  */
-export const SIDEBAR_AI_LABEL = "AI Analytic" as const
+export const SIDEBAR_AI_LABEL = "Analytic" as const
 
 /**
  * Mapping from `ChatErrorCode` → user-facing heading. The wire-level

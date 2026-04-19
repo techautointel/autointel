@@ -10,13 +10,13 @@ import {
   FiHome,
   FiMap,
   FiSettings,
-  FiStar,
   FiTruck,
-  FiZap,
 } from "react-icons/fi"
 
 import { SIDEBAR_AI_LABEL } from "@/components/Chat/strings"
 import { useOptionalChatContext } from "@/contexts/ChatContext"
+
+import { AiLettermark, SparkleGlyph } from "./AiButtonIcons"
 
 interface NavItem {
   label: string
@@ -166,99 +166,18 @@ const Sidebar = () => {
             aria-pressed={isChatDrawerOpen}
             onClick={toggleDrawer}
             data-active={isChatDrawerOpen ? "true" : undefined}
-            position="relative"
-            overflow="hidden"
             css={{
               "&[data-active='true']": {
                 boxShadow: "0 0 0 3px var(--chakra-colors-purple-200)",
               },
-              // Soft sweeping shimmer — a single diagonal highlight
-              // pass every ~6s gives the gradient a subtle "magical"
-              // feeling without being a distracting strobe. Pure CSS
-              // (no JS animation loop), `prefers-reduced-motion`
-              // honored so users with the OS toggle stay still.
-              "&::before": {
-                content: '""',
-                position: "absolute",
-                inset: 0,
-                background:
-                  "linear-gradient(115deg, transparent 30%, rgba(255,255,255,0.18) 50%, transparent 70%)",
-                transform: "translateX(-100%)",
-                animation: "ai-shimmer 6s ease-in-out infinite",
-                pointerEvents: "none",
-              },
-              "@keyframes ai-shimmer": {
-                "0%, 60%, 100%": { transform: "translateX(-100%)" },
-                "75%": { transform: "translateX(100%)" },
-              },
-              "@media (prefers-reduced-motion: reduce)": {
-                "&::before": { animation: "none", display: "none" },
-                "& [data-decorative-sparkle]": { animation: "none" },
-              },
-              // Twinkle: each decorative sparkle pulses opacity on
-              // its own offset so they don't strobe in unison.
-              "@keyframes ai-sparkle-twinkle": {
-                "0%, 100%": { opacity: 0.25, transform: "scale(0.9)" },
-                "50%": { opacity: 0.7, transform: "scale(1.1)" },
-              },
             }}
           >
-            {/* Decorative sparkles — small <FiStar> glyphs scattered
-                across the button for a "magical" feel. Pure visual
-                flair, `aria-hidden` + `pointer-events: none`. Each
-                one runs the twinkle animation with a different
-                animation-delay so they don't pulse in lockstep. */}
-            <Box
-              data-decorative-sparkle
-              aria-hidden="true"
-              position="absolute"
-              top="6px"
-              right="36px"
-              color="white"
-              style={{
-                opacity: 0.45,
-                pointerEvents: "none",
-                animation: "ai-sparkle-twinkle 3.2s ease-in-out infinite",
-                animationDelay: "0s",
-              }}
-            >
-              <FiStar size={10} />
-            </Box>
-            <Box
-              data-decorative-sparkle
-              aria-hidden="true"
-              position="absolute"
-              bottom="5px"
-              left="44px"
-              color="white"
-              style={{
-                opacity: 0.35,
-                pointerEvents: "none",
-                animation: "ai-sparkle-twinkle 4.1s ease-in-out infinite",
-                animationDelay: "0.7s",
-              }}
-            >
-              <FiStar size={8} />
-            </Box>
-            <Box
-              data-decorative-sparkle
-              aria-hidden="true"
-              position="absolute"
-              top="50%"
-              left="62%"
-              color="white"
-              style={{
-                opacity: 0.55,
-                pointerEvents: "none",
-                animation: "ai-sparkle-twinkle 2.6s ease-in-out infinite",
-                animationDelay: "1.4s",
-              }}
-            >
-              <FiStar size={7} />
-            </Box>
-            <Flex align="center" gap={3} px={3} py={2} position="relative">
-              <Box as="span" data-icon="FiZap" display="inline-flex">
-                <FiZap size={18} />
+            <Flex align="center" gap={3} px={4} py={4}>
+              <Box as="span" data-icon="AnalyticSparkle" display="inline-flex">
+                <SparkleGlyph size={20} />
+              </Box>
+              <Box as="span" data-icon="AiLettermark" display="inline-flex" aria-hidden="true">
+                <AiLettermark size={22} />
               </Box>
               <Text fontSize="sm" fontWeight="semibold" letterSpacing="wide">
                 {SIDEBAR_AI_LABEL}

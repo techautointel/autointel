@@ -508,7 +508,7 @@ describe("Sidebar — AI entry (ai-fleet-chat T09 / REQ-7)", () => {
   // toggles the chat drawer's `isOpen` state. Unlike every other nav entry,
   // this row is NOT a `<Link>` — clicking it does not navigate; it calls
   // `useChatContext().toggleDrawer()`. The frozen label is sourced from
-  // `Chat/strings.ts#SIDEBAR_AI_LABEL` (current value: "AI Analytic"); tests
+  // `Chat/strings.ts#SIDEBAR_AI_LABEL` (current value: "Analytic"); tests
   // import the const so any future relabel automatically flows through.
 
   it("renders an AI entry as a button (not a link) with the canonical SIDEBAR_AI_LABEL", async () => {
@@ -526,17 +526,17 @@ describe("Sidebar — AI entry (ai-fleet-chat T09 / REQ-7)", () => {
     expect(aiButton.getAttribute("href")).toBeNull()
   })
 
-  it("renders the AI entry with the FiZap icon (data-icon marker)", async () => {
+  it("renders the AI entry with the SparkleGlyph + AiLettermark icons (data-icon markers)", async () => {
     const { router, queryClient } = buildRouter({ initialPath: "/" })
     renderWithProviders(<RouterProvider router={router} />, { queryClient })
 
     await screen.findByRole("button", { name: SIDEBAR_AI_LABEL, ...ROLE_OPTS })
-    // The icon is wrapped in a `data-icon="FiZap"` marker so tests can
-    // identify it without depending on the `<svg>` internals from
-    // `react-icons/fi`.
+    // The leading sparkle glyph is wrapped in `data-icon="AnalyticSparkle"`
+    // and the inline "Ai" lettermark is wrapped in `data-icon="AiLettermark"`.
+    // Tests assert the markers rather than depending on inline SVG internals.
     const aiButton = screen.getByRole("button", { name: SIDEBAR_AI_LABEL, ...ROLE_OPTS })
-    const iconMarker = aiButton.querySelector('[data-icon="FiZap"]')
-    expect(iconMarker).not.toBeNull()
+    expect(aiButton.querySelector('[data-icon="AnalyticSparkle"]')).not.toBeNull()
+    expect(aiButton.querySelector('[data-icon="AiLettermark"]')).not.toBeNull()
   })
 
   it("places the AI entry at the bottom of the sidebar, below all nav links", async () => {
@@ -581,7 +581,7 @@ describe("Sidebar — AI entry (ai-fleet-chat T09 / REQ-7)", () => {
 
     const aiButton = await screen.findByRole("button", { name: SIDEBAR_AI_LABEL, ...ROLE_OPTS })
     // The chevron is wrapped in a marker `<span data-icon="FiChevronRight">`
-    // (same convention as the leading `FiZap` glyph). Asserting the marker
+    // (same convention as the leading `AnalyticSparkle` glyph). Asserting the marker
     // is more stable than asserting the SVG path/role.
     const chevron = aiButton.querySelector("[data-icon='FiChevronRight']")
     expect(chevron).not.toBeNull()
