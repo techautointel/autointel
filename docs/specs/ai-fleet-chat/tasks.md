@@ -364,7 +364,7 @@
 
 ## T10 — Cross-page-navigation integration test
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/components/Chat/ChatIntegration.test.tsx`
 - **Depends**: T09

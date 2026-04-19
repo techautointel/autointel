@@ -1532,3 +1532,101 @@ Test Files  83 passed (83)
     passing.
 - **Attempt 2 — N/A** (recovered inside attempt 1).
 - No debugger needed.
+
+### T10 notes
+
+#### What I did
+
+- Wrote `frontend/src/components/Chat/ChatIntegration.test.tsx` — a true
+  integration test for REQ-13 (cross-page-navigation persistence). The
+  test mounts a synthetic TanStack Router whose root mirrors
+  `routes/__root.tsx`'s shape: `<ChatProvider>` wraps a small
+  `<RootLayout />` with an `aria-label="AI"` toggle button + `<Outlet />`
+  + the real `<ChatDrawer />`. Two child routes (`/regional` and
+  `/import-origins`) render minimal `<div data-testid="…">` stubs — the
+  task explicitly authorises stub child routes since this test
+  exercises the provider's lifetime, not the dashboards' content.
+- `streamChat` is mocked at module level via `vi.mock("@/lib/chat",
+  importOriginal)` so the wire types (`ChatFrame`, `ChatRequest`, error
+  classes) stay anchored to the production module while the
+  `streamChat` export becomes a controllable async-iterable factory.
+  This is the same pattern `contexts/ChatContext.test.tsx` uses.
+- Four scenarios:
+  1. **Send → close → navigate → reopen → transcript still there.**
+     One reasoning + one text + one done frame. After
+     `closeDrawer()` + `router.navigate({ to: "/import-origins" })` +
+     reopen, both the user prompt ("Top brands in Kaunas?") and the
+     assistant reply ("BMW leads in Kaunas.") are still in the DOM.
+  2. **Drawer left open across navigation stays open.** No close
+     between turns; navigating twice (`/regional` → `/import-origins`
+     → `/regional`) preserves `chat-drawer-content` in the tree and
+     keeps the bubbles visible.
+  3. **Clear → empty state → navigate → empty state still there.**
+     `clearConversation()` empties messages; `chat-empty-state` stays
+     present after route change.
+  4. **Mid-stream navigation behaviour (documented).** Used a blocking
+     async-iterable that yields a `partial ` text frame, awaits a
+     manual `release()`, then yields the trailer. Test navigates
+     between the partial and the release. Asserts: drawer + partial
+     content survive the route change, then after `release()` the
+     trailer (`completed.`) lands on the same assistant bubble.
+
+#### Mid-stream navigation behaviour decision
+
+- **Streaming continues** across `router.navigate` — the
+  `<ChatProvider>` lives at the synthetic root and is **not**
+  unmounted by route changes. The in-flight async iterator + the
+  `AbortController` stored in the provider's ref both survive, so
+  `setMessages` keeps appending text to the original assistant bubble
+  after the route changed. This is the correct, intended behaviour
+  per REQ-13's persistence policy ("the conversation lives in a
+  client-owned store mounted at the SPA root so it survives route
+  changes"). Tab close (provider unmount) is the only event that
+  discards the thread, and that's explicitly out of scope for v1
+  (Q4 — "Closing the tab discards the thread (acceptable for v1)").
+- The test asserts both halves: the partial bubble persists across
+  the navigation event, and the trailer eventually lands on the same
+  bubble after `release()`. No "cancel-on-navigate" semantic is
+  exhibited.
+
+#### Test-harness gaps / workarounds
+
+- **Could not re-use the production `_layout` route** directly (auth
+  guard would force a `currentUser` query mock + `<Sidebar />`
+  inside `_layout` would pull in even more). Built a small inline
+  `<RootLayout />` that mimics just the AI toggle button. This is
+  the same trade-off the brand-model / regional flow tests already
+  make (they re-parent the production `_layout`, but only because
+  they need the auth guard exercised; we don't).
+- **`fireEvent.click(closeButton)` synchronously closes the drawer
+  but the Chakra `<Portal>` content unmounts on the next tick.**
+  Wrapped the close assertion in `waitFor(() => queryByTestId(…) ===
+  null)` to absorb that.
+- **The assistant bubble splits text-frames into multiple text nodes**
+  (`partial ` + `completed.`), so direct `getByText("partial
+  completed.")` fails. Test 4 therefore queries the
+  `chat-assistant-bubble` element and asserts on its `.textContent`.
+- **Recharts polyfills**: ResizeObserver + getBoundingClientRect
+  shim copied from `-regional-flow.test.tsx`, even though none of
+  the four tests actually emit a chart frame. Future scenarios that
+  do exercise the chart frame (none in T10) won't need any extra
+  setup.
+
+#### Lean Tier 1 / lint / commit
+
+- Reviewer skipped per the task's lean Tier 1 carve-out (single
+  integration-test file, no production-code changes).
+- Scoped `vitest`: 4/4 GREEN on the new file. Full
+  `npm test -- --run`: 84 files / 823 tests GREEN (no regressions).
+  `npm run lint`: clean. `prettier --check`: clean. `tsc --noEmit`:
+  clean.
+- Single attempt; no debugger needed.
+
+#### Follow-ups for T11
+
+- T11 needs a populated dev DB + `make backend-dev` + `make
+  frontend-dev` for the manual smoke. Three example questions to
+  ask through the drawer; transcript captured under `## T11 manual
+  smoke (<date>)` in this notes file.
+- End-of-spec gate: `make check-backend && make check-frontend`
+  (the lean-Tier-1 deferred gate).
