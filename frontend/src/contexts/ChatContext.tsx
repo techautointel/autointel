@@ -87,7 +87,17 @@ interface ChatContextValue {
   toggleDrawer: () => void
 }
 
-const ChatContext = createContext<ChatContextValue | null>(null)
+/**
+ * Underlying React context handle. Exported so consumers that need to
+ * gracefully degrade when no `<ChatProvider>` is mounted (e.g. the
+ * sidebar in synthetic-router integration test harnesses) can call
+ * `useContext(ChatContext)` directly and null-check the result, instead
+ * of going through the strict `useChatContext()` hook that throws.
+ *
+ * Application-code call sites should still prefer `useChatContext()` —
+ * the strict variant — to surface a misconfigured tree at render time.
+ */
+export const ChatContext = createContext<ChatContextValue | null>(null)
 
 // ---------------------------------------------------------------------------
 // Provider
@@ -293,4 +303,17 @@ export function useChatContext(): ChatContextValue {
     throw new Error("useChatContext must be used inside <ChatProvider>")
   }
   return ctx
+}
+
+/**
+ * Non-strict variant — returns the context value if a `<ChatProvider>` is
+ * mounted upstream, or `null` otherwise. Use this from components that
+ * may legitimately render outside the chat root (e.g. the global Sidebar
+ * which is also mounted by synthetic-router integration test harnesses
+ * that intentionally skip the `__root.tsx` chat provider). Application
+ * code that requires the chat surface should still prefer the strict
+ * `useChatContext()`.
+ */
+export function useOptionalChatContext(): ChatContextValue | null {
+  return useContext(ChatContext)
 }

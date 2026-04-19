@@ -18,9 +18,10 @@ import {
   createRoute,
   createRouter,
 } from "@tanstack/react-router"
-import { screen } from "@testing-library/react"
-import { describe, expect, it } from "vitest"
+import { fireEvent, screen } from "@testing-library/react"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+import * as ChatContextModule from "@/contexts/ChatContext"
 import { renderWithProviders } from "@/test/renderWithProviders"
 
 import Sidebar from "./Sidebar"
@@ -136,6 +137,55 @@ function buildRouter({ initialPath }: { initialPath: string }) {
 // queries — production behaviour at the `md+` breakpoint is unaffected.
 // This mirrors the same convention `Navbar.test.tsx` uses (REQ-5).
 const ROLE_OPTS = { hidden: true } as const
+
+// ---------------------------------------------------------------------------
+// ChatContext harness — T09 wires the AI sidebar entry to
+// `useChatContext().toggleDrawer()`. The sidebar would throw if the hook were
+// called outside a `<ChatProvider>`; the synthetic router root in
+// `buildRouter()` does NOT mount one (kept lean — every other entry is a
+// pure `<Link>`). Spying on the module's `useChatContext` hook lets each
+// test inject a deterministic context value plus a `toggleDrawer` jest fn
+// it can assert on. The spy is restored in `afterEach`.
+// ---------------------------------------------------------------------------
+
+type ChatContextValue = NonNullable<ReturnType<typeof ChatContextModule.useOptionalChatContext>>
+
+interface ChatContextOverrides {
+  isOpen?: boolean
+}
+
+function buildChatContextValue(overrides: ChatContextOverrides = {}): ChatContextValue {
+  return {
+    messages: [],
+    isStreaming: false,
+    currentReasoning: [],
+    lastError: null,
+    isOpen: overrides.isOpen ?? false,
+    sendMessage: vi.fn().mockResolvedValue(undefined),
+    clearConversation: vi.fn(),
+    cancelStream: vi.fn(),
+    openDrawer: vi.fn(),
+    closeDrawer: vi.fn(),
+    toggleDrawer: vi.fn(),
+  }
+}
+
+function primeChatContext(overrides: ChatContextOverrides = {}): ChatContextValue {
+  const ctx = buildChatContextValue(overrides)
+  vi.spyOn(ChatContextModule, "useOptionalChatContext").mockReturnValue(ctx)
+  return ctx
+}
+
+// Default-prime `useChatContext` for every test so the existing describe
+// blocks (which do NOT exercise the AI entry) still get a working hook
+// when Sidebar.tsx now calls `useChatContext()` for its AI row.
+beforeEach(() => {
+  primeChatContext()
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
 
 describe("Sidebar — Fleet Overview entry (REQ-8)", () => {
   it("renders a 'Fleet Overview' link whose href resolves to /", async () => {
@@ -449,5 +499,133 @@ describe("Sidebar — Import Origins dashboard entry (dashboard-import-origins T
     const { container } = renderWithProviders(<RouterProvider router={router} />, { queryClient })
     await screen.findByRole("link", { name: "Import Origins", ...ROLE_OPTS })
     expect(container.querySelector('a[href="/origins"]')).toBeNull()
+  })
+})
+
+describe("Sidebar — AI entry (ai-fleet-chat T09 / REQ-7)", () => {
+  // T09 adds an "AI" row at the bottom of the sidebar (above Settings) that
+  // toggles the chat drawer's `isOpen` state. Unlike every other nav entry,
+  // this row is NOT a `<Link>` — clicking it does not navigate; it calls
+  // `useChatContext().toggleDrawer()`. The frozen label `"AI"` is sourced
+  // from `Chat/strings.ts#SIDEBAR_AI_LABEL`.
+
+  it("renders an AI entry as a button (not a link) with byte-exact label 'AI'", async () => {
+    const { router, queryClient } = buildRouter({ initialPath: "/" })
+    renderWithProviders(<RouterProvider router={router} />, { queryClient })
+
+    await screen.findByRole("link", { name: "Fleet Overview", ...ROLE_OPTS })
+
+    // Byte-exact label assertion via getByRole.
+    const aiButton = screen.getByRole("button", { name: "AI", ...ROLE_OPTS })
+    expect(aiButton).toBeInTheDocument()
+    // Defensive: ensure no `<a href="...">` was emitted for the AI row —
+    // clicking AI must not navigate.
+    expect(aiButton.tagName.toLowerCase()).not.toBe("a")
+    expect(aiButton.getAttribute("href")).toBeNull()
+  })
+
+  it("renders the AI entry with the FiZap icon (data-icon marker)", async () => {
+    const { router, queryClient } = buildRouter({ initialPath: "/" })
+    renderWithProviders(<RouterProvider router={router} />, { queryClient })
+
+    await screen.findByRole("button", { name: "AI", ...ROLE_OPTS })
+    // The icon is wrapped in a `data-icon="FiZap"` marker so tests can
+    // identify it without depending on the `<svg>` internals from
+    // `react-icons/fi`.
+    const aiButton = screen.getByRole("button", { name: "AI", ...ROLE_OPTS })
+    const iconMarker = aiButton.querySelector('[data-icon="FiZap"]')
+    expect(iconMarker).not.toBeNull()
+  })
+
+  it("places the AI entry at the bottom of the nav list, immediately above Settings", async () => {
+    const { router, queryClient } = buildRouter({ initialPath: "/" })
+    const { container } = renderWithProviders(<RouterProvider router={router} />, { queryClient })
+
+    await screen.findByRole("button", { name: "AI", ...ROLE_OPTS })
+
+    // Walk every focusable nav row in DOM order and project to its visible
+    // label. The order assertion is: every nav-list item BEFORE "AI" is a
+    // link, and the row immediately after "AI" is the Settings link.
+    //
+    // jsdom + Chakra's `display={{ base: 'none', md: 'flex' }}` collapses the
+    // `<nav aria-label="Primary">` out of the accessibility tree at the
+    // base breakpoint, so `getByRole("navigation", { hidden: true })` does
+    // not find it. Drop down to the DOM and query the `<nav>` element
+    // directly — this is a structural DOM-order assertion, not an a11y
+    // assertion (those live in the role-based tests above).
+    const nav = container.querySelector('nav[aria-label="Primary"]')
+    expect(nav).not.toBeNull()
+    // The `<a>` (links) and `<button>` (AI) entries are the only direct
+    // descendants we care about. Project them to a [label, kind] tuple
+    // walking DOM document order.
+    const rows: Array<readonly [string, "link" | "button"]> = []
+    nav!.querySelectorAll("a, button").forEach((el) => {
+      const label = el.textContent?.trim() ?? ""
+      if (label.length === 0) return
+      rows.push([label, el.tagName.toLowerCase() === "a" ? "link" : "button"])
+    })
+
+    const aiIdx = rows.findIndex(([label]) => label === "AI")
+    expect(aiIdx).toBeGreaterThanOrEqual(0)
+    // AI is exactly above Settings.
+    expect(rows[aiIdx + 1]).toEqual(["Settings", "link"])
+    // AI is the only "button"-kind nav row.
+    const buttonRows = rows.filter(([, kind]) => kind === "button")
+    expect(buttonRows).toEqual([["AI", "button"]])
+  })
+
+  it("clicking the AI entry calls useChatContext().toggleDrawer()", async () => {
+    const ctx = primeChatContext({ isOpen: false })
+    const { router, queryClient } = buildRouter({ initialPath: "/" })
+    renderWithProviders(<RouterProvider router={router} />, { queryClient })
+
+    const aiButton = await screen.findByRole("button", { name: "AI", ...ROLE_OPTS })
+    fireEvent.click(aiButton)
+
+    expect(ctx.toggleDrawer).toHaveBeenCalledTimes(1)
+  })
+
+  it("renders the AI entry with active-state styling when `isOpen === true`", async () => {
+    primeChatContext({ isOpen: true })
+    const { router, queryClient } = buildRouter({ initialPath: "/" })
+    renderWithProviders(<RouterProvider router={router} />, { queryClient })
+
+    // Same active-state convention as Settings/Fleet Database: when the AI
+    // entry is "active" the inner Flex carries the semibold font-weight
+    // CSS variable. The AI row uses `isOpen` (chat drawer open) as its
+    // active-state predicate, NOT `currentPath === item.to`.
+    const aiButton = await screen.findByRole("button", { name: "AI", ...ROLE_OPTS })
+    const innerFlex = aiButton.firstElementChild as HTMLElement | null
+    expect(innerFlex).not.toBeNull()
+    expect(innerFlex).toHaveStyle({
+      fontWeight: "var(--chakra-font-weights-semibold)",
+    })
+  })
+
+  it("does NOT render the AI entry with active-state styling when `isOpen === false`", async () => {
+    primeChatContext({ isOpen: false })
+    const { router, queryClient } = buildRouter({ initialPath: "/" })
+    renderWithProviders(<RouterProvider router={router} />, { queryClient })
+
+    const aiButton = await screen.findByRole("button", { name: "AI", ...ROLE_OPTS })
+    const innerFlex = aiButton.firstElementChild as HTMLElement | null
+    expect(innerFlex).not.toBeNull()
+    expect(innerFlex).not.toHaveStyle({
+      fontWeight: "var(--chakra-font-weights-semibold)",
+    })
+  })
+
+  it("uses the canonical SIDEBAR_AI_LABEL string from Chat/strings.ts (no hardcoded 'AI' literal)", async () => {
+    // Source-level discipline: the canonical label lives in
+    // `Chat/strings.ts` as `SIDEBAR_AI_LABEL`. The Sidebar must import +
+    // use it rather than re-declare a parallel string. This guards against
+    // T09 silently introducing a copy of "AI" that would drift from the
+    // single source of truth.
+    const fs = await import("node:fs/promises")
+    const path = await import("node:path")
+    const url = await import("node:url")
+    const here = path.dirname(url.fileURLToPath(import.meta.url))
+    const src = await fs.readFile(path.join(here, "Sidebar.tsx"), "utf8")
+    expect(src).toMatch(/SIDEBAR_AI_LABEL/)
   })
 })

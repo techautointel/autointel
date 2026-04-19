@@ -145,3 +145,54 @@ Success: no issues found in 4 source files
 - **`_to_pydantic_ai_history` always sets `timestamp=datetime.now()`**: prior `UserPromptPart`s on a multi-turn thread will all stamp at the *current* turn's time, not their original timestamp. Pydantic AI doesn't seem to use the timestamp for context resolution (verified via empirical pass), so this is benign — but if a future Pydantic AI version starts using timestamp for reordering, this would be a subtle bug. Track as low-priority.
 
 **Bottom line**: ACCEPT. Commit `e9ec162` is the canonical T04 artifact — the streaming + error + cancellation spine is correct, all tests + lints pass, the boundary deviation matches the established precedent. Proceed to T05 (integration tests) — none of the observations above are load-bearing enough to block.
+
+## T08 — 2026-04-28T17:56Z
+
+**Verdict**: ACCEPT
+
+**Rationale**: Commit `7938e5c` ships a clean Chakra v3 `<ChatDrawer>` covering REQ-7/8/9/10/11 — Drawer.Root with `placement="end"` (correct v3 idiom, verified against `@chakra-ui/react` and `@zag-js/dialog` types), all UI strings hoisted to `strings.ts`, theme-token discipline holds (zero hex literals; `ui.text.muted` referenced only in a comment forbidding it), reasoning trail rendered as a native collapsed `<details>` in `ui.text.secondary`, error bubble uses `ui.error` token with a Retry control that resends the last user message via a backward walk. All 23 tests pass on first run; eslint / prettier / tsc / knip are clean on boundary files. Boundary held — only `Chat/*` files and per-task book-keeping. T09 mounting gap is documented in `notes.md` and surfaced for the next implementer.
+
+**Per-check matrix**:
+
+| # | Check | Status |
+|---|---|---|
+| 1 | Boundary discipline (only Chat/* + notes.md + tasks.md) | ✅ |
+| 2 | REQ-8 — Chakra v3 Drawer.* chrome (`placement="end"`, Backdrop, Positioner, Content, Header, Body, Footer) | ✅ |
+| 3 | REQ-9 — input disabled while streaming; Send→Stop swap | ✅ (progressive text rendering covered by T06 parser tests at the lib layer; drawer just renders `messages[i].content`) |
+| 4 | REQ-10 — `<InlineChart>` rendered inside assistant bubble; no double-title (chart Card.Header owns the title) | ✅ |
+| 5 | REQ-11 — error bubble uses `ui.error`; Retry calls `sendMessage(lastUserMessage)`; ERROR_TITLES covers all 6 reconciled codes from T05 (`vertex_quota`, `vertex_unauthenticated`, `vertex_deadline`, `vertex_internal`, `no_snapshots_available`, `tool_error`) + default fallback | ✅ |
+| 6 | REQ-13 / Q13 — reasoning trail collapsed-by-default `<details>`, `ui.text.secondary`, conditionally rendered when `reasoning.length > 0` | ✅ |
+| 7a | No hex literals (grep `^+` of diff) | ✅ |
+| 7b | `Intl.NumberFormat("en-US")` + `tabular-nums` | ✅ N/A — drawer renders AI prose, not numeric content (numeric formatting lives in `<InlineChart>` per T07) |
+| 7c | `ui.text.muted` not used on body text (only in a forbidding comment) | ✅ |
+| 7d | Desktop-only — no `{ base: ..., md: ... }` responsive tweaks; fixed `w="420px"` | ✅ |
+| 8 | Frozen strings — every UI literal sourced from `strings.ts` (DRAWER_TITLE, EMPTY_STATE_HEADING, EXAMPLE_PROMPTS, INPUT_PLACEHOLDER, button labels, REASONING_TOGGLE_LABEL, ERROR_TITLES, ERROR_TITLE_DEFAULT, RETRY_BUTTON_LABEL) | ✅ |
+| 9 | Empty-state UX — clicking a prompt fires `sendMessage(prompt)` directly (no input pre-population step) | ✅ |
+| 10a | Drawer `role="dialog"` (Ark dialog provides) | ✅ |
+| 10b | Close + Clear icon-buttons have `aria-label` from frozen strings | ✅ |
+| 10c | Reasoning toggle keyboard-accessible (native `<summary>`) | ✅ |
+| 10d | Send / Stop icon-buttons have `aria-label`; Retry has visible label | ✅ |
+| 11 | Performance — MessageList not memoized; re-renders on every text-delta | ⚠ acceptable for v1 (Q14 informational; spec does not bind perf); flag as future optimization if T11 smoke shows lag |
+| 12 | Cross-page nav — drawer reads from ChatContext at `__root.tsx`; T08 itself doesn't mount, so no per-route boundary unmounts state | ✅ |
+| 13 | Test quality — 23 tests across 8 describe blocks via `vi.spyOn(ChatContextModule, "useChatContext")`; assertions hit DOM presence (drawer title text, role queries) and frozen-string imports trip drift | ✅ |
+| 14 | Mounting gap — `notes.md` § "Followups for T09" calls out `<ChatDrawer />` mount + `SIDEBAR_AI_LABEL` re-export explicitly | ✅ |
+| 15 | OWASP/XSS — no `dangerouslySetInnerHTML`; no `<a>` from AI prose; React default-escapes all `{content}` | ✅ |
+| 16 | Style + idioms — Chakra v3 `Drawer.*` API, Card.Root from T07, Button v3 props, FiSend/FiTrash2/FiX/FiXCircle from `react-icons/fi` (existing precedent) | ✅ |
+
+Tooling gates (boundary-scoped):
+
+```
+npm test --run src/components/Chat/ChatDrawer.test.tsx → 23/23 passed
+npx eslint src/components/Chat/ChatDrawer.tsx ChatDrawer.test.tsx strings.ts → clean
+npx prettier --check (same three files) → clean
+npx tsc --noEmit → clean
+npx knip --reporter compact → clean
+```
+
+**Observations** (follow-ups to raise as new tasks, NON-BLOCKING for ACCEPT):
+
+- **a11y polish — missing `role="alert"` on `<ErrorBubble>`.** Screen readers won't announce a streamed-in error frame. Add `role="alert"` (and `aria-live="polite"`) to the ErrorBubble outer `<Box>` so the user is told when Vertex AI fails mid-turn. Suggest a small T08-followup or fold into T11 manual smoke.
+- **MessageList memoization.** Long threads (100+ messages) under text-delta streaming re-render the entire list per frame. If T11 smoke or future stress reveals lag, wrap `UserBubble` / `AssistantBubble` in `React.memo` keyed on stable identity (e.g. message id). Not a v1 blocker — Q14 declares performance informational only.
+- **`ChatBubble` type duplicated between `ChatContext.tsx` (private interface) and `ChatDrawer.tsx` (`as ChatBubble[]` cast at consumer boundary).** A future task can lift the type to `lib/chat.ts` so the drawer narrows via shared type rather than duplicating the shape. Not a blocker.
+- **`<details>` open-state and Tab order.** Native `<summary>` is keyboard-reachable, but the inline `style={{ listStyle: "none" }}` removes the default disclosure marker — the visual cue is just the "Thinking…" label. A subtle chevron icon would improve discoverability; design-reviewer's call.
+- **Empty-state prompt buttons rendered with body-text-styled labels.** All three prompts collapse onto multi-line buttons cleanly via `whiteSpace="normal"` + `h="auto"`. If T11 smoke shows the third prompt awkward at exactly `w=420px`, that's a copy-tightening exercise, not a code change.

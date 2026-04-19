@@ -1369,3 +1369,166 @@ Test Files  83 passed (83)
      I'd initially added next to `SIDEBAR_AI_LABEL`; removed
      because the `void` ref already prevents the warning.
 - No debugger needed.
+
+## T09 notes
+
+### What I did
+
+- **`frontend/src/components/Chat/strings.ts`** — promoted
+  `SIDEBAR_AI_LABEL` from a private const + `void` ref back to a real
+  `export const`. T08's knip-silencing workaround is now unnecessary
+  because the Sidebar consumes it.
+- **`frontend/src/components/Common/Sidebar.tsx`** — added the AI nav
+  row as a **sibling block** (NOT inlined into the `navItems.map(...)`
+  iteration). The sibling-block model is documented in a code comment;
+  rationale: the AI row's active-state predicate is `isOpen` (chat
+  drawer state) rather than `currentPath === item.to`, so coupling it
+  with the link-row branch would mix two unrelated predicates inside
+  one JSX. The AI row renders **immediately before** the Settings row
+  inside a `display:contents` wrapper so the visual order is `…
+  Analytics → AI → Settings`. The button uses
+  `chakra("button", { base: { … } })` (NOT `<Box as="button">`,
+  which fails Chakra v3's polymorphic-prop typing on the `type="button"`
+  HTML attr — `chakra.button` is the supported pattern, mirrored from
+  `routes/login.tsx#InlineLinkButton`). Active-state styling
+  (`bg="blue.50"` + `color="ui.primary"` + `fontWeight="semibold"`)
+  is driven by the optional chat context's `isOpen`. The icon is
+  wrapped in a `<Box as="span" data-icon="FiZap">` marker so the test
+  can detect FiZap presence without poking at the underlying SVG.
+- **`frontend/src/contexts/ChatContext.tsx`** — added a
+  `useOptionalChatContext()` non-strict variant. The strict
+  `useChatContext()` is kept for callers that legitimately require a
+  provider; the optional variant returns `null` when no provider is
+  mounted upstream. Sidebar consumes the optional variant so it can
+  render outside `<ChatProvider>` (the production root mounts a
+  provider, but ~9 synthetic-router integration test harnesses
+  intentionally re-parent only `_layout` and skip `__root.tsx`). Also
+  exported `ChatContext` itself with a similar comment, in case future
+  consumers need direct context access — but the recommended path is
+  the two hook variants. **This was the second-attempt fix** (see
+  Attempts log below).
+- **`frontend/src/routes/__root.tsx`** — mounted `<ChatDrawer />` as a
+  sibling of `<Outlet />` inside `<ChatProvider>`. T08 shipped the
+  drawer component but did NOT render it; without this mount the
+  drawer never appears even when `toggleDrawer()` flips `isOpen=true`.
+  T08's notes flagged this as a critical gap for T09.
+- **`frontend/src/components/Common/Sidebar.test.tsx`** — added 7 new
+  tests under `describe("Sidebar — AI entry (ai-fleet-chat T09 / REQ-7)")`:
+  (1) AI entry renders as a `<button>` (not a link) with byte-exact
+  label "AI"; (2) `data-icon="FiZap"` marker is present; (3) DOM-order
+  assertion that the AI row is exactly above Settings and is the only
+  button-kind row in the nav; (4) clicking the AI button calls
+  `toggleDrawer()` (assert via spy); (5) `isOpen=true` paints the AI
+  row with `font-weight: var(--chakra-font-weights-semibold)`;
+  (6) `isOpen=false` does NOT paint the semibold; (7) source-grep that
+  Sidebar.tsx imports/uses `SIDEBAR_AI_LABEL` (anti-drift guard).
+  Also wired a `beforeEach(primeChatContext)` + `afterEach(restoreAllMocks)`
+  so the existing 20 tests (which mount Sidebar without ChatProvider)
+  continue to pass with a default no-op chat context.
+
+### Decision log
+
+- **Sibling block vs special-case branch**: chose sibling block. The
+  AI row uses a different active-state predicate (`isOpen` vs
+  `currentPath === item.to`) and a different element kind (`<button>`
+  vs `<Link>`). Coupling the two inside the iteration `.map(...)`
+  would force every link row to carry "is this the AI row?" branches.
+  Sibling block is read-once at the right insertion point
+  (`idx === SETTINGS_INDEX`) and renders both the AI button + the
+  Settings link as direct children of the `<VStack>` via
+  `display="contents"`. The DOM-order assertion in the test uses
+  `nav.querySelectorAll("a, button")` projection, which sees the AI
+  button + every link in document order regardless of the wrapper
+  `display:contents` div.
+- **`chakra("button", …)` vs `<Box as="button">`**: tried `<Box
+  as="button" type="button">` first; Chakra v3's polymorphic prop
+  typing rejected the `type` HTML attr. Switched to the same pattern
+  `routes/login.tsx#InlineLinkButton` uses (a top-level
+  `chakra("button", { base: { … } })` factory). This emits a real
+  `<button type="button">` so the test's `tagName !== "a"` assertion
+  passes and the row participates in the keyboard-tab order.
+- **Test schema for the link-vs-button split**: the existing
+  `expected: ReadonlyArray<readonly [string, string]>` table still
+  contains links only — projecting the link list to byte-exact
+  `[label, href]` tuples is the correct schema for a link audit.
+  Adding a stub like `["AI", null]` to that list would force the test
+  to also walk buttons, conflating two assertions. Instead, T09 adds
+  a sibling test that walks **both** kinds of focusable nav row in
+  DOM order and asserts `[label, "link"|"button"]` tuples — the AI
+  row's relative position assertion lives there. The original link-only
+  test is preserved verbatim (no expected-list changes).
+- **Optional vs strict hook**: chose to ADD a non-throwing variant
+  rather than weaken `useChatContext`. Strict-by-default is the right
+  shape for chat-surface internals (drawer, input row) — they MUST
+  have a provider. Sidebar is the one global component that legitimately
+  renders in test harnesses without one, so it gets the relaxed
+  variant. This avoids modifying every integration test (~9 files)
+  to wrap their synthetic root in `<ChatProvider>`.
+- **`data-icon="FiZap"` marker over `aria-label`**: the icon's `aria-label`
+  is naturally absorbed into the button's accessible-name calculation
+  (the surrounding text "AI" wins), and `react-icons/fi` doesn't add a
+  built-in `data-icon` attr. A wrapper `<Box as="span" data-icon="FiZap">`
+  gives the test a stable hook without polluting the a11y surface.
+
+### Followups for T10
+
+- T10 (`ChatIntegration.test.tsx`) is the cross-page-navigation
+  integration test. Now that `<ChatDrawer />` is mounted at the root
+  alongside `<ChatProvider>`, T10 can drive the full flow: render the
+  synthetic router root with `<ChatProvider>` + `<ChatDrawer />` + the
+  Sidebar (via `_layout`), click the AI button, assert the drawer
+  opens and the user/assistant turn renders inline.
+- Consider adding a test that asserts `<ChatDrawer />` is mounted at
+  root via a fixture-import grep — protects against `__root.tsx`
+  drifting away from the chat-mount contract. Not required by the
+  spec; raise if T11 manual smoke flags drawer-doesn't-appear.
+
+### Accept verification
+
+```
+$ cd frontend && npm test -- --run src/components/Common/Sidebar.test.tsx
+Test Files  1 passed (1)
+     Tests  27 passed (27)
+
+$ npx eslint src/components/Common/Sidebar.tsx \
+    src/components/Common/Sidebar.test.tsx \
+    src/components/Chat/strings.ts \
+    src/contexts/ChatContext.tsx \
+    src/routes/__root.tsx
+(no output, exit 0)
+
+$ npx prettier --check <same five files>
+All matched files use Prettier code style!
+
+$ npx tsc --noEmit
+(no output, exit 0)
+
+$ npx knip --reporter compact
+(no output, exit 0)
+
+$ npm test -- --run
+Test Files  83 passed (83)
+     Tests  819 passed (819)   # was 812 pre-T09; +7 new
+```
+
+### Attempts log
+
+- **Attempt 1 — partial fail, recovered.**
+  - Wrote the 7 RED tests, all failing on the missing AI row
+    (correct RED reason). Implemented the production code with
+    `<Box as="button" type="button">` + a strict `useChatContext()`
+    call. Scoped tests went GREEN (27/27).
+  - `tsc --noEmit` flagged the polymorphic `type="button"` prop
+    rejection — fixed by switching to `chakra("button", { base: { … } })`.
+  - `npm test -- --run` (full suite) revealed **9 integration test
+    files breaking** with `useChatContext must be used inside
+    <ChatProvider>` — these mount `_layout` (which contains
+    `<Sidebar />`) under a synthetic root that intentionally skips
+    `__root.tsx`. Root cause: my Sidebar called the strict hook,
+    but the integration tests didn't wrap with `<ChatProvider>`.
+  - Fix: introduced `useOptionalChatContext()` (non-strict) and
+    switched Sidebar over. Updated the test harness's spy from
+    `useChatContext` → `useOptionalChatContext`. All 819 tests
+    passing.
+- **Attempt 2 — N/A** (recovered inside attempt 1).
+- No debugger needed.

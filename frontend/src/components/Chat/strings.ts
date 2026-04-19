@@ -52,12 +52,11 @@ export const RETRY_BUTTON_LABEL = "Retry" as const
 export const REASONING_TOGGLE_LABEL = "Thinking…" as const
 
 /**
- * Sidebar nav-item label for the AI entry. Not yet exported (knip would
- * flag it as unused); T09 will add the `export` keyword when it lands the
- * sidebar wiring. Kept here so the canonical string lives in one place.
+ * Sidebar nav-item label for the AI entry. Consumed by
+ * `frontend/src/components/Common/Sidebar.tsx` (T09) as the byte-exact
+ * label rendered for the AI row.
  */
-const SIDEBAR_AI_LABEL = "AI" as const
-void SIDEBAR_AI_LABEL
+export const SIDEBAR_AI_LABEL = "AI" as const
 
 /**
  * Mapping from `ChatErrorCode` → user-facing heading. The wire-level
