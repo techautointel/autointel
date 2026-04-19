@@ -50,7 +50,7 @@
 import { Box, Button, Drawer, Flex, IconButton, Portal, Text, Textarea } from "@chakra-ui/react"
 import { useCallback, useEffect, useRef, useState } from "react"
 import type { KeyboardEvent } from "react"
-import { FiSend, FiTrash2, FiX, FiXCircle } from "react-icons/fi"
+import { FiMessageCircle, FiSend, FiTrash2, FiX, FiXCircle } from "react-icons/fi"
 
 import { useChatContext } from "@/contexts/ChatContext"
 import type { ChatErrorPayload, ChatMessage, ChartSpec } from "@/lib/chat"
@@ -123,6 +123,10 @@ export function ChatDrawer() {
             bg="ui.surface"
             borderLeftWidth="1px"
             borderLeftColor="ui.border"
+            // Soft left-edge shadow so the drawer reads as "lifted up"
+            // off the dimmed page rather than "stuck on" via the scrim
+            // alone (design-review iter 1 polish #5).
+            boxShadow="-4px 0 16px rgba(15, 23, 42, 0.08)"
             // UX feedback: chat needs the horizontal real estate to
             // render multi-series charts + multi-paragraph reasoning
             // trails comfortably. Pinned to 45vw with a 720px floor so
@@ -247,6 +251,7 @@ function EmptyState({ onSelectPrompt }: EmptyStateProps) {
             key={prompt}
             variant="outline"
             borderColor="ui.border"
+            borderRadius="md"
             color="ui.text.primary"
             bg="ui.surface"
             justifyContent="flex-start"
@@ -258,7 +263,14 @@ function EmptyState({ onSelectPrompt }: EmptyStateProps) {
             px={4}
             onClick={() => onSelectPrompt(prompt)}
           >
-            {prompt}
+            <Flex align="center" gap={3} w="100%">
+              <Box as="span" color="ui.text.secondary" display="inline-flex" aria-hidden="true">
+                <FiMessageCircle size={16} />
+              </Box>
+              <Text as="span" flex="1">
+                {prompt}
+              </Text>
+            </Flex>
           </Button>
         ))}
       </Flex>

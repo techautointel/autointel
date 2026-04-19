@@ -106,7 +106,7 @@ const Sidebar = () => {
       borderRightColor="ui.border"
       overflow="hidden"
     >
-      <Flex flexDir="column" w="100%" p={6}>
+      <Flex flexDir="column" w="100%" h="100%" p={6}>
         {/* Logo */}
         <Box py={4} borderBottom="1px solid" borderColor="ui.border" mb={6}>
           <img
@@ -120,39 +120,6 @@ const Sidebar = () => {
             }}
           />
         </Box>
-
-        {/* AI hero button — pinned above the main navigation, separated
-            from it by a dotted divider + bottom spacing. Uses the
-            project's de-facto AI gradient (purple→pink) with white
-            foreground for AA contrast. The active-state glow ring
-            (`isOpen`) makes the open-state legible without changing
-            the gradient (so the AI button reads as "AI" first,
-            "active" second). */}
-        <AiSidebarButton
-          type="button"
-          aria-label={SIDEBAR_AI_LABEL}
-          aria-pressed={isChatDrawerOpen}
-          onClick={toggleDrawer}
-          mb={4}
-          data-active={isChatDrawerOpen ? "true" : undefined}
-          css={{
-            "&[data-active='true']": {
-              boxShadow: "0 0 0 3px var(--chakra-colors-purple-200)",
-            },
-          }}
-        >
-          <Flex align="center" gap={3} px={4} py={3}>
-            <Box as="span" data-icon="FiZap" display="inline-flex">
-              <FiZap size={18} />
-            </Box>
-            <Text fontSize="sm" fontWeight="semibold" letterSpacing="wide">
-              {SIDEBAR_AI_LABEL}
-            </Text>
-          </Flex>
-        </AiSidebarButton>
-
-        {/* Divider between AI and main nav. */}
-        <Box borderTop="1px dashed" borderColor="ui.border" mb={4} />
 
         {/* Main navigation */}
         <VStack align="stretch" gap={1}>
@@ -179,6 +146,46 @@ const Sidebar = () => {
             )
           })}
         </VStack>
+
+        {/* `mt="auto"` pushes the AI button to the bottom of the
+            sidebar regardless of the nav-list height. The dashed
+            divider above it visually separates the hero affordance
+            from the main menu. The `<FiChevronRight>` glyph hints
+            that clicking opens a side panel (the chat drawer slides
+            in from the right). */}
+        <Box mt="auto" pt={4}>
+          <Box borderTop="1px dashed" borderColor="ui.border" mb={4} />
+          <AiSidebarButton
+            type="button"
+            aria-label={SIDEBAR_AI_LABEL}
+            aria-pressed={isChatDrawerOpen}
+            onClick={toggleDrawer}
+            data-active={isChatDrawerOpen ? "true" : undefined}
+            css={{
+              "&[data-active='true']": {
+                boxShadow: "0 0 0 3px var(--chakra-colors-purple-200)",
+              },
+            }}
+          >
+            <Flex align="center" gap={3} px={4} py={3}>
+              <Box as="span" data-icon="FiZap" display="inline-flex">
+                <FiZap size={18} />
+              </Box>
+              <Text fontSize="sm" fontWeight="semibold" letterSpacing="wide">
+                {SIDEBAR_AI_LABEL}
+              </Text>
+              <Box
+                as="span"
+                data-icon="FiChevronRight"
+                display="inline-flex"
+                ml="auto"
+                aria-hidden="true"
+              >
+                <FiChevronRight size={18} />
+              </Box>
+            </Flex>
+          </AiSidebarButton>
+        </Box>
       </Flex>
     </Box>
   )

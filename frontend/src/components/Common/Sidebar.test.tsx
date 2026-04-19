@@ -537,16 +537,17 @@ describe("Sidebar — AI entry (ai-fleet-chat T09 / REQ-7)", () => {
     expect(iconMarker).not.toBeNull()
   })
 
-  it("places the AI entry at the top of the sidebar, above all nav links", async () => {
+  it("places the AI entry at the bottom of the sidebar, below all nav links", async () => {
     const { router, queryClient } = buildRouter({ initialPath: "/" })
     const { container } = renderWithProviders(<RouterProvider router={router} />, { queryClient })
 
     await screen.findByRole("button", { name: "AI", ...ROLE_OPTS })
 
-    // Cleanup pass — UX feedback "the button has to stand out": pulled
-    // the AI row OUT of the main nav VStack and pinned it as a
-    // gradient hero button at the top of the sidebar (above the
-    // navigation links, separated by a dashed divider).
+    // Cleanup pass — UX feedback "make the button at the bottom of the
+    // sidebar": the AI row lives in its own pinned-to-bottom sibling
+    // block (`mt="auto"`), separated from the nav VStack by a dashed
+    // divider. The `<FiChevronRight>` glyph on the right side hints
+    // "opens a side panel" to the user.
     //
     // jsdom + Chakra's `display={{ base: 'none', md: 'flex' }}` collapses the
     // `<nav aria-label="Primary">` out of the accessibility tree at the
@@ -562,14 +563,26 @@ describe("Sidebar — AI entry (ai-fleet-chat T09 / REQ-7)", () => {
       rows.push([label, el.tagName.toLowerCase() === "a" ? "link" : "button"])
     })
 
-    // AI is the FIRST focusable row. Every other row is a `<Link>`.
-    expect(rows[0]).toEqual(["AI", "button"])
+    // AI is the LAST focusable row. Every other row is a `<Link>`.
+    expect(rows[rows.length - 1]).toEqual(["AI", "button"])
     // AI is the only "button"-kind nav row.
     const buttonRows = rows.filter(([, kind]) => kind === "button")
     expect(buttonRows).toEqual([["AI", "button"]])
     // Settings is still in the list (didn't accidentally drop it during
-    // the restructure) — it's now somewhere AFTER AI in the link group.
+    // the restructure) — it's now somewhere BEFORE AI in the link group.
     expect(rows.some(([label]) => label === "Settings")).toBe(true)
+  })
+
+  it("renders a right-chevron affordance on the AI button to hint it opens a side panel", async () => {
+    const { router, queryClient } = buildRouter({ initialPath: "/" })
+    renderWithProviders(<RouterProvider router={router} />, { queryClient })
+
+    const aiButton = await screen.findByRole("button", { name: "AI", ...ROLE_OPTS })
+    // The chevron is wrapped in a marker `<span data-icon="FiChevronRight">`
+    // (same convention as the leading `FiZap` glyph). Asserting the marker
+    // is more stable than asserting the SVG path/role.
+    const chevron = aiButton.querySelector("[data-icon='FiChevronRight']")
+    expect(chevron).not.toBeNull()
   })
 
   it("clicking the AI entry calls useChatContext().toggleDrawer()", async () => {
