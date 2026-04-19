@@ -69,6 +69,7 @@ import {
   RETRY_BUTTON_LABEL,
   SEND_BUTTON_LABEL,
   STOP_BUTTON_LABEL,
+  THINKING_INDICATOR_LABEL,
 } from "./strings"
 
 // ---------------------------------------------------------------------------
@@ -279,6 +280,69 @@ function EmptyState({ onSelectPrompt }: EmptyStateProps) {
 }
 
 // ---------------------------------------------------------------------------
+// Thinking indicator — shown in place of an empty assistant bubble
+// while the agent is mid-flight (no text/chart frame received yet).
+// Three dots scale + fade in sequence with staggered delays so they
+// read as the canonical "AI is composing a response" affordance the
+// user has seen in every other AI chat product. Honors
+// `prefers-reduced-motion` — when reduced, the dots stay at full
+// opacity instead of pulsing.
+// ---------------------------------------------------------------------------
+
+function ThinkingIndicator() {
+  return (
+    <Flex
+      align="center"
+      gap={2}
+      data-testid="chat-thinking-indicator"
+      aria-live="polite"
+      role="status"
+      bg="ui.surface"
+      borderWidth="1px"
+      borderColor="ui.border"
+      borderRadius="lg"
+      px={4}
+      py={3}
+      maxW="100%"
+      alignSelf="flex-start"
+      css={{
+        "@keyframes thinking-dot-pulse": {
+          "0%, 80%, 100%": { opacity: 0.25, transform: "scale(0.7)" },
+          "40%": { opacity: 1, transform: "scale(1)" },
+        },
+        "@media (prefers-reduced-motion: reduce)": {
+          "& [data-thinking-dot]": {
+            animation: "none",
+            opacity: 0.6,
+            transform: "none",
+          },
+        },
+      }}
+    >
+      <Text fontSize="sm" color="ui.text.secondary" fontStyle="italic">
+        {THINKING_INDICATOR_LABEL}
+      </Text>
+      <Flex gap={1} aria-hidden="true">
+        {[0, 1, 2].map((i) => (
+          <Box
+            key={i}
+            data-thinking-dot
+            w="6px"
+            h="6px"
+            borderRadius="full"
+            bg="ui.text.secondary"
+            style={{
+              animation: "thinking-dot-pulse 1.2s ease-in-out infinite",
+              animationDelay: `${i * 0.18}s`,
+            }}
+          />
+        ))}
+      </Flex>
+    </Flex>
+  )
+}
+
+// ---------------------------------------------------------------------------
 // Message list
 // ---------------------------------------------------------------------------
 
@@ -316,18 +380,30 @@ function MessageList({ messages }: MessageListProps) {
 
   return (
     <Flex direction="column" gap={3} data-testid="chat-message-list">
-      {messages.map((msg, idx) =>
-        msg.role === "user" ? (
-          <UserBubble key={`user-${idx}`} content={msg.content} />
-        ) : (
+      {messages.map((msg, idx) => {
+        if (msg.role === "user") {
+          return <UserBubble key={`user-${idx}`} content={msg.content} />
+        }
+        // Assistant turn. While the agent is mid-flight (no text + no
+        // chart frame received yet), render the `<ThinkingIndicator>`
+        // loader instead of an empty assistant bubble. Reasoning
+        // frames may already have arrived but they're not surfaced
+        // here — the full reasoning trail lands inside the
+        // `<AssistantBubble>` once content is available, keeping the
+        // pre-answer state visually clean (just "Thinking …").
+        const hasContent = msg.content.length > 0 || (msg.charts ?? []).length > 0
+        if (!hasContent) {
+          return <ThinkingIndicator key={`asst-${idx}`} />
+        }
+        return (
           <AssistantBubble
             key={`asst-${idx}`}
             content={msg.content}
             reasoning={msg.reasoning ?? []}
             charts={msg.charts ?? []}
           />
-        ),
-      )}
+        )
+      })}
       <Box ref={endRef} aria-hidden="true" data-testid="chat-message-list-end" />
     </Flex>
   )

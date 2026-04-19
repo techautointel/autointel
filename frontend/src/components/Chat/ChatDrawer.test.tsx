@@ -324,6 +324,68 @@ describe("<ChatDrawer> — streaming state", () => {
 })
 
 // ---------------------------------------------------------------------------
+// Thinking indicator (loader for in-flight assistant turn)
+// ---------------------------------------------------------------------------
+
+describe("<ChatDrawer> — thinking indicator", () => {
+  it("renders <ThinkingIndicator> in place of an empty assistant bubble", () => {
+    renderDrawer({
+      isOpen: true,
+      isStreaming: true,
+      messages: [
+        { role: "user", content: "How many BMWs?" },
+        // Assistant turn just spawned — no text + no charts yet.
+        { role: "assistant", content: "", reasoning: [], charts: [] },
+      ],
+    })
+
+    expect(screen.getByTestId("chat-thinking-indicator")).toBeInTheDocument()
+    // Empty assistant bubble should NOT also render — the indicator
+    // replaces the bubble entirely while waiting for content.
+    expect(screen.queryByTestId("chat-assistant-bubble")).toBeNull()
+  })
+
+  it("swaps the indicator for a real <AssistantBubble> once content arrives", () => {
+    renderDrawer({
+      isOpen: true,
+      isStreaming: true,
+      messages: [
+        { role: "user", content: "How many BMWs?" },
+        {
+          role: "assistant",
+          content: "There are 35,132 BMWs in Kaunas.",
+          reasoning: [],
+          charts: [],
+        },
+      ],
+    })
+
+    expect(screen.queryByTestId("chat-thinking-indicator")).toBeNull()
+    expect(screen.getByTestId("chat-assistant-bubble")).toBeInTheDocument()
+  })
+
+  it("indicator replaces the bubble even when reasoning has streamed in (only text/charts count)", () => {
+    renderDrawer({
+      isOpen: true,
+      isStreaming: true,
+      messages: [
+        { role: "user", content: "How many BMWs?" },
+        // Reasoning frames have arrived but text hasn't yet — this is
+        // still the "thinking" state.
+        {
+          role: "assistant",
+          content: "",
+          reasoning: ["Calling get_top_brands(marke=BMW)"],
+          charts: [],
+        },
+      ],
+    })
+
+    expect(screen.getByTestId("chat-thinking-indicator")).toBeInTheDocument()
+  })
+})
+
+// ---------------------------------------------------------------------------
 // Reasoning trail
 // ---------------------------------------------------------------------------
 
@@ -457,7 +519,8 @@ describe("<ChatDrawer> — auto-scroll", () => {
 
   it("renders a tail sentinel and calls scrollIntoView on initial mount with messages", () => {
     const scrollSpy = vi.fn()
-    Element.prototype.scrollIntoView = scrollSpy as unknown as typeof Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView =
+      scrollSpy as unknown as typeof Element.prototype.scrollIntoView
 
     renderDrawer({
       isOpen: true,
@@ -476,7 +539,8 @@ describe("<ChatDrawer> — auto-scroll", () => {
 
   it("calls scrollIntoView again when streaming text grows the last assistant message", () => {
     const scrollSpy = vi.fn()
-    Element.prototype.scrollIntoView = scrollSpy as unknown as typeof Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView =
+      scrollSpy as unknown as typeof Element.prototype.scrollIntoView
 
     const ctx1 = buildContextValue({
       isOpen: true,

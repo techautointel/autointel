@@ -51,6 +51,9 @@ export const RETRY_BUTTON_LABEL = "Retry" as const
 /** Summary text on the collapsible reasoning trail (`<details>` summary). */
 export const REASONING_TOGGLE_LABEL = "Thinking…" as const
 
+/** Loader label shown while waiting for the first assistant frame to arrive. */
+export const THINKING_INDICATOR_LABEL = "Thinking" as const
+
 /**
  * Sidebar nav-item label for the AI entry. Consumed by
  * `frontend/src/components/Common/Sidebar.tsx` (T09) as the byte-exact
