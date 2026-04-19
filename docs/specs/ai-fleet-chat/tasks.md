@@ -387,7 +387,7 @@
 
 ## T11 — Manual smoke + end-of-spec gate
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `docs/specs/ai-fleet-chat/notes.md`
 - **Depends**: T10

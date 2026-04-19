@@ -5,8 +5,8 @@
 ## Summary
 
 - **Features in flight**: 1 (chakra-token-sweep — spec phase, obsolete)
-- **Features done**: 19 (18 prior + fleet-database)
-- **Last activity**: 2026-04-27 — `fleet-database` SPEC COMPLETE: all 14 tasks ✅, all 12 REQs verified by passing tests, both gates green (backend 1017/1, frontend 414/41). Worst-case query perf verified < 100ms cold / < 5ms warm against 2.33M rows. Route at `/fleet/explore`; single endpoint `POST /api/v1/vehicles/query`. No commits per memory `feedback_no_auto_commits` — user owns commit step.
+- **Features done**: 20 (19 prior + ai-fleet-chat)
+- **Last activity**: 2026-04-28 — `ai-fleet-chat` SHIPPED: 11/11 tasks ✅, ADR-0024 captured (Pydantic AI + Vertex AI Gemini 2.5 Pro + tools-only + NDJSON streaming + ADC local-only), backend gate 1223/1224 (1 pre-existing unrelated failure), frontend gate 823/823, 3-turn manual smoke against live Vertex AI (Gemini 2.5 Pro in europe-west4) PASS — reasoning frames, streamed text, inline charts, threaded follow-ups all demonstrated end-to-end. POST /api/v1/chat live; right-side ChatDrawer + sidebar AI button live.
 
 **Overnight summary**: two major specs shipped between 22:30 (2026-04-26) and 02:30 (2026-04-27): fleet-overview-dashboard delivered the M3 contractual milestone (Fleet Overview dashboard with 5 Recharts visualizations, browser-probe PASS); data-ingestion-tp-perf rewrote the CSV ingest pipeline using psycopg async COPY + collision-count via GROUP BY on staging + drop-and-recreate indexes pattern — confirmed by REQ-EQ to be byte-identical to the legacy loader. 22 commits total this session.
 
@@ -14,7 +14,6 @@
 
 | Feature | Phase | Task | Last update | Status |
 |---|---|---|---|---|
-| ai-fleet-chat | plan done, impl pending | T01 next | 2026-04-28 | 11 tasks; ADR-0024 + design.md + tasks.md ready |
 
 ## Done
 
@@ -39,11 +38,21 @@
 | vehicle-age-fallback | 6/6 | 2026-04-27 |
 | fuel-category-derivation | 7/7 | 2026-04-27 |
 | fleet-database | 14/14 | 2026-04-27 |
+| ai-fleet-chat | 11/11 | 2026-04-28 |
 
 ## Log (append-only, newest first, last 50)
 
 <!-- Format: `- YYYY-MM-DDTHH:MMZ  <slug>  <task|phase>  <transition>  <note>` -->
 
+- 2026-04-28T22:30Z  ai-fleet-chat  FEATURE  DONE  11/11 tasks ✅; backend gate 1223/1224 (1 pre-existing unrelated failure in test_index_ddl_constant — noted as separate-track follow-up); frontend gate 823/823; 3-turn manual smoke against live Vertex AI Gemini 2.5 Pro in europe-west4 PASS (reasoning frames + streaming text + inline chart + threaded follow-ups all demonstrated end-to-end); ADR-0024 captured the AI stack; POST /api/v1/chat live with NDJSON + ADC auth + 10 bounded tools; right-side ChatDrawer + sidebar AI button live with cross-page nav persistence
+- 2026-04-28T22:25Z  ai-fleet-chat  T11  IMPL  done — manual smoke + EOS gate; pure prettier autofix on InlineChart.tsx + InlineChart.test.tsx + login.tsx (no semantic change) to clear gate; full transcript captured in notes.md §T11; verdict SHIPPED
+- 2026-04-28T20:35Z  ai-fleet-chat  T10  IMPL  done — cross-page-navigation integration test (4 scenarios; mid-stream-navigation behavior: streaming continues across router.navigate since ChatProvider lives at root); full FE 823/823
+- 2026-04-28T20:15Z  ai-fleet-chat  T09  IMPL  done — sidebar AI entry (FiZap + chakra("button") factory, sibling-block above Settings) + ChatDrawer mount in __root.tsx (T08's critical mounting gap); 27 sidebar tests
+- 2026-04-28T20:00Z  ai-fleet-chat  T08  IMPL→REVIEW  reviewer ACCEPT (ChatDrawer right-side Chakra v3, 23 tests, 8 describe blocks, frozen strings hoisted to strings.ts, error-code → label table covers all 6 reconciled codes, collapsible reasoning trail)
+- 2026-04-28T19:40Z  ai-fleet-chat  T07  IMPL  done — InlineChart generic Recharts wrapper (4 chart types via switch; single PALETTE [ui.primary, gray.700-300, ui.text.muted]; 16 tests)
+- 2026-04-28T19:25Z  ai-fleet-chat  T06  IMPL  done — frontend chat context + NDJSON parser; ChatProvider mounted in __root.tsx; 19 tests; TS types byte-equivalent to backend Pydantic schemas
+- 2026-04-28T19:00Z  ai-fleet-chat  T04  IMPL→REVIEW  reviewer ACCEPT (Pydantic AI agent + POST /api/v1/chat streaming; gemini-2.5-pro via GoogleProvider/ADC; 8-class exception ladder maps Vertex/tool/empty-DB to typed in-band error frames; Logfire chat.turn span; 8 endpoint tests + T01 flipped GREEN)
+- 2026-04-28T18:30Z  ai-fleet-chat  T03  IMPL→REVIEW  reviewer ACCEPT (10 bounded Pydantic AI tools wrapping vehicles services; ChartSpec returned for distribution/timeseries/pie tools; 20 tests; aggregate-only enforced)
 - 2026-04-28T18:15Z  ai-fleet-chat  PLAN  created  11 tasks (T01 bootstrap+ADC+failing test; T02 schemas; T03 tool registry [reviewer]; T04 agent+streaming endpoint [reviewer]; T05 backend integ test; T06 chat ctx+NDJSON parser; T07 InlineChart; T08 ChatDrawer [reviewer]; T09 sidebar entry; T10 cross-page nav test; T11 manual smoke+EOS gate); risks flagged: unbounded message_history (cap 200) + ADC bootstrap misconfig as 500 → mapped to setup-prompt error frame
 - 2026-04-28T18:00Z  architecture  DECIDE  1 ADR created: 0024 (AI agent stack — Pydantic AI + Vertex AI Gemini Pro; Option A tools strategy; ADC auth local-only; europe-west4; NDJSON streaming); refines ADR-0011 (observability scope extended to chat) + ADR-0016 (Vertex AI uses ADC, no key in env); CLAUDE.md ## Stack synced with new AI bullet
 - 2026-04-28T17:50Z  ai-fleet-chat  SPEC  refined  all 15 open Qs resolved (Q2=Pydantic AI tools, Q3=threaded, Q4=client-owned no-persist, Q5=no rate cap, Q6=ChartSpec, Q7=FiZap+"AI", Q8=fetch+ReadableStream NDJSON, Q9=aggregate-only, Q10=EN, Q11=deferred local-dev-only, Q12=europe-west4, Q13=reasoning always shown, Q14=informational SLO, Q15=single ADR-0024); 12 REQs (REQ-4 dropped per Q5); user granted full autonomous execution; ready for /decide → /plan

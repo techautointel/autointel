@@ -185,11 +185,7 @@ function LoginPage() {
                     <Field.Label htmlFor="password" color="ui.text.secondary" m={0}>
                       Password
                     </Field.Label>
-                    <InlineLinkButton
-                      type="button"
-                      onClick={() => undefined}
-                      fontSize="xs"
-                    >
+                    <InlineLinkButton type="button" onClick={() => undefined} fontSize="xs">
                       Forgot password?
                     </InlineLinkButton>
                   </Box>
@@ -236,10 +232,7 @@ function LoginPage() {
             </form>
             <Text textAlign="center" fontSize="sm" color="ui.text.secondary">
               Don&apos;t have an account?{" "}
-              <InlineLinkButton
-                type="button"
-                onClick={() => setShowRegisterNotice(true)}
-              >
+              <InlineLinkButton type="button" onClick={() => setShowRegisterNotice(true)}>
                 Register
               </InlineLinkButton>
             </Text>

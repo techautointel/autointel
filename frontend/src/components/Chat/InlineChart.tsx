@@ -324,8 +324,7 @@ function InlinePieChart({ spec }: { spec: ChartSpec }) {
                 }
                 // Walk the gray slice of the palette (skip slot 0 which is
                 // the focal `ui.primary`).
-                const grayFill =
-                  PALETTE[Math.min(1 + nonFocalSeen, PALETTE.length - 1)]
+                const grayFill = PALETTE[Math.min(1 + nonFocalSeen, PALETTE.length - 1)]
                 nonFocalSeen += 1
                 return <Cell key={entry.name} fill={grayFill} />
               })
@@ -339,9 +338,7 @@ function InlinePieChart({ spec }: { spec: ChartSpec }) {
           <Legend
             verticalAlign="bottom"
             height={32}
-            formatter={(value: string) => (
-              <span style={{ color: LEGEND_TEXT_COLOR }}>{value}</span>
-            )}
+            formatter={(value: string) => <span style={{ color: LEGEND_TEXT_COLOR }}>{value}</span>}
           />
         </PieChart>
       </ResponsiveContainer>

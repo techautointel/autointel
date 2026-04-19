@@ -105,9 +105,7 @@ function assertNoHexInColorAttrs(container: HTMLElement) {
       // nodes ONLY when a consumer passes an explicit hex via `tick.fill`.
       // We pin every tick fill to a CSS variable, so this branch is a
       // regression signal.
-      throw new Error(
-        `Found hex color in style on <${el.tagName.toLowerCase()}>: ${styleAttr}`,
-      )
+      throw new Error(`Found hex color in style on <${el.tagName.toLowerCase()}>: ${styleAttr}`)
     }
   }
 }
