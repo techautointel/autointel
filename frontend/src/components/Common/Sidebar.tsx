@@ -106,23 +106,27 @@ const Sidebar = () => {
       borderRightColor="ui.border"
       overflow="hidden"
     >
-      <Flex flexDir="column" w="100%" h="100%" p={6}>
-        {/* Logo */}
-        <Box py={4} borderBottom="1px solid" borderColor="ui.border" mb={6}>
+      <Flex flexDir="column" w="100%" h="100%" px={4} py={4}>
+        {/* Logo — compacted: max-width halved (360→200) and chrome
+            tightened (`py={2}`, `mb={3}`) so the 9 nav items + the
+            AI hero button fit a 720px viewport without scroll. */}
+        <Box py={2} borderBottom="1px solid" borderColor="ui.border" mb={3}>
           <img
             src="/logo.png"
             alt="AutoIntel.lt"
             style={{
               width: "100%",
-              maxWidth: "360px",
+              maxWidth: "200px",
               display: "block",
               margin: "0 auto",
             }}
           />
         </Box>
 
-        {/* Main navigation */}
-        <VStack align="stretch" gap={1}>
+        {/* Main navigation — `py={2}` per row (was 3) shaves ~9px
+            per item × 9 items = 81px reclaim, freeing room for the
+            pinned AI button at the bottom. */}
+        <VStack align="stretch" gap={0.5}>
           {navItems.map((item) => {
             const isActive = currentPath === item.to
             return (
@@ -130,8 +134,8 @@ const Sidebar = () => {
                 <Flex
                   align="center"
                   gap={3}
-                  px={4}
-                  py={3}
+                  px={3}
+                  py={2}
                   borderRadius="lg"
                   bg={isActive ? "blue.50" : "transparent"}
                   color={isActive ? "ui.primary" : "ui.text.secondary"}
@@ -153,8 +157,8 @@ const Sidebar = () => {
             from the main menu. The `<FiChevronRight>` glyph hints
             that clicking opens a side panel (the chat drawer slides
             in from the right). */}
-        <Box mt="auto" pt={4}>
-          <Box borderTop="1px dashed" borderColor="ui.border" mb={4} />
+        <Box mt="auto" pt={3}>
+          <Box borderTop="1px dashed" borderColor="ui.border" mb={3} />
           <AiSidebarButton
             type="button"
             aria-label={SIDEBAR_AI_LABEL}
@@ -167,7 +171,7 @@ const Sidebar = () => {
               },
             }}
           >
-            <Flex align="center" gap={3} px={4} py={3}>
+            <Flex align="center" gap={3} px={3} py={2}>
               <Box as="span" data-icon="FiZap" display="inline-flex">
                 <FiZap size={18} />
               </Box>
