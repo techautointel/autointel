@@ -176,12 +176,12 @@ const Sidebar = () => {
               <Box as="span" data-icon="AnalyticSparkle" display="inline-flex">
                 <SparkleGlyph size={20} />
               </Box>
-              <Box as="span" data-icon="AiLettermark" display="inline-flex" aria-hidden="true">
-                <AiLettermark size={22} />
-              </Box>
               <Text fontSize="sm" fontWeight="semibold" letterSpacing="wide">
                 {SIDEBAR_AI_LABEL}
               </Text>
+              <Box as="span" data-icon="AiLettermark" display="inline-flex" aria-hidden="true">
+                <AiLettermark size={22} />
+              </Box>
               <Box
                 as="span"
                 data-icon="FiChevronRight"

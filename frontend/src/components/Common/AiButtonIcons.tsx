@@ -1,26 +1,16 @@
 // Branded SVG glyphs for the sidebar's AI Analytic hero button.
 //
-// Lives in its own file (rather than inline in `Sidebar.tsx`) for two
-// reasons:
-//   1. The "Ai" lettermark is a branded asset whose gradient identity
-//      lives in two specific hex literals (`#0074F4`, `#ED52F1`). The
-//      `Sidebar.tsx` source-level no-hex grep test (`Sidebar.test.tsx`
-//      § Fleet Database entry) intentionally fails on hex literals in
-//      that file. Branded SVG asset internals are a legitimate
-//      exception to the project's "no hardcoded hex" hot-rule from
-//      CLAUDE.md, but isolating them here keeps the Sidebar.tsx
-//      grep clean.
-//   2. The two glyphs are decorative chrome on the AI button only —
-//      no other consumers in the project. Co-locating them next to
-//      `Sidebar.tsx` documents the affordance without polluting the
-//      generic `Common/` icon namespace.
+// Lives in its own file (rather than inline in `Sidebar.tsx`) so the
+// branded asset internals stay isolated from the surrounding nav-row
+// styling. Co-located with `Sidebar.tsx` because both glyphs are
+// decorative chrome on the AI button only — no other consumers.
 //
-// Both components are pure presentational SVG — no state, no theme
-// access. `SparkleGlyph` uses `currentColor` so the parent's
-// `color="white"` flows through. `AiLettermark` carries its own
-// blue→pink gradient defined via inline `<linearGradient>` stops; the
-// `gradId` prop ensures multiple lettermarks on the same page never
-// collide on the SVG `<defs>` ID.
+// Both components are pure presentational SVG with no state and no
+// theme access. They both use `currentColor` so the parent's
+// `color` prop flows through (the AI button sets `color="white"`,
+// which paints the glyph + lettermark white on the purple→pink
+// gradient — the previous blue→pink gradient lettermark blended
+// into the gradient background and was hard to read).
 
 interface IconProps {
   size?: number
@@ -45,13 +35,7 @@ export function SparkleGlyph({ size = 20 }: IconProps) {
   )
 }
 
-interface AiLettermarkProps extends IconProps {
-  /** Unique gradient ID — required when multiple lettermarks render on
-   *  the same page so the SVG `<defs>` IDs never collide. */
-  gradId?: string
-}
-
-export function AiLettermark({ size = 22, gradId = "ai-lettermark-grad" }: AiLettermarkProps) {
+export function AiLettermark({ size = 22 }: IconProps) {
   // Lettermark aspect ratio is 22:16; preserve when scaling.
   const height = Math.round((size * 16) / 22)
   return (
@@ -63,31 +47,16 @@ export function AiLettermark({ size = 22, gradId = "ai-lettermark-grad" }: AiLet
       viewBox="0 0 22 16"
     >
       <path
-        fill={`url(#${gradId})`}
+        fill="currentColor"
         fillRule="evenodd"
         d="M3.118 1.952 1.666 3.404v9.667l1.452 1.453H18.82l.43-.431 1.022-1.022V3.404L18.82 1.952zm16.2-1.204H2.62L.463 2.905V13.57l2.157 2.157h16.698l.784-.784 1.373-1.373V2.905z"
         clipRule="evenodd"
       />
       <path
-        fill={`url(#${gradId})`}
+        fill="currentColor"
         d="m8.492 4.977-2.4 6.522h1.255l.608-1.74h2.912l.606 1.74h1.25l-2.39-6.522zM8.3 8.768l1.043-2.985h.14l1.039 2.985z"
       />
-      <path fill={`url(#${gradId})`} d="M14.918 4.977h-1.225V11.5h1.225z" />
-      <defs>
-        <linearGradient
-          id={gradId}
-          x1="-2.577"
-          x2="10.706"
-          y1="16.931"
-          y2="-0.491"
-          gradientUnits="userSpaceOnUse"
-        >
-          {/* Brand-asset gradient stops (exception to CLAUDE.md no-hex hot-rule
-              per the file banner — branded SVG asset, not UI styling). */}
-          <stop stopColor="#0074F4" />
-          <stop offset="1" stopColor="#ED52F1" />
-        </linearGradient>
-      </defs>
+      <path fill="currentColor" d="M14.918 4.977h-1.225V11.5h1.225z" />
     </svg>
   )
 }
