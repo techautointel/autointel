@@ -3,6 +3,7 @@ import { Link, useRouterState } from "@tanstack/react-router"
 import {
   FiActivity,
   FiBarChart2,
+  FiChevronRight,
   FiClock,
   FiDatabase,
   FiGlobe,
@@ -24,9 +25,9 @@ interface NavItem {
 
 // Order matters: the visual layout of the sidebar mirrors this array.
 // The "AI" row is intentionally NOT a member of this list — it lives in
-// its own pinned-to-top sibling block above the navigation, with an
-// AI-themed purple→pink gradient so it reads as the platform's hero
-// action rather than a sibling navigation item.
+// its own pinned-to-bottom sibling block below the navigation, with an
+// AI-themed purple→pink gradient + a right-chevron affordance so it
+// reads as "opens a side panel" rather than a sibling nav item.
 const navItems: NavItem[] = [
   { label: "Fleet Overview", icon: FiHome, to: "/" },
   { label: "Fleet Database", icon: FiDatabase, to: "/fleet/explore" },
