@@ -24,3 +24,14 @@
 - No security surface change: SQL CASE built via parameterized SQLAlchemy expressions (no raw string concatenation), no PII exposure (the bucket label is a fixed enum string, not user input), no untrusted-path I/O, no secrets.
 - `# type: ignore[no-untyped-def]` on `_classify_origin_bloc()` matches the file's existing convention for inline `case`/`func` builders; can be tightened later if the team standardizes on `ColumnElement[str]` annotations module-wide.
 - Out-of-T06-scope (not a regression): the working tree carries unrelated edits in `chat/tools.py`, `ai-chat-generic-tools` spec/tasks, `test_generic_filters.py`, and `docs/progress.md`. None overlap with T06's boundary; orchestrator should ensure the T06 commit is scoped to the 3 declared files only.
+
+## T08 — 2026-04-29T13:50Z
+
+**Verdict**: ACCEPT
+
+**Rationale**: The 2-column SELECT extension in `_build_row_page_query` is purely additive — JOINs/WHERE/order/limit/offset are byte-unchanged. The route layer correctly computes `production_year_derived = resolved_snapshot.year - row.vehicle_age_years` (with a NULL guard on both operands) using `result["snapshot_date"]` returned by `query_vehicles`. All 13 prior row-dict keys are preserved verbatim, including raw `gamybos_metai` per Decision 3. The 3 new tests cover tier-1 (`gamybos_metai`), tier-3 (`pirm_reg_data_lt` with divergent raw value to keep the passthrough assertion load-bearing), and the NULL-tier (using `.get()` to tolerate `response_model_exclude_none=True`); all 3 green plus 102 vehicles-query regressions. The single `make check-backend` failure (`test_index_ddl_constant`) is pre-existing — reproduces at `6829177~1` and lives in `app/modules/vehicles/services.py` INDEX_DDL territory that T08 does not touch.
+
+**Observations**:
+- The pre-existing `test_index_ddl_constant` failure is unrelated to this task but should be filed as a follow-up — `INDEX_DDL` in `services.py:1495` is missing `ix_vehicle_snapshots_snap_marke` and `ix_vehicle_snapshots_snap_marke_model`, which are present in `VehicleSnapshot.__table_args__`.
+- Three pre-existing `# noqa` warnings in `routes.py` (lines 1072/1075/1251) are unrelated to T08; they were already there at `6829177~1`.
+- T09 (frontend mirror) is correctly out of scope.
