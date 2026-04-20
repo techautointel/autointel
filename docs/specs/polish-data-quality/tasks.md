@@ -370,7 +370,7 @@
 
 ## T07 — Backend: refresh `test_age_mileage_stats.py` for new bucket distribution (REQ-7)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/tests/vehicles/test_age_mileage_stats.py`
 - **Depends**: T04 (production-year helper now derived) AND T03
@@ -1060,7 +1060,87 @@ Appended by implementer / debugger / qa-engineer. One section per task.
 
 ### T07 notes
 
-- (empty)
+- **Attempt 1**: passed.
+- Pre-edit baseline: `cd backend && uv run pytest
+  tests/vehicles/test_age_mileage_stats.py -v` → **3 failed, 24
+  passed**. The 3 failures matched T03's pre-enumerated drift surface
+  exactly:
+  1. `test_stats_by_mileage_populated_returns_7_buckets_in_order` —
+     `assert sum(item["count"]) == 28` ❌ (got 29: LADA NIVA NULL RIDA
+     → "Unknown" mileage bucket +1).
+  2. `test_stats_by_body_type_populated_returns_top8_plus_other` —
+     `assert sum(item["count"]) == 28` ❌ (got 29: LADA NIVA
+     `Visureigis` body type +1).
+  3. `test_stats_by_production_year_zero_count_buckets_included` —
+     populated_years dict pinned to OLD raw-`GAMYBOS_METAI` rule →
+     mismatched under T04's ADR-0028 derived rule. JEEP WRANGLER
+     (tier-2 PIRM_REG_DATA=2013-04-12 → vehicle_age_years=13) now
+     populates "2013" instead of "Unknown"; LADA NIVA (tier-3
+     PIRM_REG_DATA_LT=2018-08-15 → vehicle_age_years=8) populates
+     "2018".
+- **Edit summary** — touched only
+  `backend/tests/vehicles/test_age_mileage_stats.py`. **5 logical
+  edits**:
+  * 2 simple integer-count flips: `28 → 29` at the mileage and
+    body-type sum-sanity assertions (refreshed comments to reference
+    LADA NIVA / T03).
+  * 1 production-year-rule rewrite at
+    `test_stats_by_production_year_zero_count_buckets_included`:
+    re-derived the `populated_years` dict against the NEW derived
+    expression (16 entries, total 28 in-window rows); flipped
+    `"Unknown" == 1` to `"Unknown" == 0` (no NULL-tier rows after
+    T03's LADA NIVA addition pulls the last NULL-resolution row,
+    JEEP WRANGLER, into tier-2). `"2013"` count: 2 → 3 (JEEP
+    WRANGLER joins). `"2018"` count: 2 → 3 (LADA NIVA joins).
+    Refreshed the test docstring to call out ADR-0028 + T03.
+  * 2 narrative comment refreshes: the module-level T04 docstring at
+    file top and the section-header narrative block above the
+    production-year tests, both updated to document the ADR-0028
+    derived-bucketing rule and the JEEP WRANGLER / LADA NIVA tier
+    resolutions.
+- **Production-year-rule rewrites — count: 1** (the
+  `_zero_count_buckets_included` test). Other production-year tests
+  (`_populated_returns_33_buckets_chronological`,
+  `_empty_db_returns_404`) needed no assertion changes — envelope
+  shape and 404 contract are rule-invariant.
+- **Integer-count assertion changes — count: 4** (3 hardcoded
+  per-bucket counts in the populated_years dict + 2 sum-sanity
+  assertions + 1 Unknown-bucket pin). Re-deriving `populated_years`
+  was the load-bearing edit.
+- **Tests on /by-first-lt-reg-year** (`_populated_returns_33_*`,
+  `_distinct_from_production_year`, `_zero_count_buckets_included`,
+  `_empty_db_returns_404`): UNCHANGED. The
+  `_distinct_from_production_year` test verifies PORSCHE CAYENNE's
+  `prod_by_bucket["2010"] == 3` still holds because PORSCHE's tier-1
+  GAMYBOS_METAI=2010 derives `vehicle_age_years=16` →
+  `2026 - 16 = 2010`, the same bucket as the raw column produces.
+  The distinctness pin (`lt_reg_by_bucket["2010"] == 2`,
+  `lt_reg_by_bucket["2024"] == 2`) survives intact because the
+  first-LT-reg-year helper still buckets on
+  `EXTRACT(YEAR FROM PIRM_REG_DATA_LT)`.
+- **Tests on the 5 unrelated endpoints** (mileage, matrix, body-type,
+  avg-mileage, high-mileage segments): only the 2 hardcoded sum
+  assertions needed flipping. The matrix test's
+  `expected_total = sum(non-Unknown mileage counts from oracle)`
+  re-derives from the fixture so it auto-adapts (LADA NIVA's NULL
+  RIDA lands in "Unknown" mileage which is excluded → matrix sum
+  stays at 27, no edit needed). The avg-mileage test's
+  `count_with_rida == 27` survives (29 rows minus 2 NULL RIDA rows =
+  27, per T03 design intent). The high-mileage `_EXPECTED_TOP_20`
+  sequence stays byte-stable (LADA NIVA NULL RIDA → excluded from
+  the high-mileage filter, no churn in the top-20 ordering).
+- **pytest output**: `27 passed in 13.34s` (was 24 passed / 3 failed
+  baseline). `ruff check` + `ruff format --check` both clean on the
+  touched file.
+- **Boundary held**: only
+  `backend/tests/vehicles/test_age_mileage_stats.py` modified. No
+  production code touched. T07 is pure test-assertion alignment per
+  the planner contract.
+- Per spec convention ("NO auto-commit for this spec"), no commit
+  created — working tree left dirty for human review.
+- **No deviations from the planner's prompt**. The 3 hardcoded sum
+  assertions T03 enumerated are exactly the set that needed flipping;
+  no surprise drift surfaced.
 
 ### T08 notes
 

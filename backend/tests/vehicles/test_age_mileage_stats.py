@@ -16,6 +16,14 @@ zero-count buckets are included, (c) REQ-2 distinctness — the row with
 ``GAMYBOS_METAI=2010`` and ``PIRM_REG_DATA_LT='2024-03-15'`` lands in
 ``"2010"`` for REQ-1 and in ``"2024"`` for REQ-2, and (d) empty-DB →
 404 byte-exact ``{"detail": "no snapshots ingested yet"}``.
+
+polish-data-quality T07 — production-year bucketing now uses the
+derived expression ``snapshot_date.year - vehicle_age_years`` per
+ADR-0028 (was raw ``GAMYBOS_METAI``). Tests on
+``/stats/by-production-year`` were re-derived against the new rule
++ the 29-row T03 fixture refresh (LADA NIVA tier-3 row added).
+Tests on ``/stats/by-first-lt-reg-year`` are UNCHANGED — that
+helper still buckets on ``EXTRACT(YEAR FROM PIRM_REG_DATA_LT)``.
 """
 
 from __future__ import annotations
@@ -418,15 +426,29 @@ def test_fixture_shape() -> None:
 #     ``PIRM_REG_DATA_LT`` rows respectively.
 #
 # Snapshot date pinned to ``2026-01-01`` so the 30-year cap window is
-# ``[1996..2026]``. Fixture coverage (per T03):
+# ``[1996..2026]``. Fixture coverage (per T03 / polish-data-quality T07):
 #
-#   * 1990 row (ALFA ROMEO 159) → ``">30 yrs"`` for REQ-1.
-#   * NULL ``GAMYBOS_METAI`` row (JEEP WRANGLER) → ``"Unknown"`` for REQ-1.
+#   * REQ-1 (``/by-production-year``) buckets on the DERIVED expression
+#     ``snapshot_year - vehicle_age_years`` per ADR-0028. The 3-tier
+#     ``vehicle_age_years`` fallback resolves rows like JEEP WRANGLER
+#     (NULL ``GAMYBOS_METAI``, ``PIRM_REG_DATA=2013-04-12``) to
+#     ``vehicle_age_years=13`` → bucket ``"2013"`` (was ``"Unknown"``
+#     under the pre-ADR-0028 raw-``GAMYBOS_METAI`` rule). LADA NIVA
+#     (NULL ``GAMYBOS_METAI``, NULL ``PIRM_REG_DATA``,
+#     ``PIRM_REG_DATA_LT=2018-08-15``) resolves to
+#     ``vehicle_age_years=8`` → bucket ``"2018"``.
+#   * 1990 row (ALFA ROMEO 159: ``GAMYBOS_METAI=1990`` → tier-1 →
+#     ``vehicle_age_years=36``) → ``">30 yrs"`` for REQ-1.
+#   * The new fixture has zero NULL-tier rows so REQ-1's ``"Unknown"``
+#     bucket holds count=0.
 #   * 1995 row (ALFA ROMEO 159 PIRM_REG_DATA_LT=1995-04-10) → ``">30 yrs"``
 #     for REQ-2.
 #   * Row 28 (PORSCHE CAYENNE: GAMYBOS_METAI=2010 AND
-#     PIRM_REG_DATA_LT=2024-03-15) → REQ-2 distinctness assertion: lands
-#     in ``"2010"`` bucket for REQ-1 and in ``"2024"`` bucket for REQ-2.
+#     PIRM_REG_DATA_LT=2024-03-15) → REQ-2 distinctness assertion:
+#     under the new derived rule its tier-1 ``vehicle_age_years=16``
+#     still lands the row in ``"2010"`` bucket for REQ-1 (because the
+#     derived year ``2026 - 16 = 2010`` matches the raw ``GAMYBOS_METAI``);
+#     in ``"2024"`` bucket for REQ-2 (helper unchanged).
 
 _API = "/api/v1"
 _STATS_BY_PRODUCTION_YEAR = f"{_API}/vehicles/stats/by-production-year"
@@ -572,9 +594,19 @@ async def test_stats_by_production_year_zero_count_buckets_included(
 ) -> None:
     """REQ-1 — buckets with ``count == 0`` ARE INCLUDED.
 
-    The 28-row fixture only populates ~17 distinct in-window production
-    years; the remaining ~14 individual-year buckets MUST still be present
-    with ``count = 0`` so the bar chart renders all 33 slots.
+    The 29-row fixture only populates ~17 distinct in-window production
+    years (under the ADR-0028 derived rule); the remaining ~14
+    individual-year buckets MUST still be present with ``count = 0`` so
+    the bar chart renders all 33 slots.
+
+    polish-data-quality T07 — bucketing now uses the derived expression
+    ``snapshot_year - vehicle_age_years`` (ADR-0028). The 3-tier
+    ``vehicle_age_years`` fallback (``GAMYBOS_METAI`` → ``PIRM_REG_DATA``
+    → ``PIRM_REG_DATA_LT``) resolves rows like JEEP WRANGLER (tier-2,
+    PIRM_REG_DATA=2013-04-12) and LADA NIVA (tier-3, PIRM_REG_DATA_LT=
+    2018-08-15) to non-NULL ``vehicle_age_years``, so they no longer
+    collapse into ``"Unknown"`` — they instead populate ``"2013"``
+    (JEEP) and ``"2018"`` (LADA NIVA) per the derived year.
     """
     await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
     await _ingest_fixture(async_db_session)
@@ -586,22 +618,31 @@ async def test_stats_by_production_year_zero_count_buckets_included(
 
     by_bucket = {item["bucket"]: item["count"] for item in body["items"]}
 
-    # Production-year populations from the fixture (snapshot 2026), per
-    # the fixture's GAMYBOS_METAI distribution:
+    # Per-bucket populations from the 29-row fixture (snapshot 2026)
+    # derived under ADR-0028's ``snapshot_year - vehicle_age_years`` rule.
+    # The 3-tier fallback resolves JEEP WRANGLER's PIRM_REG_DATA=2013-04-12
+    # to ``vehicle_age_years=13`` → bucket "2013", and LADA NIVA's
+    # PIRM_REG_DATA_LT=2018-08-15 to ``vehicle_age_years=8`` → bucket "2018".
     populated_years = {
-        "2006": 1,  # OPEL ASTRA
-        "2007": 1,  # SUBARU FORESTER
-        "2008": 1,  # TOYOTA AVENSIS
-        "2009": 1,  # VOLVO V70
+        "2006": 1,  # OPEL ASTRA (tier-1, GAMYBOS_METAI=2006)
+        "2007": 1,  # SUBARU FORESTER (tier-1, GAMYBOS_METAI=2007)
+        "2008": 1,  # TOYOTA AVENSIS (tier-1, GAMYBOS_METAI=2008)
+        "2009": 1,  # VOLVO V70 (tier-1, GAMYBOS_METAI=2009)
         "2010": 3,  # MERCEDES-BENZ E220 + FIAT DUCATO + PORSCHE CAYENNE
         "2011": 2,  # PEUGEOT 308 + SEAT LEON
         "2012": 2,  # VOLKSWAGEN PASSAT + MAZDA 6
-        "2013": 2,  # SKODA OCTAVIA + CITROEN BERLINGO
+        # JEEP WRANGLER joins SKODA OCTAVIA + CITROEN BERLINGO — its tier-2
+        # PIRM_REG_DATA=2013-04-12 derives ``vehicle_age_years=13`` →
+        # bucket "2013" (was "Unknown" under the pre-ADR-0028 rule).
+        "2013": 3,  # SKODA OCTAVIA + CITROEN BERLINGO + JEEP WRANGLER
         "2014": 3,  # RENAULT MEGANE + NISSAN QASHQAI + MITSUBISHI LANCER
         "2015": 2,  # BMW 320 + HONDA CIVIC
         "2016": 1,  # KIA CEED
         "2017": 2,  # FORD FOCUS + SUZUKI SX4
-        "2018": 2,  # AUDI A4 + MINI COOPER
+        # LADA NIVA joins AUDI A4 + MINI COOPER — its tier-3
+        # PIRM_REG_DATA_LT=2018-08-15 derives ``vehicle_age_years=8`` →
+        # bucket "2018" (T03 fixture refresh, ADR-0028).
+        "2018": 3,  # AUDI A4 + MINI COOPER + LADA NIVA
         "2019": 1,  # HYUNDAI I30
         "2022": 1,  # CHEVROLET CRUZE
         "2024": 1,  # DACIA SANDERO
@@ -621,15 +662,18 @@ async def test_stats_by_production_year_zero_count_buckets_included(
             f"unpopulated in-window year {year} must have count=0; got {by_bucket[year]}"
         )
 
-    # Overflow buckets: ALFA ROMEO 159 1990 → >30 yrs; JEEP WRANGLER NULL
-    # GAMYBOS_METAI → Unknown.
+    # Overflow buckets: ALFA ROMEO 159 GAMYBOS_METAI=1990 → tier-1 →
+    # vehicle_age_years=36 → ``">30 yrs"``. Under ADR-0028 the fixture has
+    # no NULL-``vehicle_age_years`` row (every row resolves through one of
+    # the 3 fallback tiers), so the ``"Unknown"`` bucket carries count=0.
     assert by_bucket[">30 yrs"] == 1, (
         "ALFA ROMEO 159 (1990) must collapse into >30 yrs; "
         f"got count {by_bucket['>30 yrs']}"
     )
-    assert by_bucket["Unknown"] == 1, (
-        "JEEP WRANGLER (NULL GAMYBOS_METAI) must collapse into Unknown; "
-        f"got count {by_bucket['Unknown']}"
+    assert by_bucket["Unknown"] == 0, (
+        "no fixture row resolves to NULL vehicle_age_years under the "
+        "ADR-0028 3-tier fallback; Unknown bucket count must be 0; "
+        f"got {by_bucket['Unknown']}"
     )
 
 
@@ -882,8 +926,9 @@ async def test_stats_by_mileage_populated_returns_7_buckets_in_order(
         f"got {actual_by_bucket!r}"
     )
 
-    # Sanity: total across buckets must equal the 28 fixture rows.
-    assert sum(item["count"] for item in items) == 28
+    # Sanity: total across buckets must equal the 29 fixture rows
+    # (T03 fixture refresh — LADA NIVA tier-3 row added).
+    assert sum(item["count"] for item in items) == 29
 
 
 @pytest.mark.asyncio
@@ -1111,9 +1156,10 @@ async def test_stats_by_body_type_populated_returns_top8_plus_other(
         "Unknown must be OMITTED when its count is zero (REQ-5 acceptance)"
     )
 
-    # Sanity: named + Other counts must equal the 28 fixture rows (no NULL
-    # body types in the fixture).
-    assert sum(item["count"] for item in items) == 28
+    # Sanity: named + Other counts must equal the 29 fixture rows (no
+    # NULL body types in the fixture; T03 added LADA NIVA with
+    # ``KEB_PAVADINIMAS=Visureigis``).
+    assert sum(item["count"] for item in items) == 29
 
 
 @pytest.mark.asyncio
