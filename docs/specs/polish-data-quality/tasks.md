@@ -122,7 +122,7 @@
 
 ## T03 — Backend: refresh `sample-age-mileage.csv` for source-tier coverage (REQ-6)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/tests/vehicles/fixtures/sample-age-mileage.csv`
   - `backend/tests/vehicles/test_polish_data_quality.py` (extend)
@@ -726,7 +726,82 @@ Appended by implementer / debugger / qa-engineer. One section per task.
 
 ### T03 notes
 
-- (empty)
+- **Attempt 1**: passed.
+- Wrote failing test `test_age_mileage_fixture_covers_source_tiers` first
+  (TDD RED): pure-Python mirror of the 3-tier `vehicle_age_years` fallback
+  ladder (`_vehicle_age_years_source_py`) iterates the CSV via
+  `csv.DictReader` (no DB) and asserts ≥1 row in each of `gamybos_metai
+  / pirm_reg_data / pirm_reg_data_lt`, plus 69-column header preserved
+  and ≤30 row scannability ceiling. RED state confirmed: pre-refresh
+  fixture distribution was `{gamybos_metai: 27, pirm_reg_data: 1,
+  pirm_reg_data_lt: 0, None: 0}` → assertion trips on
+  `pirm_reg_data_lt >= 1`. The existing `pirm_reg_data` tier coverage
+  is already provided by row 27 (JEEP WRANGLER: NULL `GAMYBOS_METAI` +
+  populated `PIRM_REG_DATA = 2013-04-12` + populated `PIRM_REG_DATA_LT
+  = 2013-05-01`).
+- Refreshed `sample-age-mileage.csv`: appended **one** new row,
+  `LADA,NIVA` — body type `Visureigis` (existing top-N body type, not a
+  new distinct value), `GAMYBOS_METAI=''`, `PIRM_REG_DATA=''`,
+  `PIRM_REG_DATA_LT=2018-08-15`, `RIDA=''` (NULL),
+  `KILMES_SALIS=''`. This row alone covers the missing
+  `pirm_reg_data_lt` tier; combined with JEEP WRANGLER (existing tier-2
+  row) + 27 existing tier-1 rows, all 3 source-tier branches are now
+  exercised. Final distribution: `{gamybos_metai: 27, pirm_reg_data: 1,
+  pirm_reg_data_lt: 1, None: 0}`, total 29 rows (≤30 scannability cap).
+- 69-column publisher header preserved verbatim. All 29 data rows
+  verified at 69 columns each via `awk -F','`.
+- **Drift minimization choices** (to keep T07's surface small):
+  * **NULL `RIDA`** on the new row → `non-NULL RIDA` count stays at 27
+    (preserves `test_stats_avg_mileage_by_age_populated_returns_7_buckets_with_avg`'s
+    hardcoded `assert sum(count_with_rida) == 27` on
+    `test_age_mileage_stats.py:1273`).
+  * **Existing body type** `Visureigis` (not a new distinct value) →
+    no churn in the top-8 distinct-body-type axis (currently 10
+    distinct → still 10).
+  * **Sub-200k RIDA** (NULL is fine) → row does NOT enter
+    `/stats/high-mileage-segments`; the hardcoded `_EXPECTED_TOP_20`
+    sequence on `test_age_mileage_stats.py:1328-1349` stays
+    byte-stable. Confirmed: `test_stats_high_mileage_segments_*`
+    tests still pass.
+  * **Empty `KILMES_SALIS`** → no impact on `test_stats_origins.py`
+    (different fixture file `sample-origins.csv`); nothing to
+    document there.
+- **T07 drift surface enumeration** (run `cd backend && uv run pytest
+  tests/vehicles/test_age_mileage_stats.py -v` to reproduce). Exactly
+  **3** test failures, all hardcoded-`28` sum assertions that need to
+  flip to `29`:
+  1. `test_stats_by_mileage_populated_returns_7_buckets_in_order`
+     line 886 `assert sum(item["count"] for item in items) == 28` →
+     should be `29` (LADA NIVA NULL RIDA → "Unknown" bucket +1).
+  2. `test_stats_by_body_type_populated_returns_top8_plus_other`
+     line 1116 `assert sum(item["count"] for item in items) == 28`
+     → should be `29` (LADA NIVA `Visureigis` body type +1).
+  3. `test_stats_by_production_year_zero_count_buckets_included`
+     line 630 `assert by_bucket["Unknown"] == 1` → should be `2`
+     (LADA NIVA NULL `GAMYBOS_METAI` → "Unknown" production-year
+     bucket under the OLD raw-`gamybos_metai` rule still in force
+     until T04 ships). Note: this assertion will flip again under
+     ADR-0028's derived rule once T04 lands — LADA NIVA's
+     `vehicle_age_years` derives via tier 3 to `2026 - 2018 = 8`,
+     so under the NEW rule it lands in `"2018"` bucket, NOT
+     `"Unknown"`. T07 needs to align this assertion with the rule
+     in force at the time it runs (post-T04).
+- **T07 drift surface DID grow but only minimally** — exactly the 3
+  hardcoded-count assertions above. The fixture-shape test
+  (`test_fixture_shape` at `test_age_mileage_stats.py:261`) re-reads
+  the CSV on each run so it auto-adapts and still passes. Other oracle-
+  driven tests (matrix sum, mileage oracle, body-type oracle) re-derive
+  expected counts from the fixture and still pass.
+- **`test_age_mileage_fixture_covers_source_tiers`** (the new T03
+  test) passes; T01's intended-RED test
+  (`test_production_year_buckets_on_derived_field`) remains RED as
+  designed (T04's job to flip).
+- Boundary held: only
+  `backend/tests/vehicles/fixtures/sample-age-mileage.csv` and
+  `backend/tests/vehicles/test_polish_data_quality.py` modified. No
+  production code touched.
+- Per lean-mode + spec convention ("NO auto-commit for this spec"),
+  no commit created — working tree left dirty for human review.
 
 ### T04 notes
 

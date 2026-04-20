@@ -433,3 +433,125 @@ def test_origins_fixture_covers_all_blocs() -> None:
         f"sample-origins.csv has {len(rows)} data rows; tasks.md caps "
         f"the fixture at ≤30 to keep it scannable"
     )
+
+
+# ---------------------------------------------------------------------------
+# REQ-6 — fixture-shape contract: ``sample-age-mileage.csv`` covers all 3
+# source tiers of the vehicle-age-fallback derivation (T03).
+# ---------------------------------------------------------------------------
+
+# Resolve relative to this module so the test runs from any CWD.
+_AGE_MILEAGE_FIXTURE_PATH: Path = (
+    Path(__file__).resolve().parent / "fixtures" / "sample-age-mileage.csv"
+)
+
+
+def _vehicle_age_years_source_py(row: dict[str, str]) -> str | None:
+    """Pure-Python mirror of the 3-tier ``vehicle_age_years`` fallback.
+
+    Mirrors :func:`app.modules.vehicles.services.compute_derived_columns`'s
+    tier ladder so the fixture-shape assertion stays in lock-step with the
+    ingestion code path WITHOUT importing it (keeps the test stdlib-only,
+    no DB):
+
+    * Tier 1: non-NULL ``GAMYBOS_METAI`` → ``"gamybos_metai"``.
+    * Tier 2: NULL ``GAMYBOS_METAI`` + non-NULL ``PIRM_REG_DATA``
+      → ``"pirm_reg_data"``.
+    * Tier 3: NULL ``GAMYBOS_METAI`` + NULL ``PIRM_REG_DATA`` + non-NULL
+      ``PIRM_REG_DATA_LT`` → ``"pirm_reg_data_lt"``.
+    * Else: ``None`` (Unknown tier — surfaces as ``vehicle_age_years
+      IS NULL`` in the snapshot row).
+    """
+
+    gamybos_metai = (row.get("GAMYBOS_METAI") or "").strip()
+    pirm_reg_data = (row.get("PIRM_REG_DATA") or "").strip()
+    pirm_reg_data_lt = (row.get("PIRM_REG_DATA_LT") or "").strip()
+
+    if gamybos_metai:
+        return "gamybos_metai"
+    if pirm_reg_data:
+        return "pirm_reg_data"
+    if pirm_reg_data_lt:
+        return "pirm_reg_data_lt"
+    return None
+
+
+def test_age_mileage_fixture_covers_source_tiers() -> None:
+    """REQ-6 — ``sample-age-mileage.csv`` must exercise every source tier.
+
+    Asserts (via stdlib CSV parse, no DB) that the 3-tier
+    ``vehicle_age_years`` fallback ladder defined in
+    :func:`app.modules.vehicles.services.compute_derived_columns` covers
+    all 3 branches when applied row-by-row to the fixture:
+
+    * ≥1 row resolving to ``vehicle_age_years_source = 'gamybos_metai'``
+      (non-NULL ``GAMYBOS_METAI``).
+    * ≥1 row resolving to ``'pirm_reg_data'`` (NULL ``GAMYBOS_METAI`` +
+      non-NULL ``PIRM_REG_DATA``).
+    * ≥1 row resolving to ``'pirm_reg_data_lt'`` (NULL ``GAMYBOS_METAI``
+      + NULL ``PIRM_REG_DATA`` + non-NULL ``PIRM_REG_DATA_LT``).
+
+    This is the row shape T08's row-projection test and T04's
+    derived-bucket test depend on; if a future fixture refresh accidentally
+    drops a tier, the regression surfaces here BEFORE the integration
+    suite spends a DB-round-trip to discover it.
+
+    Plus the existing-fixture invariants the sibling
+    ``test_age_mileage_stats.py`` module pins (T03 of the
+    ``dashboard-age-mileage`` spec):
+
+    * 69-column publisher header preserved verbatim.
+    * Row count stays within the planner's ≤30 ceiling.
+    """
+
+    assert _AGE_MILEAGE_FIXTURE_PATH.exists(), (
+        f"fixture missing at {_AGE_MILEAGE_FIXTURE_PATH}"
+    )
+
+    with _AGE_MILEAGE_FIXTURE_PATH.open(encoding="utf-8-sig", newline="") as fh:
+        reader = csv.DictReader(fh)
+        fieldnames = reader.fieldnames or []
+        rows = list(reader)
+
+    # Header contract — preserve the publisher's 69-column shape.
+    assert len(fieldnames) == 69, (
+        f"sample-age-mileage.csv must keep the publisher's 69-column header; "
+        f"got {len(fieldnames)} columns"
+    )
+    for required in ("GAMYBOS_METAI", "PIRM_REG_DATA", "PIRM_REG_DATA_LT"):
+        assert required in fieldnames, (
+            f"sample-age-mileage.csv header is missing required column {required!r}"
+        )
+
+    # Source-tier coverage — ≥1 row per of the 3 fallback branches.
+    sources = [_vehicle_age_years_source_py(row) for row in rows]
+    by_source: dict[str | None, int] = {
+        "gamybos_metai": 0,
+        "pirm_reg_data": 0,
+        "pirm_reg_data_lt": 0,
+        None: 0,
+    }
+    for src in sources:
+        by_source[src] = by_source.get(src, 0) + 1
+
+    assert by_source["gamybos_metai"] >= 1, (
+        "sample-age-mileage.csv must contain ≥1 row resolving to "
+        f"'gamybos_metai' (non-NULL GAMYBOS_METAI); got {by_source}"
+    )
+    assert by_source["pirm_reg_data"] >= 1, (
+        "sample-age-mileage.csv must contain ≥1 row resolving to "
+        "'pirm_reg_data' (NULL GAMYBOS_METAI + non-NULL PIRM_REG_DATA); "
+        f"got {by_source}"
+    )
+    assert by_source["pirm_reg_data_lt"] >= 1, (
+        "sample-age-mileage.csv must contain ≥1 row resolving to "
+        "'pirm_reg_data_lt' (NULL GAMYBOS_METAI + NULL PIRM_REG_DATA + "
+        f"non-NULL PIRM_REG_DATA_LT); got {by_source}"
+    )
+
+    # Scannability guard — keep the fixture below the ≤30 row ceiling
+    # the sibling test_age_mileage_stats.py module's T03 also pins.
+    assert len(rows) <= 30, (
+        f"sample-age-mileage.csv has {len(rows)} data rows; the fixture "
+        f"is capped at ≤30 to keep it scannable"
+    )
