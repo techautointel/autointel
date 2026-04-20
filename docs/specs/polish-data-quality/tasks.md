@@ -1,0 +1,674 @@
+# Tasks: Polish — Data Quality (Wave 1 cross-cutting backend rework)
+
+> Realizes [spec.md](./spec.md) per [design.md](./design.md). Ordered.
+> Each task: owned by one implementer invocation.
+
+## Conventions
+
+- **Status**: ⬜ pending · 🔄 in-progress · ✅ done · ❌ blocked
+- **Boundary**: files the implementer is allowed to touch for this task
+  (no scope creep). Boundaries are SCOPED to specific files / fixture
+  paths — no `backend/app/**` glob.
+- **Depends**: task-ids that must be ✅ before this one starts.
+- **Accept**: concrete, runnable check that proves the task is done.
+  Per the lean-mode protocol (user memory `feedback_lean_mode_protocol.md`),
+  per-task acceptance is a scoped `pytest -k` or `vitest run` —
+  end-of-spec gate is the full `make check`.
+- **Commits**: NO auto-commit for this spec. Implementer leaves the
+  working tree dirty for human review unless the orchestrator
+  explicitly authorizes a commit.
+- **Gate (end-of-spec)**: `make check-backend` AND `make check-frontend`
+  must both be green before the last task flips to ✅.
+- **TDD**: every implementer task starts by writing a failing test,
+  then the minimum code to make it green. Tests live next to the
+  boundary files listed in each task.
+
+---
+
+## T01 — Backend: scaffold + RED test for REQ-1 happy path (new fixture-shape contract)
+
+- **Status**: ⬜ pending
+- **Boundary**:
+  - `backend/tests/vehicles/test_polish_data_quality.py` (new)
+- **Depends**: —
+- **Accept**: `cd backend && uv run pytest backend/tests/vehicles/test_polish_data_quality.py::test_production_year_buckets_on_derived_field -v`
+  is RED (test exists, executes, asserts the new behavior — but the
+  asserted behavior does NOT yet hold, so the test fails). After T04
+  ships, this same command goes GREEN.
+- **Description**:
+  - This is the planner-convention "scaffold + write failing test for
+    REQ-1 happy path" task. NO production code yet.
+  - Create a NEW test module
+    `backend/tests/vehicles/test_polish_data_quality.py`. Mirror the
+    test-harness import pattern at the top of
+    `backend/tests/vehicles/test_age_mileage_stats.py` (table-registering
+    F401 imports + `SQLAlchemyUserDatabase` + `httpx.AsyncClient`).
+  - Write ONE failing test:
+    ```python
+    async def test_production_year_buckets_on_derived_field(...):
+        # Seed two synthetic rows on snapshot_date=2026-01-01:
+        #   row A: GAMYBOS_METAI=1990, vehicle_age_years=5,
+        #          vehicle_age_years_source='pirm_reg_data_lt'
+        #          → must land in bucket "2021" (2026 - 5),
+        #          NOT in "1990" or "Unknown" or ">30 yrs".
+        #   row B: GAMYBOS_METAI=2020, vehicle_age_years=None,
+        #          vehicle_age_years_source=None
+        #          → must land in bucket "Unknown",
+        #          NOT in "2020".
+        # Assert the response items list still has 33 entries
+        # (envelope unchanged per REQ-1) AND assert the two buckets
+        # carry count=1 each AND the bucket "1990" carries count=0.
+    ```
+  - The test EXPECTS the new behavior. It WILL FAIL today because
+    `stats_by_production_year` still buckets on raw `gamybos_metai`.
+    That RED state is the contract the implementer hands to T04.
+  - Do NOT modify `stats.py`, `services.py`, or any production code in
+    this task.
+  - The test file uses the existing `async_db_session` testcontainer
+    fixture pattern; no new pytest fixtures required.
+
+## T02 — Backend: refresh `sample-origins.csv` fixture for ADR-0025 buckets (REQ-6)
+
+- **Status**: ⬜ pending
+- **Boundary**:
+  - `backend/tests/vehicles/fixtures/sample-origins.csv`
+  - `backend/tests/vehicles/test_polish_data_quality.py` (extend with
+    the fixture-shape assertion)
+- **Depends**: T01
+- **Accept**: `cd backend && uv run pytest backend/tests/vehicles/test_polish_data_quality.py::test_origins_fixture_covers_all_blocs -v`
+  green.
+- **Description**:
+  - Write failing test `test_origins_fixture_covers_all_blocs` first
+    (TDD): parses the CSV (no DB) and asserts all 4 ADR-0025 buckets
+    have ≥1 row each via stdlib row inspection.
+  - Refresh `sample-origins.csv`:
+    - **Domestic** rows (≥1): `PIRM_REG_DATA_LT='2018-05-01'`,
+      `PIRM_REG_DATA=''` (or `=PIRM_REG_DATA_LT`), `KILMES_SALIS=''`
+      (or NULL). E.g. one Lithuanian-first-registered car with no
+      foreign-origin signal.
+    - **EU** rows (≥1): `KILMES_SALIS` ∈ `EU_MEMBER_ISO3` (e.g.
+      `'DEU'`, `'FRA'`). The existing fixture already has these —
+      preserve.
+    - **Non-EU** rows (≥1): `KILMES_SALIS` set, NOT in
+      `EU_MEMBER_ISO3`, NOT routed back to Domestic (e.g. `'USA'`,
+      `'JPN'`). PLUS at least one `KILMES_SALIS='LTU'` row WITHOUT
+      a matching `PIRM_REG_DATA_LT` so the LTU-passthrough rule
+      (Decision 4) is exercised: it must land in Non-EU.
+    - **Unknown** rows (≥1): both `PIRM_REG_DATA_LT` and
+      `KILMES_SALIS` empty / NULL.
+  - Preserve the publisher's 69-column header verbatim (copy from the
+    existing CSV's first line).
+  - Total row count is implementer's choice; aim for ≤30 rows so the
+    fixture stays scannable. Bucket counts will become the new
+    assertion targets in T05's test rewrites.
+  - Do NOT touch any backend production code in this task.
+  - **Test impact** sketch (the failing-test contract):
+    ```python
+    def test_origins_fixture_covers_all_blocs():
+        rows = list(csv.DictReader(open(FIXTURE_PATH, encoding="utf-8-sig")))
+        # 4 predicate counters using the ADR-0025 rule.
+        domestic = sum(1 for r in rows
+                       if r["PIRM_REG_DATA_LT"] and not r["KILMES_SALIS"]
+                       and (not r["PIRM_REG_DATA"] or r["PIRM_REG_DATA"] == r["PIRM_REG_DATA_LT"]))
+        eu = sum(1 for r in rows if r["KILMES_SALIS"] in EU_MEMBER_ISO3)
+        # ... non_eu, unknown
+        assert domestic >= 1
+        assert eu >= 1
+        assert non_eu >= 1
+        assert unknown >= 1
+        # Plus a row with KILMES_SALIS='LTU' must exist (Decision 4 edge):
+        assert any(r["KILMES_SALIS"] == "LTU" for r in rows)
+    ```
+
+## T03 — Backend: refresh `sample-age-mileage.csv` for source-tier coverage (REQ-6)
+
+- **Status**: ⬜ pending
+- **Boundary**:
+  - `backend/tests/vehicles/fixtures/sample-age-mileage.csv`
+  - `backend/tests/vehicles/test_polish_data_quality.py` (extend)
+- **Depends**: T02
+- **Accept**: `cd backend && uv run pytest backend/tests/vehicles/test_polish_data_quality.py::test_age_mileage_fixture_covers_source_tiers -v`
+  green.
+- **Description**:
+  - Write failing test `test_age_mileage_fixture_covers_source_tiers`
+    first: parses the CSV (no DB), simulates the 3-tier fallback in
+    Python over each row's `(GAMYBOS_METAI, PIRM_REG_DATA,
+    PIRM_REG_DATA_LT)` triplet (mirror of
+    `services.compute_derived_columns`), and asserts the source-tier
+    distribution covers all 3 branches.
+  - Refresh `sample-age-mileage.csv`:
+    - ≥1 row resolving to `vehicle_age_years_source = 'gamybos_metai'`
+      (publisher gave a non-NULL `GAMYBOS_METAI`).
+    - ≥1 row resolving to `'pirm_reg_data'` (NULL `GAMYBOS_METAI`,
+      non-NULL `PIRM_REG_DATA`).
+    - ≥1 row resolving to `'pirm_reg_data_lt'` (NULL `GAMYBOS_METAI`,
+      NULL `PIRM_REG_DATA`, non-NULL `PIRM_REG_DATA_LT`).
+    - PRESERVE the existing fixture's coverage of the other axes that
+      `test_age_mileage_stats.py` depends on: top-8+Other body types,
+      ≥21 high-mileage segments, all 7 mileage buckets, all 7 age
+      buckets. Adding 2-3 source-tier rows is additive — re-derive
+      the body-type / age / mileage distribution and update assertions
+      in T07 if any drift surfaces.
+  - Preserve the 69-column header verbatim.
+  - Do NOT touch any backend production code in this task.
+  - **Test impact** sketch:
+    ```python
+    def test_age_mileage_fixture_covers_source_tiers():
+        rows = list(csv.DictReader(open(FIXTURE_PATH, encoding="utf-8-sig")))
+        # Inline the 3-tier fallback rule:
+        def source_for(row):
+            if row["GAMYBOS_METAI"]:  return "gamybos_metai"
+            if row["PIRM_REG_DATA"]:  return "pirm_reg_data"
+            if row["PIRM_REG_DATA_LT"]: return "pirm_reg_data_lt"
+            return None
+        sources = [source_for(r) for r in rows]
+        assert sources.count("gamybos_metai") >= 1
+        assert sources.count("pirm_reg_data") >= 1
+        assert sources.count("pirm_reg_data_lt") >= 1
+    ```
+
+## T04 — Backend: rewrite `stats_by_production_year` to GROUP BY derived expression (REQ-1)
+
+- **Status**: ⬜ pending
+- **Boundary**:
+  - `backend/app/modules/vehicles/stats.py`
+  - `backend/tests/vehicles/test_polish_data_quality.py` (extend with
+    the populated + envelope + empty-DB tests)
+- **Depends**: T03
+- **Accept**: `cd backend && uv run pytest backend/tests/vehicles/test_polish_data_quality.py -v -k "production_year"`
+  green (4 tests: the original RED from T01 now GREEN, plus 3 new:
+  envelope-shape, distinctness, empty-DB-404).
+- **Description**:
+  - Extend the test module with 3 NEW tests (the T01 RED test stays
+    in place but should now go GREEN):
+    1. `test_production_year_envelope_shape_unchanged` — response has
+       33 items in the same `[str(snapshot_year - 30), ...,
+       str(snapshot_year), ">30 yrs", "Unknown"]` sequence (envelope
+       byte-stable per REQ-1 acceptance).
+    2. `test_production_year_distinctness` — a row with
+       `vehicle_age_years=8` and the snapshot pinned to 2026-01-01
+       lands in bucket `"2018"`, regardless of its raw
+       `GAMYBOS_METAI`. This is the load-bearing assertion proving
+       the helper buckets on the derived expression, not raw column.
+    3. `test_production_year_empty_db_404` — byte-exact
+       `{"detail": "no snapshots ingested yet"}` body when no
+       successful imports exist.
+  - Rewrite `stats_by_production_year` in `stats.py`:
+    - Currently delegates to `_stats_by_year_histogram(...,
+      year_column=VehicleSnapshot.gamybos_metai)`. Replace the
+      `year_column` argument with a SQL expression that computes
+      `snapshot_date.year - vehicle_age_years` AT THE SQL LEVEL
+      (literal-int subtraction; SQLAlchemy syntax:
+      `(literal(snapshot_date.year) - VehicleSnapshot.vehicle_age_years).label("derived_year")`,
+      using `from sqlalchemy import literal` if needed).
+    - The `_stats_by_year_histogram` shared helper STAYS UNCHANGED —
+      it already accepts an arbitrary `year_column` SQL expression
+      (sibling `stats_by_first_lt_reg_year` passes
+      `func.extract('year', PIRM_REG_DATA_LT)`).
+    - The `_year_histogram_buckets(snapshot_year)` 33-label sequence
+      helper STAYS UNCHANGED — it returns the chronological
+      `[Y-30..Y, ">30 yrs", "Unknown"]` tuple regardless of which
+      column drives the bucketing.
+    - NULL detection in the CASE expression (`year_column.is_(None) →
+      "Unknown"` WHEN-FIRST) STAYS in the shared helper — the new
+      derived expression returns NULL when `vehicle_age_years` is
+      NULL (integer subtraction with a NULL operand → NULL under
+      three-valued logic), so the existing path correctly routes
+      NULL-tier rows to `"Unknown"`.
+    - Update the function's docstring to reflect the new bucketing
+      semantic (production-year now derived from
+      `snapshot_date.year - vehicle_age_years`, ADR-0028).
+  - Do NOT touch the sibling `stats_by_first_lt_reg_year` helper.
+  - Do NOT touch `services.py` in this task — the Domestic CASE
+    rewrite is T06.
+  - Do NOT regenerate `routeTree.gen.ts`, OpenAPI client, or any
+    other generated artifact (no shape change on the wire).
+
+## T05 — Backend: refresh `test_stats_origins.py` for new fixture distribution (REQ-7)
+
+- **Status**: ⬜ pending
+- **Boundary**:
+  - `backend/tests/vehicles/test_stats_origins.py`
+- **Depends**: T02 (fixture refreshed; new bucket counts known)
+- **Accept**: `cd backend && uv run pytest backend/tests/vehicles/test_stats_origins.py -v`
+  all green (~30 tests).
+- **Description**:
+  - Re-derive the per-bucket counts for each of the 6 origin endpoints
+    against the refreshed `sample-origins.csv` (T02). Update the
+    integer assertions in the affected tests.
+  - **Test impact** (per-endpoint summary — actual diff resolved at
+    implementation time against the new fixture):
+    - `stats_by_origin` (top-15 + Other + Unknown): row counts per
+      ISO-3 code shift; the top-15 + tail + NULL split must be
+      re-derived. The existing test shape (`OriginStatItem` envelope)
+      stays valid.
+    - `stats_origin_by_year`: the 21-year window's per-(year,
+      origin) counts shift. Test shape stays valid.
+    - `stats_origin_by_county`: the 10×10 heatmap cells shift.
+      Test shape stays valid.
+    - `stats_brand_by_origin`: per-brand top-5 + Other counts shift.
+    - `stats_avg_age_by_origin`: AVG age per origin shifts because
+      the fixture has new rows.
+    - `stats_origin_bloc_breakdown`: the Domestic count is now
+      non-zero (was permanently 0 against the old fixture). All 4
+      bucket counts shift to match the new ADR-0025 rule. The
+      response shape (4 entries fixed order Domestic/EU/Non-EU/Unknown)
+      stays byte-stable.
+  - **Critical**: any test that previously asserted
+    `'LTU' → Domestic` semantics must be REWRITTEN to drive the new
+    rule via `(PIRM_REG_DATA_LT, PIRM_REG_DATA, KILMES_SALIS)`
+    triplets. Per Decision 4: a row with `KILMES_SALIS='LTU'` and
+    no `PIRM_REG_DATA_LT` now lands in Non-EU, NOT Domestic. Add an
+    explicit test asserting this (regression guard).
+  - Do NOT modify any production code in this task — fixture
+    refresh + helper rewrites belong to T02 + T06; this task is
+    purely test-assertion alignment.
+  - The 5 sibling origin endpoint tests (per REQ-5: those endpoints
+    don't introduce bloc concepts) require integer-count updates
+    only — their test shapes and contract assertions stay valid.
+
+## T06 — Backend: rewrite Domestic CASE via `_classify_origin_bloc()` helper (REQ-4)
+
+- **Status**: ⬜ pending
+- **Boundary**:
+  - `backend/app/modules/vehicles/services.py`
+  - `backend/tests/vehicles/test_polish_data_quality.py` (extend with
+    bloc-breakdown tests)
+- **Depends**: T05 (test_stats_origins.py is green against the
+  refreshed fixture under the OLD CASE → confirms fixture refresh
+  works in isolation BEFORE flipping the helper; reduces blast radius).
+  Note: T05 will need a one-line tweak after T06 to swap the bloc
+  breakdown assertion's expected counts to the NEW rule's
+  distribution. Re-run T05's `pytest` after T06 to confirm green.
+- **Accept**: `cd backend && uv run pytest backend/tests/vehicles/test_polish_data_quality.py -v -k "origin_bloc"`
+  green (4 new tests: populated, LTU-passthrough, envelope-shape,
+  empty-DB) AND `cd backend && uv run pytest backend/tests/vehicles/test_stats_origins.py -v`
+  green (the bloc test in that file gets its expected-counts updated
+  in this task too — fold the one-line update into the same task).
+- **Description**:
+  - Extend the polish-data-quality test module with 4 NEW tests:
+    1. `test_origin_bloc_breakdown_domestic_nonzero` — populated
+       fixture; assert Domestic count > 0 (regression guard against
+       the pre-ADR-0025 zero-Domestic state per REQ-4 acceptance).
+    2. `test_origin_bloc_breakdown_ltu_routes_to_non_eu` — a row
+       with `KILMES_SALIS='LTU'` and no `PIRM_REG_DATA_LT` lands in
+       `Non-EU`, NOT `Domestic` (Decision 4 edge).
+    3. `test_origin_bloc_breakdown_envelope_unchanged` — exactly 4
+       items in fixed order `Domestic / EU / Non-EU / Unknown`,
+       byte-stable.
+    4. `test_origin_bloc_breakdown_empty_db_404` — byte-exact
+       `{"detail": "no snapshots ingested yet"}` body.
+  - Rewrite the SQL CASE inside `services.py:stats_origin_bloc_breakdown`:
+    - Extract a private module-level helper
+      `_classify_origin_bloc()` that returns the 4-bucket SQLAlchemy
+      `case(...)` expression. The helper is a pure SQL builder — it
+      takes no arguments and references `VehicleSnapshot.*` columns
+      directly. This keeps the rule defined in ONE place; future
+      callers (Wave 2 specs) can reuse it.
+    - The new CASE per ADR-0025:
+      ```python
+      def _classify_origin_bloc():
+          """Single-source-of-truth 4-bucket bloc CASE expression (ADR-0025).
+
+          Decision tree (top-down):
+              Domestic: PIRM_REG_DATA_LT IS NOT NULL
+                       AND (PIRM_REG_DATA IS NULL OR PIRM_REG_DATA = PIRM_REG_DATA_LT)
+                       AND (KILMES_SALIS IS NULL OR KILMES_SALIS = '')
+              EU:       KILMES_SALIS IN EU_MEMBER_ISO3
+              Non-EU:   KILMES_SALIS IS NOT NULL AND KILMES_SALIS != ''
+                       (covers bare 'LTU' passthrough per Decision 4)
+              Unknown:  residual
+          """
+          return case(
+              (
+                  (VehicleSnapshot.pirm_reg_data_lt.is_not(None))
+                  & (
+                      (VehicleSnapshot.pirm_reg_data.is_(None))
+                      | (VehicleSnapshot.pirm_reg_data == VehicleSnapshot.pirm_reg_data_lt)
+                  )
+                  & (
+                      (VehicleSnapshot.kilmes_salis.is_(None))
+                      | (VehicleSnapshot.kilmes_salis == "")
+                  ),
+                  "Domestic",
+              ),
+              (VehicleSnapshot.kilmes_salis.in_(EU_MEMBER_ISO3), "EU"),
+              (
+                  (VehicleSnapshot.kilmes_salis.is_not(None))
+                  & (VehicleSnapshot.kilmes_salis != ""),
+                  "Non-EU",
+              ),
+              else_="Unknown",
+          ).label("bucket")
+      ```
+    - Replace the inline `bucket_expr` block in
+      `stats_origin_bloc_breakdown` (currently lines ~3816-3825)
+      with a single call to the new helper. The outer envelope,
+      `_BLOC_ORDER` constant, and Python post-pad logic stay
+      byte-identical.
+    - Update the function docstring's "Bucket assignment" decision-
+      tree section to reflect the new rule.
+    - The stale comment on `EU_MEMBER_ISO3` ("LTU intentionally
+      excluded — it's the Domestic bucket, not the EU bucket") may
+      be edited within this task's boundary to read "LTU intentionally
+      excluded — Domestic is now derived from registration-date
+      signals per ADR-0025; LTU passthrough routes to Non-EU per
+      Decision 4". The frozenset membership stays UNCHANGED.
+  - Do NOT touch any of the 5 sibling origin helpers
+    (`stats_by_origin`, `stats_origin_by_year`,
+    `stats_origin_by_county`, `stats_brand_by_origin`,
+    `stats_avg_age_by_origin`) — REQ-5 / Decision 2 keeps them
+    raw-`KILMES_SALIS`. Touching them is out of boundary.
+  - After T06 lands, update the bloc-breakdown assertion in
+    `test_stats_origins.py` (one-line: expected count distribution)
+    — this is allowed within T06's boundary because T06 explicitly
+    lists `test_stats_origins.py` is OUT OF SCOPE for code edits but
+    the count update is the natural consequence of the helper
+    rewrite. If the implementer prefers to keep boundaries strict,
+    they MAY split this into a sub-step; document the decision in
+    notes.md.
+
+## T07 — Backend: refresh `test_age_mileage_stats.py` for new bucket distribution (REQ-7)
+
+- **Status**: ⬜ pending
+- **Boundary**:
+  - `backend/tests/vehicles/test_age_mileage_stats.py`
+- **Depends**: T04 (production-year helper now derived) AND T03
+  (fixture refreshed)
+- **Accept**: `cd backend && uv run pytest backend/tests/vehicles/test_age_mileage_stats.py -v`
+  all green (~18 tests).
+- **Description**:
+  - Re-derive the per-bucket counts for the production-year-related
+    tests against the refreshed fixture AND the new derived bucketing
+    rule.
+  - **Test impact** (test family — actual diff resolved against the
+    new fixture):
+    - Tests in the `test_*production_year*` family that previously
+      pinned `GAMYBOS_METAI=2010 → bucket "2010"`: rewrite to drive
+      the bucketing through `vehicle_age_years` + `snapshot_date`
+      arithmetic. The expected bucket per row becomes
+      `str(2026 - vehicle_age_years_resolved)` where
+      `vehicle_age_years_resolved` follows the 3-tier fallback rule.
+    - The "REQ-2 distinctness" test (a row with
+      `GAMYBOS_METAI=2010 AND PIRM_REG_DATA_LT='2024-03-15'` lands
+      in `"2010"` for `/by-production-year` and `"2024"` for
+      `/by-first-lt-reg-year`): the production-year side flips to
+      whatever the derived expression produces. If the row's
+      `vehicle_age_years` resolves via tier 1 (`gamybos_metai`) to
+      `2026 - 2010 = 16`, the bucket is `"2010"`. If the row gets
+      a NULL `gamybos_metai` and tier-3 picks
+      `pirm_reg_data_lt = '2024-03-15'` then `vehicle_age_years
+      = 2026 - 2024 = 2`, the bucket is `"2024"`. Pick the row
+      shape that exercises the SAME distinctness pin (production-
+      year ≠ first-LT-reg-year) under the new rule.
+    - Tests on the unrelated 5 endpoints (`/by-mileage`,
+      `/age-mileage-matrix`, `/by-body-type`, `/avg-mileage-by-age`,
+      `/high-mileage-segments`, plus the still-valid
+      `/by-first-lt-reg-year` for the matrix axes) require integer-
+      count updates ONLY for the rows the T03 fixture refresh added
+      / removed; their test shapes stay valid.
+    - Tests on `/by-first-lt-reg-year` are entirely UNCHANGED — that
+      helper buckets on `pirm_reg_data_lt` (out of scope per design.md).
+  - Do NOT modify any production code in this task — pure test-
+    assertion alignment.
+
+## T08 — Backend: extend `VehicleRow` projection with derived production year + source (REQ-2)
+
+- **Status**: ⬜ pending
+- **Boundary**:
+  - `backend/app/modules/vehicles/queries.py` (extend
+    `_build_row_page_query` SELECT projection — 2 new columns)
+  - `backend/app/modules/vehicles/routes.py` (extend the per-row dict
+    projection inside `vehicles_query` route — 2 new fields, with
+    `production_year_derived` computed inline)
+  - `backend/app/modules/vehicles/schemas.py` (extend `VehicleRow`
+    Pydantic model — 2 new fields)
+  - `backend/tests/vehicles/test_polish_data_quality.py` (extend with
+    3 row-projection tests)
+- **Depends**: T07 (all backend regressions green; row-projection
+  layering is purely additive on top)
+- **Accept**: `cd backend && uv run pytest backend/tests/vehicles/test_polish_data_quality.py -v -k "row_projection"`
+  green (3 new tests: source=gamybos_metai, source=pirm_reg_data_lt,
+  null-tier).
+- **Description**:
+  - Extend the polish test module with 3 NEW tests:
+    1. `test_row_projection_source_gamybos_metai` — seed a row whose
+       3-tier fallback resolves to `'gamybos_metai'`; POST
+       `/vehicles/query`; assert the response row carries
+       `production_year_derived = snapshot_year - vehicle_age_years`
+       AND `vehicle_age_years_source = 'gamybos_metai'` AND raw
+       `gamybos_metai` is unchanged.
+    2. `test_row_projection_source_pirm_reg_data_lt` — same with the
+       tier-3 source.
+    3. `test_row_projection_null_tier` — a row with NULL
+       `vehicle_age_years` carries `production_year_derived = None`
+       AND `vehicle_age_years_source = None` AND `gamybos_metai`
+       value passthrough (whatever it was on the source row).
+  - Extend `_build_row_page_query` in `queries.py`:
+    - Add 2 columns to the `select(...)` projection:
+      `VehicleSnapshot.vehicle_age_years.label("vehicle_age_years")`
+      AND
+      `VehicleSnapshot.vehicle_age_years_source.label("vehicle_age_years_source")`.
+    - The 3 LEFT JOINs and WHERE clause stay UNCHANGED.
+    - The sort / pagination block stays UNCHANGED.
+  - Extend the route-layer dict projection in
+    `routes.py:vehicles_query` (currently lines 1175-1196):
+    - Compute `production_year_derived` inline:
+      ```python
+      production_year_derived = (
+          (resolved.year - row.vehicle_age_years)
+          if row.vehicle_age_years is not None
+          else None
+      )
+      ```
+      where `resolved` is the snapshot-date already in scope (the
+      orchestrator returns `result["snapshot_date"]`).
+    - Add 2 keys to the row dict:
+      `"production_year_derived": production_year_derived` AND
+      `"vehicle_age_years_source": row.vehicle_age_years_source`.
+    - The 12 existing keys stay UNCHANGED.
+  - Extend `VehicleRow` Pydantic model in `schemas.py`:
+    - Add 2 fields after `dae_statusas_code`:
+      ```python
+      production_year_derived: int | None
+      vehicle_age_years_source: str | None
+      ```
+    - Update the docstring to document the two new fields per ADR-0028.
+  - Do NOT remove `gamybos_metai` from the row projection or schema
+    (Decision 3).
+
+## T09 — Frontend: extend `VehicleRow` TS type + table cell render + footer note (REQ-3)
+
+- **Status**: ⬜ pending
+- **Boundary**:
+  - `frontend/src/lib/fleet.ts` (extend `VehicleRow` TS interface)
+  - `frontend/src/routes/_layout/fleet.explore.tsx` (replace 1 cell
+    + add 1 footer note)
+  - One frontend test file — pick the existing nearest one. Search
+    order: `frontend/src/routes/_layout/-fleet.explore.test.tsx` →
+    `frontend/src/components/FleetDatabase/*.test.tsx` →
+    `frontend/src/lib/fleet.test.ts`. If none of those exist,
+    create `frontend/src/routes/_layout/-fleet.explore.test.tsx`
+    (the `-` prefix is mandatory inside `routes/_layout/` so
+    TanStack Router doesn't treat the test as a route).
+- **Depends**: T08 (backend wire shape ready)
+- **Accept**: `cd frontend && npx vitest run <test-file-from-boundary>`
+  green AND `cd frontend && npm run lint && npm run build` green.
+- **Description**:
+  - Write 4 failing vitest assertions first (TDD):
+    1. Mount the table with a row carrying
+       `vehicle_age_years_source: "gamybos_metai"`,
+       `production_year_derived: 2018`. Assert
+       `getByText("2018")` is in the DOM AND
+       `queryByText("2018*")` is NOT.
+    2. Mount with `vehicle_age_years_source: "pirm_reg_data"`,
+       `production_year_derived: 2018`. Assert `getByText("2018*")`
+       is in the DOM.
+    3. Mount with `production_year_derived: null`. Assert the cell
+       text is `"—"` (em-dash, U+2014).
+    4. Mount with any populated row; assert
+       `getByText("* estimated from first registration date when
+       production year is missing in source data")` is in the DOM
+       (footer note byte-exact, frozen string).
+  - Extend `VehicleRow` in `frontend/src/lib/fleet.ts`:
+    ```ts
+    export interface VehicleRow {
+      // ...existing 12 fields unchanged, including gamybos_metai...
+      production_year_derived: number | null
+      vehicle_age_years_source: string | null
+    }
+    ```
+  - In `frontend/src/routes/_layout/fleet.explore.tsx`:
+    - Hoist the frozen footer string into a module-level `const`:
+      ```ts
+      const PRODUCTION_YEAR_FOOTER_NOTE =
+        "* estimated from first registration date when production year is missing in source data"
+      ```
+    - Replace the cell render at line ~295 (the current
+      `<Table.Cell>` containing `formatInt(row.gamybos_metai)`)
+      with the new logic. The cell now reads:
+      ```tsx
+      <Table.Cell
+        color="ui.text.primary"
+        style={{ fontVariantNumeric: "tabular-nums" }}
+      >
+        {row.production_year_derived === null
+          ? "—"
+          : row.vehicle_age_years_source === "gamybos_metai"
+            ? formatInt(row.production_year_derived)
+            : `${formatInt(row.production_year_derived)}*`}
+      </Table.Cell>
+      ```
+      The column header text (`GAMYBOS_METAI`) stays UNCHANGED to
+      avoid header-text drift on the v1 table — the asterisk is
+      surfaced at the cell level. (Future polish-fleet-database
+      may rename the column.)
+    - Add a `<Text>` footer note BELOW the existing pagination row
+      (or between the `<Table.Root>` close tag and the pagination
+      `<HStack>`):
+      ```tsx
+      <Text fontSize="sm" color="ui.text.secondary" px={4} pt={2}>
+        {PRODUCTION_YEAR_FOOTER_NOTE}
+      </Text>
+      ```
+      Theme tokens only (Chakra v3 + `ui.text.secondary` per
+      ADR-0021 / CLAUDE.md rule a). Asterisk is the literal `*`
+      character (Unicode `U+002A`), not a glyph.
+  - Do NOT regenerate the OpenAPI client. The `fleet.ts` file is the
+    hand-rolled mirror per the established convention.
+  - Do NOT add mobile-responsive breakpoints (CLAUDE.md hard rule:
+    desktop-only).
+
+## T10 — End-to-end integration test covering REQ-1..REQ-7 + final gate
+
+- **Status**: ⬜ pending
+- **Boundary**:
+  - `backend/tests/vehicles/test_polish_data_quality.py` (extend with
+    one final integration test)
+- **Depends**: T09
+- **Accept**:
+  - `cd backend && uv run pytest backend/tests/vehicles/test_polish_data_quality.py -v`
+    green (the final integration test passes alongside all earlier
+    tests in the module).
+  - `make check-backend` green (full backend gate per lean-mode
+    end-of-spec rule).
+  - `make check-frontend` green (full frontend gate).
+- **Description**:
+  - Add ONE final integration test
+    `test_polish_data_quality_end_to_end` that exercises every REQ
+    in a single run against the seeded fixtures. Test body:
+    1. Seed BOTH refreshed fixtures (`sample-origins.csv` for the
+       bloc test, `sample-age-mileage.csv` for the row-projection +
+       production-year tests). Use 2 distinct snapshot dates so the
+       assertions are scoped cleanly.
+    2. Hit `GET /api/v1/vehicles/stats/by-production-year` against
+       the age-mileage snapshot. Assert (REQ-1):
+       - 33 items in the byte-stable sequence.
+       - Bucket distribution matches a Python-computed reference
+         using `snapshot_year - vehicle_age_years` per row.
+       - The "Unknown" bucket count equals the count of NULL
+         `vehicle_age_years` rows (~3% of fixture).
+    3. Hit `POST /api/v1/vehicles/query` against the age-mileage
+       snapshot with no filters. Assert (REQ-2):
+       - Every row carries the new `production_year_derived` and
+         `vehicle_age_years_source` fields.
+       - Raw `gamybos_metai` is unchanged in name, type, and value.
+       - At least one row has `vehicle_age_years_source ==
+         'gamybos_metai'`, at least one has `'pirm_reg_data_lt'`,
+         and at least one has `null` (covering Decision 3 and the
+         3-tier fallback).
+    4. Hit `GET /api/v1/vehicles/stats/origin-bloc-breakdown`
+       against the origins snapshot. Assert (REQ-4):
+       - 4 items in fixed order `Domestic / EU / Non-EU / Unknown`.
+       - Domestic count > 0 (regression guard).
+       - The LTU-passthrough row is NOT counted in Domestic
+         (Decision 4).
+    5. Empty-DB-404 (REQ-1, REQ-4 acceptance + Decision 5) — already
+       covered by T04 + T06's individual tests; this final test
+       does NOT need to repeat them. Reference them in a comment.
+    6. REQ-5 (other origin endpoints stay raw-`KILMES_SALIS`) —
+       covered by T05's regression sweep against the refreshed
+       fixture; this final test does NOT need to re-hit those 5
+       endpoints. Reference T05 in a comment.
+    7. REQ-6 (fixture refresh) — covered by T02 + T03's fixture-shape
+       assertions. Reference them in a comment.
+    8. REQ-7 (regression) — covered by `make check-backend` at the
+       end-of-spec gate. The assertion `make check-backend` green is
+       the final REQ-7 contract.
+  - The frontend REQ-3 contract is asserted by T09's vitest tests;
+    the end-of-spec `make check-frontend` gate confirms the regression
+    sweep.
+  - After the test passes locally, the implementer runs the full
+    end-of-spec gate: `make check-backend && make check-frontend`.
+    Both must be green; lean-mode protocol says per-task scoped
+    `pytest -k` runs are sufficient for in-spec iteration but the
+    last task drops back to the full gate.
+  - On end-of-spec gate failure, file findings into
+    `docs/specs/polish-data-quality/notes.md` for review and
+    iterate from the failing task.
+
+---
+
+## Implementation notes
+
+Appended by implementer / debugger / qa-engineer. One section per task.
+
+### T01 notes
+
+- (empty — to be filled by implementer after first attempt)
+
+### T02 notes
+
+- (empty)
+
+### T03 notes
+
+- (empty)
+
+### T04 notes
+
+- (empty)
+
+### T05 notes
+
+- (empty)
+
+### T06 notes
+
+- (empty)
+
+### T07 notes
+
+- (empty)
+
+### T08 notes
+
+- (empty)
+
+### T09 notes
+
+- (empty)
+
+### T10 notes
+
+- (empty)

@@ -14,6 +14,16 @@
 
 | Feature | Phase | Task | Last update | Status |
 |---|---|---|---|---|
+| polish-data-quality | plan-ready | T01 ⬜ | 2026-04-29 | 10 tasks (Wave 1 blocker — backend rewrite + 1 frontend cell + ~48 test refresh) |
+| polish-fleet-overview-labels | plan-ready | T01 ⬜ | 2026-04-29 | 2 tasks — frontend label table + chart wiring |
+| feature-fleet-overview-trends | plan-ready | T01 ⬜ | 2026-04-29 | 9 tasks — new endpoint + limit param widening + 2 widgets + flow test |
+| polish-fleet-database | plan-ready | T01 ⬜ | 2026-04-29 | 8 tasks — depends on polish-data-quality (search + 5 columns + AggregatePanel deletion) |
+| polish-brand-model | plan-ready | T01 ⬜ | 2026-04-29 | 20 tasks — depends on polish-data-quality (largest spec; FilterModal swap + filter widening + 4 new widgets + UnknownToggle) |
+| polish-fuel-emissions | plan-ready | T01 ⬜ | 2026-04-29 | 6 tasks — consumes UnknownToggle from polish-brand-model |
+| feature-regional-drilldown | plan-ready | T01 ⬜ | 2026-04-29 | 18 tasks — T06 (origin-mix) depends on polish-data-quality; T01-T05/T07-T17 independent |
+| polish-age-mileage | plan-ready | T01 ⬜ | 2026-04-29 | 7 tasks — T01–T05 parallel; T07 depends on polish-data-quality (sanity check only) |
+| polish-import-origins | plan-ready | T01 ⬜ | 2026-04-29 | 1 task — single-line icon size change |
+| ai-chat-generic-tools | spec | — | 2026-04-29 | spec drafted (13 REQs, 11 open Qs) — extends ai-fleet-chat; all 11 Qs block `/plan` |
 
 ## Done
 
@@ -44,6 +54,7 @@
 
 <!-- Format: `- YYYY-MM-DDTHH:MMZ  <slug>  <task|phase>  <transition>  <note>` -->
 
+- 2026-04-29T09:28Z  ai-chat-generic-tools  SPEC  created  13 REQs, 11 open Qs (Q1 Nuasmeninta policy, Q2 status default, Q3 region granularity, Q4 pct_active, Q5 multi-series cap, Q6 "last N months" semantics, Q7 coexist vs deprecate, Q8 RIDA=0 semantics, Q9 cross-tab metric for Q8, Q10 import-rate metric for Q20, Q11 body-type alias enum); extends ai-fleet-chat; preserves ADR-0024 Option-A bounded-tools posture; 4 new tools (get_count, get_top_by_metric, get_time_series, get_distribution) cover ~19/20 user-validated questions
 - 2026-04-28T22:30Z  ai-fleet-chat  FEATURE  DONE  11/11 tasks ✅; backend gate 1223/1224 (1 pre-existing unrelated failure in test_index_ddl_constant — noted as separate-track follow-up); frontend gate 823/823; 3-turn manual smoke against live Vertex AI Gemini 2.5 Pro in europe-west4 PASS (reasoning frames + streaming text + inline chart + threaded follow-ups all demonstrated end-to-end); ADR-0024 captured the AI stack; POST /api/v1/chat live with NDJSON + ADC auth + 10 bounded tools; right-side ChatDrawer + sidebar AI button live with cross-page nav persistence
 - 2026-04-28T22:25Z  ai-fleet-chat  T11  IMPL  done — manual smoke + EOS gate; pure prettier autofix on InlineChart.tsx + InlineChart.test.tsx + login.tsx (no semantic change) to clear gate; full transcript captured in notes.md §T11; verdict SHIPPED
 - 2026-04-28T20:35Z  ai-fleet-chat  T10  IMPL  done — cross-page-navigation integration test (4 scenarios; mid-stream-navigation behavior: streaming continues across router.navigate since ChatProvider lives at root); full FE 823/823
@@ -336,3 +347,7 @@
 - 2026-04-28T15:35Z  ai-fleet-chat  T01  IMPL  done — bootstrap + ADC verified (gemini-2.5-pro live in europe-west4) + failing REQ-1 test (fails on content, not import)
 - 2026-04-28T16:00Z  ai-fleet-chat  T02  IMPL  done — schemas + NDJSON frame contract; 28 schema tests green (ChatMessage/ChatRequest/ChartSpec/discriminated ChatFrame via TypeAdapter/frame_to_ndjson); scoped ruff+mypy clean
 - 2026-04-28T19:55Z  ai-fleet-chat  T05  IMPL  done — 64/64 chat tests green (16 endpoint + 28 schemas + 20 tools); cancellation test rewritten to drive route generator directly (httpx hangs under blocked ASGI); Logfire span tests filter by span_type=="span" (Logfire emits pending+final per span); design.md error-code table added pinning vertex_quota
+- 2026-04-29T07:00Z  architecture  DECIDE  4 ADRs created: 0025 (Domestic-bucket rule via registration-date signals — supersedes KILMES_SALIS=LTU CASE branch), 0026 (FilterModal as canonical dashboard filter UI — deprecates Brand & Model inline FilterPanel), 0027 (single graph per row, full-width — reinforces design-rubric §11), 0028 (production-year derived field + asterisk provenance — refines vehicle-age-fallback); CLAUDE.md ## Stack frontend UI bullet synced
+- 2026-04-29T07:30Z  polish-data-quality  SPEC  created  7 REQs (production-year derivation + Domestic-bucket rewrite + asterisk provenance + raw-KILMES_SALIS contract pin + fixture refresh + regression gate), 5 pinned decisions, 0 open questions; sequential blocker for Wave 2 polish-fleet-database/polish-brand-model/polish-age-mileage/polish-import-origins
+- 2026-04-29T08:00Z  polish-program-wave-2  SPEC  created  8 specs in parallel: polish-fleet-overview-labels (3 REQs), feature-fleet-overview-trends (8 REQs), polish-fleet-database (11 REQs), polish-brand-model (8 REQs + 3 non-blocking design-detail Qs), polish-fuel-emissions (8 REQs), feature-regional-drilldown (18 REQs), polish-age-mileage (7 REQs), polish-import-origins (4 REQs); 67 REQs across 8 specs, 7 plan-ready immediately; polish-brand-model has 3 deferred design-detail questions (heatmap tier count, AreaChart fill, empty-state pattern) — non-blocking per spec-refiner
+- 2026-04-29T08:30Z  polish-program-wave-2  PLAN  created  9 plans in parallel: polish-data-quality (10 tasks), polish-fleet-overview-labels (2), feature-fleet-overview-trends (9), polish-fleet-database (8), polish-brand-model (20), polish-fuel-emissions (6), feature-regional-drilldown (18), polish-age-mileage (7), polish-import-origins (1) — 81 tasks total; polish-brand-model 3 open Qs resolved as planner D1/D2/D3 design decisions (heatmap N=5 tiers, percentage-stack AreaChart, byte-exact "No data matches the selected filters." empty state)
