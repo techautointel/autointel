@@ -1172,6 +1172,15 @@ async def vehicles_query(
     # Defensive: a row whose ``fuel_category`` is NULL or absent from
     # the canonical 8-bucket map gets an empty-string description (the
     # frontend renders a blank cell — never a hard error).
+    #
+    # ADR-0028 (polish-data-quality T08) — the row-page query also
+    # surfaces ``vehicle_age_years`` + ``vehicle_age_years_source`` so
+    # the route layer can compute ``production_year_derived =
+    # snapshot_year - vehicle_age_years`` inline. The raw
+    # ``gamybos_metai`` column STAYS in the dict per Decision 3 (AI/ML
+    # downstream may want the publisher's raw value); the derived
+    # field is additive.
+    resolved_snapshot = result["snapshot_date"]
     items = [
         {
             "marke": row.marke,
@@ -1190,6 +1199,12 @@ async def vehicles_query(
             "apskritis_code": row.apskritis_code,
             "apskritis_description_en": row.apskritis_description_en,
             "dae_statusas_code": row.dae_statusas_code,
+            "production_year_derived": (
+                (resolved_snapshot.year - row.vehicle_age_years)
+                if row.vehicle_age_years is not None and resolved_snapshot is not None
+                else None
+            ),
+            "vehicle_age_years_source": row.vehicle_age_years_source,
         }
         for row in result["items"]
     ]

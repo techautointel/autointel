@@ -900,7 +900,10 @@ class VehicleRow(BaseModel):
     * ``MARKE`` (``marke``) — publisher's raw make string.
     * ``KOMERCINIS_PAV`` (``komercinis_pav``) — publisher's raw model
       string.
-    * ``GAMYBOS_METAI`` (``gamybos_metai``) — production year.
+    * ``GAMYBOS_METAI`` (``gamybos_metai``) — publisher's raw production
+      year column. Kept in the projection per ADR-0028 Decision 3
+      (AI/ML downstream may want the publisher's raw value); the
+      derived alternative below is additive.
     * ``KATEGORIJA_KLASE`` — surfaced as ``kategorija_klase_code`` plus
       the joined ``kategorija_klase_description_en`` for the table cell.
     * ``fuel_category`` — derived 8-bucket enum (one of the closed set
@@ -913,6 +916,16 @@ class VehicleRow(BaseModel):
     * ``DAE_STATUSAS`` — surfaced as ``dae_statusas_code`` (``"T"`` =
       Active, ``"N"`` = Deregistered); the frontend renders the
       Active/Deregistered label.
+    * ``production_year_derived`` (ADR-0028) — derived production year
+      computed by the route layer as ``snapshot_year -
+      vehicle_age_years``. NULL when ``vehicle_age_years`` is NULL
+      (Unknown source tier). The frontend renders this alongside the
+      raw ``gamybos_metai`` cell + a "Source: …" tooltip pulled from
+      ``vehicle_age_years_source``.
+    * ``vehicle_age_years_source`` (ADR-0028) — string passthrough of
+      the 3-tier fallback ladder's chosen source: ``'gamybos_metai'``,
+      ``'pirm_reg_data'``, ``'pirm_reg_data_lt'``, or NULL when no
+      tier resolved (Unknown).
 
     The frontend's :file:`fleet.ts` mirrors this shape verbatim
     (snake_case keys); any drift surfaces in the route's integration
@@ -933,6 +946,8 @@ class VehicleRow(BaseModel):
     apskritis_code: str | None
     apskritis_description_en: str | None
     dae_statusas_code: str | None
+    production_year_derived: int | None
+    vehicle_age_years_source: str | None
 
 
 class VehiclesQueryRequest(BaseModel):

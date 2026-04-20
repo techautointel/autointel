@@ -357,6 +357,15 @@ def _build_row_page_query(
             Apskritis.code.label("apskritis_code"),
             Apskritis.description_en.label("apskritis_description_en"),
             DaeStatusas.code.label("dae_statusas_code"),
+            # ADR-0028 — derived production-year inputs. The route layer
+            # (``vehicles_query`` in ``routes.py``) computes
+            # ``production_year_derived = snapshot_year -
+            # vehicle_age_years`` inline from this column and surfaces
+            # ``vehicle_age_years_source`` as a passthrough so the
+            # frontend can render a "Source: derived from PIRM_REG_DATA"
+            # tooltip on the production-year cell.
+            VehicleSnapshot.vehicle_age_years.label("vehicle_age_years"),
+            VehicleSnapshot.vehicle_age_years_source.label("vehicle_age_years_source"),
         )
         .select_from(VehicleSnapshot)
         .outerjoin(Apskritis, VehicleSnapshot.apskritis_id == Apskritis.id)

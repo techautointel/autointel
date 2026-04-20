@@ -414,7 +414,7 @@
 
 ## T08 — Backend: extend `VehicleRow` projection with derived production year + source (REQ-2)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/queries.py` (extend
     `_build_row_page_query` SELECT projection — 2 new columns)
@@ -1144,7 +1144,34 @@ Appended by implementer / debugger / qa-engineer. One section per task.
 
 ### T08 notes
 
-- (empty)
+- Extended ``_build_row_page_query`` projection with 2 new columns
+  (``vehicle_age_years`` + ``vehicle_age_years_source``); the 3 LEFT
+  JOINs and sort/pagination block stayed UNCHANGED.
+- Route layer now computes ``production_year_derived = snapshot_year -
+  vehicle_age_years`` inline using ``result["snapshot_date"]`` (the
+  orchestrator's resolved snapshot — surfaced via the response dict
+  rather than a separately-named ``resolved`` local because the
+  orchestrator's empty-DB path returns ``snapshot_date=None``; the
+  route's empty-DB-404 short-circuit guarantees we never hit the
+  ``None.year`` case in practice but the inline computation defensively
+  also guards on ``resolved_snapshot is not None``).
+- ``VehicleRow`` schema gained 2 nullable fields after
+  ``dae_statusas_code``; raw ``gamybos_metai`` stays in the projection
+  per Decision 3 (AI/ML downstream may want the publisher's raw value).
+- One test-shape gotcha: ``vehicles_query`` has
+  ``response_model_exclude_none=True``, so NULL-valued
+  ``production_year_derived`` / ``vehicle_age_years_source`` drop from
+  the JSON. The ``test_row_projection_null_tier`` assertion uses
+  ``row.get(...)`` so it's tolerant of either serialization (key absent
+  OR explicit null).
+- Attempts: 1 (RED tests landed cleanly; one test needed a tiny
+  ``.get(...)`` adjustment for the exclude-none case, then GREEN).
+- Files touched: ``backend/app/modules/vehicles/queries.py``,
+  ``backend/app/modules/vehicles/routes.py``,
+  ``backend/app/modules/vehicles/schemas.py``,
+  ``backend/tests/vehicles/test_polish_data_quality.py``.
+- Test counts: 3 new ``row_projection`` tests pass; full vehicles
+  suite (294 tests) green; ruff + mypy clean on the 3 backend files.
 
 ### T09 notes
 

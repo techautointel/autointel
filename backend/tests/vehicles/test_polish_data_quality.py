@@ -961,3 +961,234 @@ async def test_origin_bloc_breakdown_empty_db_404(
     response = await http_client.get(_STATS_ORIGIN_BLOC_BREAKDOWN)
     assert response.status_code == 404, response.text
     assert response.json() == {"detail": "no snapshots ingested yet"}
+
+
+# ---------------------------------------------------------------------------
+# REQ-2 — T08: ``POST /vehicles/query`` row projection adds
+# ``production_year_derived`` (computed from ``snapshot_year -
+# vehicle_age_years``) + ``vehicle_age_years_source`` (raw passthrough),
+# while raw ``gamybos_metai`` STAYS in the row dict untouched (Decision 3 —
+# AI/ML downstream may want the publisher's raw column).
+# ---------------------------------------------------------------------------
+
+_VEHICLES_QUERY = f"{_API}/vehicles/query"
+
+
+@pytest.mark.asyncio
+async def test_row_projection_source_gamybos_metai(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-2 — row whose 3-tier fallback resolves to ``'gamybos_metai'``
+    surfaces ``production_year_derived = snapshot_year - vehicle_age_years``
+    AND ``vehicle_age_years_source = 'gamybos_metai'`` AND the raw
+    ``gamybos_metai`` column passes through unchanged (Decision 3).
+    """
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+
+    h = _hash32("polish-row-projection-tier1")
+    async_db_session.add(
+        VehicleSnapshot(
+            marke="TIER1",
+            komercinis_pav="ROW_PROJECTION_GAMYBOS_METAI",
+            gamybos_metai=2018,
+            vehicle_age_years=8,
+            vehicle_age_years_source="gamybos_metai",
+            snapshot_date=_SNAPSHOT_DATE,
+            row_hash=h,
+            soft_identity_hash=h,
+            soft_identity_collision_count=1,
+            is_anonymized=False,
+        )
+    )
+    async_db_session.add(
+        ImportLog(
+            snapshot_date=_SNAPSHOT_DATE,
+            source_file_path="/test/polish-row-projection-tier1.csv",
+            row_count_in=1,
+            row_count_loaded=1,
+            row_count_skipped=0,
+            started_at=datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC),
+            finished_at=datetime(2026, 1, 1, 12, 5, 0, tzinfo=UTC),
+            status="succeeded",
+        )
+    )
+    await async_db_session.commit()
+
+    await _login(http_client)
+
+    response = await http_client.post(
+        _VEHICLES_QUERY,
+        json={"filters": {}, "aggregations": [], "page": 1, "page_size": 50},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    items = body["items"]
+    assert len(items) == 1, f"expected 1 row; got {len(items)}"
+    row = items[0]
+
+    # ADR-0028 derived fields surfaced on the row.
+    assert row["production_year_derived"] == _SNAPSHOT_YEAR - 8 == 2018, (
+        "production_year_derived must equal snapshot_year - vehicle_age_years "
+        f"(= {_SNAPSHOT_YEAR} - 8 = 2018); got {row['production_year_derived']!r}"
+    )
+    assert row["vehicle_age_years_source"] == "gamybos_metai", (
+        "vehicle_age_years_source must be 'gamybos_metai' for the tier-1 row; "
+        f"got {row['vehicle_age_years_source']!r}"
+    )
+
+    # Decision 3 — raw ``gamybos_metai`` passes through untouched.
+    assert row["gamybos_metai"] == 2018, (
+        "raw gamybos_metai must pass through unchanged per Decision 3 "
+        f"(AI/ML downstream may want the publisher's raw column); "
+        f"got {row['gamybos_metai']!r}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_row_projection_source_pirm_reg_data_lt(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-2 — row whose 3-tier fallback resolves to the tier-3 source
+    ``'pirm_reg_data_lt'`` surfaces the ADR-0028 derived fields without
+    perturbing the raw ``gamybos_metai`` value.
+    """
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+
+    h = _hash32("polish-row-projection-tier3")
+    async_db_session.add(
+        VehicleSnapshot(
+            marke="TIER3",
+            komercinis_pav="ROW_PROJECTION_PIRM_REG_DATA_LT",
+            # Raw column carries an out-of-window value (1990) that the
+            # OLD rule would have bucketed differently — keeps the
+            # passthrough assertion load-bearing.
+            gamybos_metai=1990,
+            vehicle_age_years=5,
+            vehicle_age_years_source="pirm_reg_data_lt",
+            snapshot_date=_SNAPSHOT_DATE,
+            row_hash=h,
+            soft_identity_hash=h,
+            soft_identity_collision_count=1,
+            is_anonymized=False,
+        )
+    )
+    async_db_session.add(
+        ImportLog(
+            snapshot_date=_SNAPSHOT_DATE,
+            source_file_path="/test/polish-row-projection-tier3.csv",
+            row_count_in=1,
+            row_count_loaded=1,
+            row_count_skipped=0,
+            started_at=datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC),
+            finished_at=datetime(2026, 1, 1, 12, 5, 0, tzinfo=UTC),
+            status="succeeded",
+        )
+    )
+    await async_db_session.commit()
+
+    await _login(http_client)
+
+    response = await http_client.post(
+        _VEHICLES_QUERY,
+        json={"filters": {}, "aggregations": [], "page": 1, "page_size": 50},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    items = body["items"]
+    assert len(items) == 1, f"expected 1 row; got {len(items)}"
+    row = items[0]
+
+    assert row["production_year_derived"] == _SNAPSHOT_YEAR - 5 == 2021, (
+        "production_year_derived must equal snapshot_year - vehicle_age_years "
+        f"(= {_SNAPSHOT_YEAR} - 5 = 2021); got {row['production_year_derived']!r}"
+    )
+    assert row["vehicle_age_years_source"] == "pirm_reg_data_lt", (
+        "vehicle_age_years_source must be 'pirm_reg_data_lt' for the tier-3 row; "
+        f"got {row['vehicle_age_years_source']!r}"
+    )
+
+    # Decision 3 — raw ``gamybos_metai`` passes through unchanged even
+    # when the derived bucket diverges from it.
+    assert row["gamybos_metai"] == 1990, (
+        "raw gamybos_metai must pass through unchanged per Decision 3; "
+        f"got {row['gamybos_metai']!r}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_row_projection_null_tier(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-2 — row with NULL ``vehicle_age_years`` (Unknown tier) carries
+    ``production_year_derived = None`` AND ``vehicle_age_years_source =
+    None`` AND the raw ``gamybos_metai`` value passes through.
+    """
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+
+    h = _hash32("polish-row-projection-null")
+    async_db_session.add(
+        VehicleSnapshot(
+            marke="NULL_TIER",
+            komercinis_pav="ROW_PROJECTION_NULL",
+            gamybos_metai=2020,
+            vehicle_age_years=None,
+            vehicle_age_years_source=None,
+            snapshot_date=_SNAPSHOT_DATE,
+            row_hash=h,
+            soft_identity_hash=h,
+            soft_identity_collision_count=1,
+            is_anonymized=False,
+        )
+    )
+    async_db_session.add(
+        ImportLog(
+            snapshot_date=_SNAPSHOT_DATE,
+            source_file_path="/test/polish-row-projection-null.csv",
+            row_count_in=1,
+            row_count_loaded=1,
+            row_count_skipped=0,
+            started_at=datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC),
+            finished_at=datetime(2026, 1, 1, 12, 5, 0, tzinfo=UTC),
+            status="succeeded",
+        )
+    )
+    await async_db_session.commit()
+
+    await _login(http_client)
+
+    response = await http_client.post(
+        _VEHICLES_QUERY,
+        json={"filters": {}, "aggregations": [], "page": 1, "page_size": 50},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    items = body["items"]
+    assert len(items) == 1, f"expected 1 row; got {len(items)}"
+    row = items[0]
+
+    # NOTE: the route uses ``response_model_exclude_none=True`` so
+    # NULL-valued fields drop from the JSON payload entirely. The
+    # ``.get(...)`` guards make the assertions tolerant of either
+    # behavior (key absent OR explicitly null) — both serializations
+    # carry the same wire-level meaning to the frontend.
+    assert row.get("production_year_derived") is None, (
+        "production_year_derived must be None/absent when vehicle_age_years "
+        f"is NULL; got {row.get('production_year_derived')!r}"
+    )
+    assert row.get("vehicle_age_years_source") is None, (
+        "vehicle_age_years_source must be None/absent for the Unknown tier; "
+        f"got {row.get('vehicle_age_years_source')!r}"
+    )
+
+    # Decision 3 — raw ``gamybos_metai`` passes through unchanged on the
+    # NULL-tier row too.
+    assert row["gamybos_metai"] == 2020, (
+        "raw gamybos_metai must pass through unchanged per Decision 3 "
+        f"even on the NULL-tier row; got {row['gamybos_metai']!r}"
+    )
