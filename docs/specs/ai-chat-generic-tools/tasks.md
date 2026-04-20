@@ -42,7 +42,7 @@
 
 ## T02 — `_build_generic_filters` shared helper + `_BODY_TYPE_NORMALIZER` + `_classify_region_granularity` + tests
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `backend/app/modules/chat/tools.py` · `backend/tests/chat/test_generic_filters.py` (new)
 - **Depends**: T01
 - **Accept**: `cd backend && uv run pytest backend/tests/chat/test_generic_filters.py -v` — all green
@@ -425,7 +425,56 @@ Appended by implementer/debugger. One section per task.
 
 ### T02 notes
 
-- (empty)
+- Attempt 1 — passed on first compile-shape regression (3 failed test
+  assertions in the age-bound tests, fixed in-place by spelling out the
+  algebraic-rearranged bound: ``age_min=5`` against ``snapshot=2026-01-01``
+  emits ``gamybos_metai <= 2021``, NOT ``... >= 5``). All 47 tests green.
+- Implementation choices worth pinning for downstream tasks:
+  * ``_BODY_TYPE_NORMALIZER`` is built as ``{v.lower(): v for v in
+    _KEB_PAVADINIMAS_VALUES}`` — pure identity table, Lithuanian-only
+    (Q11). Callers do ``_BODY_TYPE_NORMALIZER.get(input.lower(), input)``
+    so any LLM casing maps back to the canonical DB string. The ``"dviratis
+    motociklas"`` lower-case outlier round-trips correctly because its
+    canonical value is itself lower-case.
+  * ``_classify_region_granularity`` recognises municipalities by the
+    ``" m. sav." / " r. sav." / " sav."`` suffix family (heuristic — no
+    DB round-trip). County matches use the existing ``_REGION_ALIASES``
+    table. Mixed input → county wins (Q3 resolution).
+  * ``_build_generic_filters`` always emits the Nuasmeninta-exclusion
+    predicate first, then the status predicate (unless ``status="all"``);
+    further axes append in declaration order so multi-axis tests can
+    pin predicate counts deterministically.
+  * Age range uses the algebraic-rearranged form
+    ``gamybos_metai <= snapshot_year - age_min`` so the predicate stays
+    index-friendly on the existing ``ix_vehicle_snapshots_gamybos_metai``
+    index. Tests pin the rearranged numeric bound so the contract is
+    explicit.
+  * ``include_zero_mileage`` is in the helper signature for parity with
+    the per-tool surface but emits NO predicate at this layer — the
+    ``RIDA > 0`` guard belongs to the per-tool aggregation body (REQ-7).
+    Pinned by ``test_build_generic_filters_include_zero_mileage_is_no_op_on_predicates``.
+  * ``origin_bloc`` mirrors ``stats_origin_bloc_breakdown``'s 4-bucket
+    CASE: ``Domestic`` ⇒ ``= 'LTU'``; ``EU`` ⇒ ``IN <EU_MEMBER_ISO3>``;
+    ``Unknown`` ⇒ ``IS NULL OR = ''``; ``Non-EU`` ⇒ NOT-NULL AND not LTU
+    AND NOT IN ``EU_MEMBER_ISO3``. ``EU_MEMBER_ISO3`` is sorted in the
+    SQL emission so the literal-bound clause is byte-deterministic
+    (the original ``frozenset`` has non-deterministic iteration order
+    which broke the first compile-text assertion attempt).
+  * Two FK-EXISTS-style predicates use ``aliased(...)`` so a future
+    aggregation that also joins the same lookup outer doesn't trigger
+    SQLAlchemy auto-correlation (mirrors the hotfix in
+    ``_apply_brand_model_filters``).
+- Pre-existing failures noted but unrelated to T02:
+  * ``tests/modules/vehicles/test_stream_ingest_perf.py::test_index_ddl_constant``
+    fails on clean main (DDL-vs-model index drift).
+  * ``tests/vehicles/test_age_mileage_stats.py`` 3 fixture-row-count
+    assertions (``28 vs 29``) fail due to the polish-data-quality T03
+    fixture refresh in ``94172ea``. Already failing on the working tree
+    before T02; out of scope for this task.
+- Targeted gates: `cd backend && uv run pytest tests/chat -x` (121
+  passed) + `uv run ruff check app/modules/chat/tools.py
+  tests/chat/test_generic_filters.py` (clean) + `uv run ruff format
+  --check` (clean) + `uv run mypy app/modules/chat/tools.py` (clean).
 
 ### T03 notes
 

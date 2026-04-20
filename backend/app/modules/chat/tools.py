@@ -56,15 +56,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date  # noqa: TC003 — runtime-resolved by Pydantic AI tool schema
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
+import sqlalchemy as sa
 from pydantic import BaseModel, ConfigDict
 from pydantic_ai import RunContext, Tool
+from sqlalchemy.orm import aliased
 
 from app.modules.chat.schemas import ChartSpec
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
+    from sqlalchemy.sql.elements import ColumnElement
 
 
 # ---------------------------------------------------------------------------
@@ -364,6 +367,91 @@ _KEB_PAVADINIMAS_VALUES: tuple[str, ...] = (
 )
 
 
+# Lower-case-keyed identity table for ``body_type`` normalisation.
+#
+# Realises ``ai-chat-generic-tools`` REQ-5 + Q11: v1 ships
+# **Lithuanian-only** body-type values (no English aliases). The LLM
+# may emit any casing (``"Sedanas"`` / ``"sedanas"`` / ``"SEDANAS"``);
+# callers lower-case their input before lookup, retrieving the
+# canonical value as it lives in ``vehicle_snapshots.keb_pavadinimas``
+# (one outlier, ``"dviratis motociklas"``, is itself stored lower-cased
+# in the source data and round-trips correctly).
+#
+# This is an identity map (key = lower(value)) rather than an alias
+# table because the spec resolution forbids English aliases in v1; the
+# table exists purely so the per-tool body can do a case-insensitive
+# lookup via ``_BODY_TYPE_NORMALIZER.get(value.lower(), value)`` and
+# get back the canonical Lithuanian string.
+_BODY_TYPE_NORMALIZER: dict[str, str] = {
+    canonical.lower(): canonical for canonical in _KEB_PAVADINIMAS_VALUES
+}
+
+
+# Lithuanian municipalities (``savivaldybe``) live as free-text on
+# ``vehicle_snapshots`` with the canonical suffix ``" m. sav."`` /
+# ``" r. sav."``. The classifier below only needs to detect "is this
+# value a municipality?" — a simple heuristic on the suffix is enough
+# (and avoids a DB round-trip in a pure-helper). Pinned cases mirror
+# the ``URBAN_MUNICIPALITIES`` constant from
+# ``app.modules.vehicles.services``.
+_MUNICIPALITY_SUFFIXES: tuple[str, ...] = (" m. sav.", " r. sav.", " sav.")
+
+
+def _classify_region_granularity(
+    values: list[str] | None,
+) -> Literal["county", "municipality"]:
+    """Decide whether a ``region`` filter list maps to county or municipality
+    buckets.
+
+    Realises ``ai-chat-generic-tools`` REQ-2 / Q3: ``group_by="region"``
+    auto-detects granularity from the supplied filter values. Rules
+    (evaluated in order):
+
+    1. ``None`` / empty list ⇒ county granularity (10 buckets via
+       ``apskritis.code``).
+    2. Every supplied value normalises to a county code (3-letter
+       canonical or the existing ``_REGION_ALIASES`` lookup) ⇒ county
+       granularity.
+    3. Any value matches the ``savivaldybe`` shape (the ``" sav."``
+       suffix family) AND no value normalises to a county code ⇒
+       municipality granularity (60 buckets).
+    4. Mixed county + municipality values ⇒ county granularity
+       (municipalities are treated as their parent counties).
+
+    Pure helper — no DB I/O. Tests pin every branch.
+    """
+
+    if not values:
+        return "county"
+
+    has_county = False
+    has_municipality = False
+    for raw in values:
+        # County match: either a canonical 3-letter code or any alias
+        # in ``_REGION_ALIASES`` (covers English city names + Lithuanian
+        # county-name forms).
+        folded = _ascii_fold(raw)
+        if folded in _REGION_ALIASES:
+            has_county = True
+            continue
+        # Municipality match: free-text savivaldybe carrying the canonical
+        # suffix family.
+        if any(raw.endswith(suffix) for suffix in _MUNICIPALITY_SUFFIXES):
+            has_municipality = True
+            continue
+        # Unknown values fall through — they don't tip the classifier.
+        # The downstream filter passes them verbatim and the SQL ``IN``
+        # / ``EXISTS`` simply won't match (existing helper convention).
+    # Rule 4: mixed input ⇒ county wins.
+    if has_county:
+        return "county"
+    # Rule 3: municipality-only.
+    if has_municipality:
+        return "municipality"
+    # No recognisable values ⇒ default to county (most common).
+    return "county"
+
+
 def _ascii_fold(s: str) -> str:
     """Lower-case + strip Lithuanian diacritics for alias lookup.
 
@@ -465,6 +553,261 @@ def _build_brand_model_filters(
         fuel=fuel_codes,
         owner_type=owner_type_codes,
     )
+
+
+# ---------------------------------------------------------------------------
+# _build_generic_filters — single shared SQL-clause emitter for the four new
+# generic tools (``ai-chat-generic-tools`` REQ-5).
+#
+# The four generic tools (``get_count``, ``get_top_by_metric``,
+# ``get_time_series``, ``get_distribution``) share this helper so the
+# WHERE-clause shape is byte-identical across tools — REQ-5 acceptance:
+# "tests pin that the same input produces the same SQL clause across
+# tools". The 10 narrow tools keep using ``_build_brand_model_filters``
+# (their existing 7-axis ``BrandModelFilters`` shape); this helper widens
+# coverage to the 18 axes the new tools require, including 3 axes the
+# narrow tools do not expose:
+#
+# * ``reg_date_from`` / ``reg_date_to`` — ``PIRM_REG_DATA_LT`` registration
+#   date filter (drives ``get_time_series`` + the ``import_rate`` metric).
+# * ``body_type`` — ``KEB_PAVADINIMAS`` (the spec ships Lithuanian-only
+#   in v1, normalised via ``_BODY_TYPE_NORMALIZER`` for case-insensitive
+#   look-ups).
+# * ``status="all"`` — opt out of the default ``DAE_STATUSAS = 'T'``
+#   active filter (covers Q15: "most commonly deregistered makes").
+# * ``age_min`` / ``age_max`` — derived from ``snapshot_year - GAMYBOS_METAI``.
+# * ``mileage_min`` / ``mileage_max`` — direct ``RIDA`` filter.
+# * ``include_zero_mileage`` — opt-in flag consumed by per-tool aggregation
+#   bodies (REQ-7); on its own this flag does NOT emit a predicate. The
+#   default (False) is documented but only matters when a calling tool
+#   computes a mileage aggregation (``avg_mileage``,
+#   ``avg_mileage_per_year``) or builds the ``mileage_range`` bucket
+#   axis in ``get_distribution``.
+# * ``origin_country`` / ``origin_bloc`` — direct ``KILMES_SALIS`` IN-list
+#   or geopolitical-bloc CASE (mirrors ``stats_origin_bloc_breakdown``).
+#
+# Always-on predicates (REQ-6 + REQ-8):
+#
+# * ``Nuasmeninta`` exclusion — ``marke != 'Nuasmeninta' OR marke IS
+#   NULL``. Never user-suppressed in v1; appears in EVERY output of this
+#   helper. Pinned by the dedicated multi-axis test.
+# * ``status="active"`` default — every tool defaults to the active fleet;
+#   ``status="all"`` opts out of this predicate (Nuasmeninta exclusion
+#   stays). ``status="deregistered"`` swaps to ``DAE_STATUSAS = 'N'``.
+#
+# The helper is pure (no DB I/O, no module-level state mutation). It
+# returns a ``list[ColumnElement[bool]]`` so callers can compose the
+# predicates with ``sa.and_(...)`` (or pass directly to a
+# ``select(...).where(*preds)``).
+# ---------------------------------------------------------------------------
+
+
+# Lithuanian-domestic ISO-3 country code — the ``Domestic`` bloc
+# (matches the bucket-CASE in
+# ``app.modules.vehicles.services.stats_origin_bloc_breakdown``).
+_DOMESTIC_ISO3: str = "LTU"
+
+
+def _build_generic_filters(
+    snapshot_date: date,
+    *,
+    marke: list[str] | None = None,
+    modelis: list[str] | None = None,
+    year_from: int | None = None,
+    year_to: int | None = None,
+    reg_date_from: date | None = None,
+    reg_date_to: date | None = None,
+    region: list[str] | None = None,
+    fuel: list[str] | None = None,
+    body_type: list[str] | None = None,
+    owner_type: list[str] | None = None,
+    status: Literal["active", "deregistered", "all"] = "active",
+    age_min: int | None = None,
+    age_max: int | None = None,
+    mileage_min: int | None = None,
+    mileage_max: int | None = None,
+    include_zero_mileage: bool = False,  # noqa: ARG001 — consumed by per-tool agg bodies (REQ-7), not by the filter helper itself
+    origin_country: list[str] | None = None,
+    origin_bloc: Literal["Domestic", "EU", "Non-EU", "Unknown"] | None = None,
+) -> list[ColumnElement[bool]]:
+    """Build a list of SQLAlchemy boolean predicates for the four generic
+    tools (``ai-chat-generic-tools`` REQ-5).
+
+    See the module-level block-comment above for the full per-axis SQL
+    shape. ``snapshot_date`` is taken positionally so a calling tool can
+    apply it independently to the ``select(...)`` statement (the helper
+    intentionally does NOT add a ``snapshot_date`` predicate; that is
+    the per-tool body's responsibility — same convention as
+    ``_apply_brand_model_filters``).
+
+    Default behaviour (no axes populated, ``status="active"``):
+
+        [Nuasmeninta exclusion, dae_statusas EXISTS code='T']
+
+    The ``include_zero_mileage`` kwarg is accepted for signature parity
+    with the per-tool surface but does NOT emit a predicate here — its
+    semantic (``RIDA > 0`` guard on mileage aggregations) lives in the
+    calling tool body (REQ-7).
+    """
+
+    # Local imports: deferred to call time so the module's import-time
+    # cost stays light and the chat module stays decoupled from the
+    # vehicles models at import time (mirrors the existing tool bodies'
+    # convention).
+    from app.modules.vehicles.models import (
+        Apskritis,
+        DaeStatusas,
+        Degalai,
+        ValdTipas,
+        VehicleSnapshot,
+    )
+    from app.modules.vehicles.services import EU_MEMBER_ISO3
+
+    predicates: list[ColumnElement[bool]] = []
+
+    # -- REQ-8: ALWAYS-ON Nuasmeninta exclusion --------------------------
+    # Anonymized rows live with ``marke = 'Nuasmeninta'`` per the publisher's
+    # GDPR convention. We exclude them from every generic tool output;
+    # NULL-marke rows pass through (no implicit filtering on data
+    # completeness).
+    predicates.append(
+        sa.or_(
+            VehicleSnapshot.marke != "Nuasmeninta",
+            VehicleSnapshot.marke.is_(None),
+        )
+    )
+
+    # -- REQ-6: status default "active" ----------------------------------
+    if status != "all":
+        status_code = "T" if status == "active" else "N"
+        status_alias = aliased(DaeStatusas)
+        predicates.append(
+            sa.exists(
+                sa.select(sa.literal(1))
+                .select_from(status_alias)
+                .where(status_alias.id == VehicleSnapshot.dae_statusas_id)
+                .where(status_alias.code == status_code)
+            )
+        )
+
+    # -- marke / modelis (direct columns) --------------------------------
+    if marke:
+        predicates.append(VehicleSnapshot.marke.in_(list(marke)))
+    if modelis:
+        predicates.append(VehicleSnapshot.komercinis_pav.in_(list(modelis)))
+
+    # -- production-year range -------------------------------------------
+    if year_from is not None:
+        predicates.append(VehicleSnapshot.gamybos_metai >= year_from)
+    if year_to is not None:
+        predicates.append(VehicleSnapshot.gamybos_metai <= year_to)
+
+    # -- registration-date range (PIRM_REG_DATA_LT) ----------------------
+    if reg_date_from is not None:
+        predicates.append(VehicleSnapshot.pirm_reg_data_lt >= reg_date_from)
+    if reg_date_to is not None:
+        predicates.append(VehicleSnapshot.pirm_reg_data_lt <= reg_date_to)
+
+    # -- region (county FK-EXISTS vs municipality direct IN) -------------
+    # Q3 resolution: the granularity classifier picks the SQL shape per
+    # the supplied filter values. County values use the ``apskritis`` FK
+    # lookup (we normalise via ``_REGION_ALIASES``); municipality values
+    # use the ``savivaldybe`` free-text column directly.
+    if region:
+        if _classify_region_granularity(region) == "county":
+            county_codes = _normalize_codes(region, _REGION_ALIASES) or []
+            if county_codes:
+                county_alias = aliased(Apskritis)
+                predicates.append(
+                    sa.exists(
+                        sa.select(sa.literal(1))
+                        .select_from(county_alias)
+                        .where(county_alias.id == VehicleSnapshot.apskritis_id)
+                        .where(county_alias.code.in_(county_codes))
+                    )
+                )
+        else:
+            predicates.append(VehicleSnapshot.savivaldybe.in_(list(region)))
+
+    # -- fuel (FK-EXISTS via ``degalai`` lookup) -------------------------
+    if fuel:
+        fuel_codes = _normalize_codes(fuel, _FUEL_ALIASES) or []
+        if fuel_codes:
+            fuel_alias = aliased(Degalai)
+            predicates.append(
+                sa.exists(
+                    sa.select(sa.literal(1))
+                    .select_from(fuel_alias)
+                    .where(fuel_alias.id == VehicleSnapshot.degalai_id)
+                    .where(fuel_alias.code.in_(fuel_codes))
+                )
+            )
+
+    # -- body_type (direct ``keb_pavadinimas`` IN; Lithuanian-only) ------
+    if body_type:
+        canonical_body_types = [
+            _BODY_TYPE_NORMALIZER.get(value.lower(), value) for value in body_type
+        ]
+        predicates.append(VehicleSnapshot.keb_pavadinimas.in_(canonical_body_types))
+
+    # -- owner_type (FK-EXISTS via ``vald_tipas`` lookup) ----------------
+    if owner_type:
+        owner_codes = _normalize_codes(owner_type, _OWNER_TYPE_ALIASES) or []
+        if owner_codes:
+            owner_alias = aliased(ValdTipas)
+            predicates.append(
+                sa.exists(
+                    sa.select(sa.literal(1))
+                    .select_from(owner_alias)
+                    .where(owner_alias.id == VehicleSnapshot.vald_tipas_id)
+                    .where(owner_alias.code.in_(owner_codes))
+                )
+            )
+
+    # -- age range (derived from snapshot_year - gamybos_metai) ----------
+    # Algebraic re-arrangement keeps the predicate index-friendly:
+    #   age_min ≤ snapshot_year - gamybos_metai
+    # ⇔ gamybos_metai ≤ snapshot_year - age_min
+    snapshot_year = snapshot_date.year
+    if age_min is not None:
+        predicates.append(VehicleSnapshot.gamybos_metai <= snapshot_year - age_min)
+    if age_max is not None:
+        predicates.append(VehicleSnapshot.gamybos_metai >= snapshot_year - age_max)
+
+    # -- mileage range (direct ``rida``) ---------------------------------
+    if mileage_min is not None:
+        predicates.append(VehicleSnapshot.rida >= mileage_min)
+    if mileage_max is not None:
+        predicates.append(VehicleSnapshot.rida <= mileage_max)
+
+    # -- origin_country (direct ``kilmes_salis`` IN) ---------------------
+    if origin_country:
+        predicates.append(VehicleSnapshot.kilmes_salis.in_(list(origin_country)))
+
+    # -- origin_bloc (geopolitical bucket; mirrors stats_origin_bloc_breakdown)
+    if origin_bloc is not None:
+        if origin_bloc == "Domestic":
+            predicates.append(VehicleSnapshot.kilmes_salis == _DOMESTIC_ISO3)
+        elif origin_bloc == "EU":
+            predicates.append(VehicleSnapshot.kilmes_salis.in_(sorted(EU_MEMBER_ISO3)))
+        elif origin_bloc == "Unknown":
+            predicates.append(
+                sa.or_(
+                    VehicleSnapshot.kilmes_salis.is_(None),
+                    VehicleSnapshot.kilmes_salis == "",
+                )
+            )
+        else:  # "Non-EU"
+            predicates.append(
+                sa.and_(
+                    VehicleSnapshot.kilmes_salis.is_not(None),
+                    VehicleSnapshot.kilmes_salis != "",
+                    VehicleSnapshot.kilmes_salis != _DOMESTIC_ISO3,
+                    sa.not_(VehicleSnapshot.kilmes_salis.in_(sorted(EU_MEMBER_ISO3))),
+                )
+            )
+
+    return predicates
 
 
 # ---------------------------------------------------------------------------
