@@ -149,10 +149,11 @@ URBAN_MUNICIPALITIES: frozenset[str] = frozenset(
 
 # Per ``dashboard-import-origins`` REQ-6: the 26 EU member-state ISO-3166
 # alpha-3 codes used by the bloc-CASE in ``stats_origin_bloc_breakdown``
-# (T08). LTU is intentionally excluded — it's the ``Domestic`` bucket, not
-# the ``EU`` bucket. The set is spec-frozen; ``test_eu_member_iso3.py``
-# pins it verbatim so any drift trips the gate and forces a spec/refine
-# cycle.
+# (T08). LTU is intentionally excluded — Domestic is now derived from
+# registration-date signals per ADR-0025 (``polish-data-quality`` REQ-4),
+# and bare ``LTU`` passthrough routes to ``Non-EU`` per Decision 4. The
+# set is spec-frozen; ``test_eu_member_iso3.py`` pins it verbatim so any
+# drift trips the gate and forces a spec/refine cycle.
 EU_MEMBER_ISO3: frozenset[str] = frozenset(
     {
         "AUT",
@@ -3765,46 +3766,100 @@ async def stats_avg_age_by_origin(
 
 # ---------------------------------------------------------------------------
 # dashboard-import-origins T08 — /stats/origin-bloc-breakdown (REQ-6).
+# polish-data-quality T06 — Domestic CASE rewrite per ADR-0025 (REQ-4).
 # ---------------------------------------------------------------------------
 #
-# 4-bucket geopolitical-bloc rollup of ``KILMES_SALIS`` for the donut chart.
-# The bucket assignment follows the spec's decision tree:
-#
-#   * NULL/empty ``KILMES_SALIS`` -> ``Unknown``.
-#   * ``LTU``                     -> ``Domestic``.
-#   * One of the 26 EU_MEMBER_ISO3 codes -> ``EU``.
-#   * Anything else               -> ``Non-EU``.
-#
-# Single SQL ``GROUP BY`` over a ``CASE`` expression that projects each row
-# into one of the four bucket names. The Python post-step pads any missing
-# bucket with ``count=0`` so the response always carries all 4 entries in
-# the fixed order Domestic / EU / Non-EU / Unknown — the donut renders a
-# stable 4-slice layout even when (e.g.) every row is Domestic.
+# 4-bucket geopolitical-bloc rollup for the donut chart. The bucket
+# assignment is owned by :func:`_classify_origin_bloc` (single source of
+# truth for the rule across this and any future caller). The Python
+# post-step pads any missing bucket with ``count=0`` so the response
+# always carries all 4 entries in the fixed order Domestic / EU / Non-EU
+# / Unknown — the donut renders a stable 4-slice layout even when (e.g.)
+# every row is Domestic.
 
 _BLOC_ORDER: tuple[str, ...] = ("Domestic", "EU", "Non-EU", "Unknown")
+
+
+def _classify_origin_bloc():  # type: ignore[no-untyped-def]
+    """Single-source-of-truth 4-bucket bloc CASE expression (ADR-0025).
+
+    Returns the SQLAlchemy ``case(...).label("bucket")`` expression that
+    projects each ``vehicle_snapshots`` row into one of the four bloc
+    bucket names per the ``polish-data-quality`` REQ-4 decision tree
+    (ADR-0025 Decisions 1 + 4):
+
+    Decision tree (evaluated top-down):
+
+    * ``Domestic``: ``PIRM_REG_DATA_LT IS NOT NULL``
+      AND (``PIRM_REG_DATA IS NULL`` OR ``PIRM_REG_DATA = PIRM_REG_DATA_LT``)
+      AND (``KILMES_SALIS IS NULL`` OR ``KILMES_SALIS = ''``).
+      A truly Lithuanian-first-registered car: LT-side reg date exists,
+      no contradicting foreign reg, no foreign-origin signal.
+    * ``EU``: ``KILMES_SALIS IN <EU_MEMBER_ISO3>``. The 26 EU member-state
+      ISO-3 codes (LTU excluded — see ``EU_MEMBER_ISO3`` comment).
+    * ``Non-EU``: ``KILMES_SALIS IS NOT NULL AND KILMES_SALIS != ''``.
+      Catches every named foreign origin that is not in the EU set,
+      INCLUDING the bare ``'LTU'`` passthrough per Decision 4: a row
+      with ``KILMES_SALIS='LTU'`` and no ``PIRM_REG_DATA_LT`` cannot
+      be asserted as Domestic, so it falls through to Non-EU.
+    * ``Unknown``: residual (else_). The Domestic predicate failed
+      AND ``KILMES_SALIS`` is NULL/empty.
+
+    Pure SQL builder — references ``VehicleSnapshot.*`` columns directly,
+    takes no arguments. Wave-2 callers can reuse this helper to keep the
+    rule defined in exactly ONE place.
+    """
+    return case(
+        (
+            (VehicleSnapshot.pirm_reg_data_lt.is_not(None))
+            & (
+                (VehicleSnapshot.pirm_reg_data.is_(None))
+                | (VehicleSnapshot.pirm_reg_data == VehicleSnapshot.pirm_reg_data_lt)
+            )
+            & (
+                (VehicleSnapshot.kilmes_salis.is_(None))
+                | (VehicleSnapshot.kilmes_salis == "")
+            ),
+            "Domestic",
+        ),
+        (VehicleSnapshot.kilmes_salis.in_(EU_MEMBER_ISO3), "EU"),
+        (
+            (VehicleSnapshot.kilmes_salis.is_not(None))
+            & (VehicleSnapshot.kilmes_salis != ""),
+            "Non-EU",
+        ),
+        else_="Unknown",
+    ).label("bucket")
 
 
 async def stats_origin_bloc_breakdown(
     session: AsyncSession,
     snapshot_date: date,
 ) -> StatsOriginBlocBreakdown:
-    """4-bucket geopolitical-bloc rollup of ``KILMES_SALIS`` (REQ-6).
+    """4-bucket geopolitical-bloc rollup for the donut chart (REQ-6 + REQ-4).
 
     Returns a :class:`StatsOriginBlocBreakdown` envelope whose ``items``
     list ALWAYS carries exactly 4 entries in the fixed order ``Domestic``
     → ``EU`` → ``Non-EU`` → ``Unknown``, even when a bucket has zero rows.
 
-    Bucket assignment (decision tree, evaluated top-down):
+    Bucket assignment (per ADR-0025, evaluated top-down):
 
-    * ``KILMES_SALIS IS NULL OR KILMES_SALIS = ''`` → ``Unknown``.
-    * ``KILMES_SALIS = 'LTU'`` → ``Domestic``.
-    * ``KILMES_SALIS IN <EU_MEMBER_ISO3>`` → ``EU``.
-    * else → ``Non-EU``.
+    * ``Domestic``: ``PIRM_REG_DATA_LT IS NOT NULL``
+      AND (``PIRM_REG_DATA IS NULL`` OR ``PIRM_REG_DATA = PIRM_REG_DATA_LT``)
+      AND (``KILMES_SALIS IS NULL`` OR ``KILMES_SALIS = ''``).
+    * ``EU``: ``KILMES_SALIS IN <EU_MEMBER_ISO3>``.
+    * ``Non-EU``: ``KILMES_SALIS IS NOT NULL AND KILMES_SALIS != ''``
+      (covers bare ``'LTU'`` passthrough per Decision 4).
+    * ``Unknown``: residual.
+
+    The CASE rule is owned by :func:`_classify_origin_bloc` so future
+    callers (Wave-2 specs) can reuse the same predicate without
+    re-encoding the decision tree.
 
     Single SQL: ``SELECT bucket, COUNT(*) FROM vehicle_snapshots WHERE
-    snapshot_date = :d GROUP BY bucket`` where ``bucket`` is a CASE
-    expression. Python post-step ensures all 4 buckets are present in
-    fixed order even when a bucket has zero rows.
+    snapshot_date = :d GROUP BY bucket`` where ``bucket`` is the
+    classifier expression. Python post-step ensures all 4 buckets are
+    present in fixed order even when a bucket has zero rows.
     """
 
     # Local import keeps the schemas module out of the ingest hot path.
@@ -3813,16 +3868,7 @@ async def stats_origin_bloc_breakdown(
         StatsOriginBlocBreakdown,
     )
 
-    bucket_expr = case(
-        (
-            (VehicleSnapshot.kilmes_salis.is_(None))
-            | (VehicleSnapshot.kilmes_salis == ""),
-            "Unknown",
-        ),
-        (VehicleSnapshot.kilmes_salis == "LTU", "Domestic"),
-        (VehicleSnapshot.kilmes_salis.in_(EU_MEMBER_ISO3), "EU"),
-        else_="Non-EU",
-    ).label("bucket")
+    bucket_expr = _classify_origin_bloc()
 
     stmt = (
         select(bucket_expr, func.count().label("row_count"))

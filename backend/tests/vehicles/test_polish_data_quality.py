@@ -722,3 +722,242 @@ def test_age_mileage_fixture_covers_source_tiers() -> None:
         f"sample-age-mileage.csv has {len(rows)} data rows; the fixture "
         f"is capped at ≤30 to keep it scannable"
     )
+
+
+# ---------------------------------------------------------------------------
+# REQ-4 — T06: ``_classify_origin_bloc()`` helper rewrite (ADR-0025).
+# ---------------------------------------------------------------------------
+#
+# The 4 tests below pin the new ADR-0025 4-bucket rule against the refreshed
+# 23-row ``sample-origins.csv`` fixture (T02). They join the sibling
+# ``test_stats_origin_bloc_breakdown_*`` tests in ``test_stats_origins.py``
+# (which keep the OLD-rule expected-counts table until T06's helper rewrite
+# flips them — see the ``TODO(T06)`` marker on ``_FIXTURE_BLOC_COUNTS``).
+#
+# Expected post-T06 distribution against the 23-row fixture:
+#     Domestic = 2  (RENAULT CLIO, TOYOTA COROLLA — PIRM_REG_DATA_LT
+#                    populated, KILMES_SALIS empty, PIRM_REG_DATA either
+#                    empty or matching LT)
+#     EU       = 10 (DEU=2, FRA=1, ITA=1, ESP=1, NLD=1, POL=1, CZE=1,
+#                    ROU=1, SWE=1)
+#     Non-EU   = 10 (USA=1, JPN=1, KOR=1, GBR=1, CHE=1, NOR=1, CAN=1,
+#                    AUS=1, plus the 2 LTU rows AUDI A4 + NISSAN QASHQAI
+#                    that route here under Decision 4)
+#     Unknown  = 1  (only OPEL ASTRA — its PIRM_REG_DATA mismatches
+#                    PIRM_REG_DATA_LT so the Domestic predicate fails,
+#                    and KILMES_SALIS is empty so the EU/Non-EU predicates
+#                    also fail)
+#     Total    = 23 (matches fixture row count).
+
+_STATS_ORIGIN_BLOC_BREAKDOWN = f"{_API}/vehicles/stats/origin-bloc-breakdown"
+
+
+async def _ingest_origins_fixture(session: AsyncSession) -> None:
+    """Ingest the 23-row sample-origins.csv fixture at the pinned snapshot."""
+    from app.modules.vehicles.services import stream_ingest_legacy
+
+    await stream_ingest_legacy(
+        session,
+        csv_path=_ORIGINS_FIXTURE_PATH,
+        snapshot_date=_SNAPSHOT_DATE,
+    )
+
+
+@pytest.mark.asyncio
+async def test_origin_bloc_breakdown_domestic_nonzero(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-4 — Domestic count > 0 against the refreshed fixture (regression
+    guard against the pre-ADR-0025 zero-Domestic state).
+
+    Under the OLD rule (``KILMES_SALIS == 'LTU'`` → Domestic) the original
+    20-row fixture had 0 LTU rows so Domestic was permanently 0; the
+    pre-ADR-0025 helper produced an unusable bloc breakdown for the donut.
+    Under the new rule the refreshed 23-row fixture has 2 rows
+    (RENAULT CLIO, TOYOTA COROLLA) that classify into Domestic via the
+    registration-date predicate.
+    """
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _ingest_origins_fixture(async_db_session)
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_ORIGIN_BLOC_BREAKDOWN)
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    by_bloc = {item["bloc"]: item["count"] for item in body["items"]}
+    assert by_bloc["Domestic"] > 0, (
+        "Domestic count must be > 0 under ADR-0025; got "
+        f"{by_bloc['Domestic']} (regression: pre-ADR-0025 helper produced "
+        "permanently 0 Domestic for the original fixture)"
+    )
+    # Stronger pin against the hand-computed reference in this module's
+    # header comment so accidental fixture drift is caught here too.
+    assert by_bloc["Domestic"] == 2, (
+        f"Domestic count must equal 2 (RENAULT CLIO + TOYOTA COROLLA); "
+        f"got {by_bloc['Domestic']}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_origin_bloc_breakdown_ltu_routes_to_non_eu(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-4 — Decision 4: bare ``KILMES_SALIS='LTU'`` (no
+    ``PIRM_REG_DATA_LT``) routes to ``Non-EU``, NOT ``Domestic``.
+
+    Seeds a single synthetic row that exercises the LTU-passthrough edge
+    in isolation (no fixture ingest, no other rows competing for the
+    bucket counts) so the assertion is unambiguous: the row MUST land
+    in Non-EU = 1 and Domestic = 0.
+
+    Under the OLD pre-ADR-0025 rule (``KILMES_SALIS == 'LTU'`` →
+    Domestic) this row would have landed in Domestic; ADR-0025
+    Decision 4 explicitly inverts that behavior because a bare
+    ``'LTU'`` value without a Lithuanian-side registration date cannot
+    be asserted as truly domestic — the publisher's data shape suggests
+    the row is a Lithuanian-registered import whose origin column is
+    a passthrough echo of the registration country.
+    """
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+
+    h = _hash32("polish-bloc-ltu-passthrough")
+    async_db_session.add(
+        VehicleSnapshot(
+            marke="LTU_PASSTHROUGH",
+            komercinis_pav="DECISION_4",
+            kilmes_salis="LTU",
+            # No LT-side registration date — this is the load-bearing
+            # shape: bare LTU, nothing to pin Domestic on.
+            pirm_reg_data_lt=None,
+            pirm_reg_data=date(2018, 4, 15),
+            snapshot_date=_SNAPSHOT_DATE,
+            row_hash=h,
+            soft_identity_hash=h,
+            soft_identity_collision_count=1,
+            is_anonymized=False,
+        )
+    )
+    async_db_session.add(
+        ImportLog(
+            snapshot_date=_SNAPSHOT_DATE,
+            source_file_path="/test/polish-bloc-ltu-passthrough.csv",
+            row_count_in=1,
+            row_count_loaded=1,
+            row_count_skipped=0,
+            started_at=datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC),
+            finished_at=datetime(2026, 1, 1, 12, 5, 0, tzinfo=UTC),
+            status="succeeded",
+        )
+    )
+    await async_db_session.commit()
+
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_ORIGIN_BLOC_BREAKDOWN)
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    by_bloc = {item["bloc"]: item["count"] for item in body["items"]}
+
+    # Load-bearing assertion: LTU passthrough → Non-EU per Decision 4.
+    assert by_bloc["Non-EU"] == 1, (
+        "bare LTU row (no PIRM_REG_DATA_LT) must route to Non-EU per "
+        f"ADR-0025 Decision 4; got Non-EU count {by_bloc['Non-EU']}"
+    )
+    # Regression guard against the OLD ``KILMES_SALIS == 'LTU'`` →
+    # Domestic shortcut.
+    assert by_bloc["Domestic"] == 0, (
+        "bare LTU row must NOT route to Domestic under ADR-0025; got "
+        f"Domestic count {by_bloc['Domestic']}"
+    )
+    # Sanity: the other 2 buckets are empty too — only one row seeded.
+    assert by_bloc["EU"] == 0, f"EU bucket must be empty; got count {by_bloc['EU']}"
+    assert by_bloc["Unknown"] == 0, (
+        f"Unknown bucket must be empty; got count {by_bloc['Unknown']}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_origin_bloc_breakdown_envelope_unchanged(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-4 — envelope is byte-stable: 4 items in fixed order
+    ``Domestic / EU / Non-EU / Unknown``.
+
+    The helper rewrite must not perturb the response shape — the donut
+    chart depends on the 4-slice layout being deterministic regardless
+    of bucket counts (zero-count buckets STAY in the response per the
+    ``_BLOC_ORDER`` post-pad logic in
+    :func:`stats_origin_bloc_breakdown`).
+
+    Seeds the populated 23-row fixture so all 4 buckets carry positive
+    counts under the ADR-0025 rule + double-checks the per-bucket
+    totals against the hand-computed reference table in this module's
+    header comment.
+    """
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _ingest_origins_fixture(async_db_session)
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_ORIGIN_BLOC_BREAKDOWN)
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    assert body["snapshot_date"] == "2026-01-01"
+
+    items = body["items"]
+    assert len(items) == 4, f"items must be exactly 4 entries; got {len(items)}"
+
+    blocs = [item["bloc"] for item in items]
+    assert blocs == ["Domestic", "EU", "Non-EU", "Unknown"], (
+        f"buckets must be in fixed order Domestic/EU/Non-EU/Unknown; got {blocs}"
+    )
+
+    # Every count must be a non-negative int (the post-pad fills missing
+    # buckets with 0; the SQL aggregate returns positive ints for the
+    # populated buckets).
+    for item in items:
+        assert isinstance(item["count"], int), (
+            f"item['count'] must be int; got {type(item['count']).__name__} "
+            f"for bucket {item['bloc']!r}"
+        )
+        assert item["count"] >= 0, (
+            f"item['count'] must be >= 0; got {item['count']} for bucket {item['bloc']!r}"
+        )
+
+    # Hand-computed expected counts under the ADR-0025 rule (see the
+    # module-level header comment for the per-row derivation).
+    by_bloc = {item["bloc"]: item["count"] for item in items}
+    assert by_bloc == {
+        "Domestic": 2,
+        "EU": 10,
+        "Non-EU": 10,
+        "Unknown": 1,
+    }, f"per-bucket counts mismatch under ADR-0025; got {by_bloc}"
+
+    total = sum(item["count"] for item in items)
+    assert total == 23, f"sum of bloc counts must equal 23; got {total}"
+
+
+@pytest.mark.asyncio
+async def test_origin_bloc_breakdown_empty_db_404(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-4 — empty-DB → 404 with byte-exact body, contract preserved.
+
+    The helper rewrite must not perturb the route-layer 404-vs-200
+    boundary. ``services.resolve_snapshot_date`` returning ``None``
+    triggers an ``HTTPException(404)`` BEFORE the bucket helper is
+    called, so the contract is shape-stable across the rule change.
+    """
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_ORIGIN_BLOC_BREAKDOWN)
+    assert response.status_code == 404, response.text
+    assert response.json() == {"detail": "no snapshots ingested yet"}

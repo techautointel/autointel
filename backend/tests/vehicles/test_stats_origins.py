@@ -1042,41 +1042,34 @@ async def test_stats_avg_age_by_origin_empty_db_returns_404(
 # ===========================================================================
 #
 # Bucket assignment over the refreshed ``sample-origins.csv`` fixture
-# (23 rows) under the OLD pre-ADR-0025 rule that is still in force at
-# polish-data-quality T05 (the bloc-breakdown helper is rewritten in T06):
+# (23 rows) under the ADR-0025 rule (``polish-data-quality`` T06 helper
+# rewrite is in force):
 #
-#   * Domestic — ``KILMES_SALIS == 'LTU'``: 2 rows (AUDI A4, NISSAN
-#                QASHQAI).
+#   * Domestic — registration-date predicate: PIRM_REG_DATA_LT populated,
+#                KILMES_SALIS empty, PIRM_REG_DATA either empty or
+#                matching LT. 2 rows: RENAULT CLIO (PIRM_REG_DATA empty),
+#                TOYOTA COROLLA (PIRM_REG_DATA == PIRM_REG_DATA_LT).
 #   * EU       — ``KILMES_SALIS`` IN the 26 ``EU_MEMBER_ISO3`` codes:
 #                DEU=2, FRA=1, ITA=1, ESP=1, NLD=1, POL=1, CZE=1, ROU=1,
 #                SWE=1 → 10 rows.
-#   * Non-EU   — everything else (named, non-EU, non-LTU): USA=1, JPN=1,
-#                KOR=1, GBR=1, CHE=1, NOR=1, CAN=1, AUS=1 → 8 rows.
-#   * Unknown  — NULL/empty ``KILMES_SALIS``: 3 rows (OPEL ASTRA,
-#                RENAULT CLIO, TOYOTA COROLLA).
+#   * Non-EU   — ``KILMES_SALIS`` populated and not in EU_MEMBER_ISO3:
+#                USA=1, JPN=1, KOR=1, GBR=1, CHE=1, NOR=1, CAN=1, AUS=1
+#                + the 2 LTU passthrough rows AUDI A4 + NISSAN QASHQAI
+#                (Decision 4 — bare LTU is no longer Domestic) → 10 rows.
+#   * Unknown  — residual: only OPEL ASTRA (PIRM_REG_DATA mismatches
+#                PIRM_REG_DATA_LT so the Domestic predicate fails, AND
+#                KILMES_SALIS empty so the EU/Non-EU predicates also
+#                fail) → 1 row.
 #
-# Total: 2 + 10 + 8 + 3 = 23 (matches fixture row count).
-#
-# T06 (rewrite of the Domestic CASE per ADR-0025) will flip these counts to
-# {Domestic: 2, EU: 10, Non-EU: 10, Unknown: 1}: the 2 LTU rows above will
-# route to Non-EU (Decision 4 — bare LTU passthrough is no longer Domestic),
-# RENAULT CLIO + TOYOTA COROLLA will route to Domestic (PIRM_REG_DATA_LT
-# present, KILMES_SALIS empty, PIRM_REG_DATA either empty or matching LT),
-# and OPEL ASTRA will stay Unknown (PIRM_REG_DATA != PIRM_REG_DATA_LT and
-# KILMES_SALIS empty). The fold-in count update lives in T06's boundary —
-# for T05 we keep the OLD-rule counts so this file stays green against the
-# helper still in force.
+# Total: 2 + 10 + 10 + 1 = 23 (matches fixture row count).
 
 _STATS_ORIGIN_BLOC_BREAKDOWN = f"{_API}/vehicles/stats/origin-bloc-breakdown"
 
-# polish-data-quality TODO(T06): flip to
-# {"Domestic": 2, "EU": 10, "Non-EU": 10, "Unknown": 1} when the
-# ADR-0025 ``_classify_origin_bloc()`` helper ships.
 _FIXTURE_BLOC_COUNTS: dict[str, int] = {
     "Domestic": 2,
     "EU": 10,
-    "Non-EU": 8,
-    "Unknown": 3,
+    "Non-EU": 10,
+    "Unknown": 1,
 }
 
 
@@ -1093,9 +1086,8 @@ async def test_stats_origin_bloc_breakdown_populated_four_buckets_fixed_order(
     * ``items`` has exactly 4 entries in the pinned order Domestic → EU
       → Non-EU → Unknown.
     * Per-bucket counts match the hand-computed reference derived from
-      the bloc-rule decision tree against the fixture (OLD pre-ADR-0025
-      rule still in force; polish-data-quality T06 flips the helper +
-      bumps these counts).
+      the ADR-0025 bloc-rule decision tree against the fixture
+      (``polish-data-quality`` T06 helper rewrite in force).
     * Sum of counts equals the fixture row count (23).
     """
     await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)

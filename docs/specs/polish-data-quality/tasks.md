@@ -269,7 +269,7 @@
 
 ## T06 — Backend: rewrite Domestic CASE via `_classify_origin_bloc()` helper (REQ-4)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/services.py`
   - `backend/tests/vehicles/test_polish_data_quality.py` (extend with
@@ -957,7 +957,106 @@ Appended by implementer / debugger / qa-engineer. One section per task.
 
 ### T06 notes
 
-- (empty)
+- **Attempt 1**: passed.
+- Extracted `_classify_origin_bloc()` private module-level helper in
+  `backend/app/modules/vehicles/services.py` (sits just above
+  `stats_origin_bloc_breakdown`, after `_BLOC_ORDER`). Pure SQL builder,
+  no arguments — references `VehicleSnapshot.*` columns directly. Returns
+  the SQLAlchemy `case(...).label("bucket")` expression encoding the
+  ADR-0025 4-bucket decision tree verbatim per the prompt:
+  Domestic (registration-date predicate) → EU
+  (`KILMES_SALIS IN EU_MEMBER_ISO3`) → Non-EU
+  (`KILMES_SALIS IS NOT NULL AND != ''`, catches bare LTU passthrough
+  per Decision 4) → Unknown (residual via `else_`).
+- Replaced the inline `bucket_expr` block in
+  `stats_origin_bloc_breakdown` with `bucket_expr = _classify_origin_bloc()`.
+  The outer envelope (`_BLOC_ORDER`, the SELECT/GROUP BY shape, the
+  `BlocBreakdownItem` post-pad loop, the `StatsOriginBlocBreakdown`
+  return) is byte-stable — only the CASE itself changed.
+- Refreshed the function docstring to reflect the new ADR-0025 decision
+  tree + the helper-extraction note. Refreshed the stale `EU_MEMBER_ISO3`
+  comment per the prompt: "LTU intentionally excluded — Domestic is now
+  derived from registration-date signals per ADR-0025; LTU passthrough
+  routes to Non-EU per Decision 4". Frozenset membership UNCHANGED
+  (`test_eu_member_iso3.py` still green; only set-equality is pinned,
+  not comment text).
+- Added 4 new tests to `backend/tests/vehicles/test_polish_data_quality.py`
+  per the planner contract:
+  1. `test_origin_bloc_breakdown_domestic_nonzero` — populated
+     fixture; pins Domestic > 0 + the hand-computed Domestic == 2
+     (RENAULT CLIO + TOYOTA COROLLA). Note: Domestic == 2 happens to
+     also be true under the OLD rule (2 LTU rows → Domestic under
+     pre-ADR-0025), so this test alone is NOT a load-bearing
+     regression guard against pre-ADR-0025; the LTU-passthrough test
+     below carries that contract.
+  2. `test_origin_bloc_breakdown_ltu_routes_to_non_eu` — load-bearing
+     assertion. Seeds a single synthetic row with `KILMES_SALIS='LTU'`
+     and `pirm_reg_data_lt=None` (no LT-side reg date); asserts
+     Non-EU == 1 AND Domestic == 0. This is the actual Decision-4
+     edge: under the OLD rule this row would have landed in Domestic.
+  3. `test_origin_bloc_breakdown_envelope_unchanged` — populated
+     fixture; pins 4 items in fixed order Domestic/EU/Non-EU/Unknown,
+     all ints, all >= 0, AND the exact post-T06 distribution
+     `{Domestic: 2, EU: 10, Non-EU: 10, Unknown: 1}` summing to 23.
+  4. `test_origin_bloc_breakdown_empty_db_404` — byte-exact
+     `{"detail": "no snapshots ingested yet"}`. Verifies the
+     route-layer 404-vs-200 contract is unperturbed by the helper
+     rewrite.
+- TDD RED state confirmed before the helper rewrite: tests 2 + 3
+  failed in the expected way (test 2 — Non-EU == 0 vs expected 1;
+  test 3 — got `{Non-EU: 8, Unknown: 3}` vs expected `{Non-EU: 10,
+  Unknown: 1}`). Test 1 passed coincidentally under the OLD rule
+  (LTU=2 rows happen to give Domestic=2), and test 4 was always
+  green (404 contract is at the route layer, not the helper). After
+  the helper rewrite, all 4 are green.
+- Folded in the T05 deferred update in
+  `backend/tests/vehicles/test_stats_origins.py`: flipped
+  `_FIXTURE_BLOC_COUNTS` from
+  `{Domestic: 2, EU: 10, Non-EU: 8, Unknown: 3}` to
+  `{Domestic: 2, EU: 10, Non-EU: 10, Unknown: 1}` and removed the
+  `TODO(T06)` comment. Refreshed the surrounding header-comment
+  block (the long "/stats/origin-bloc-breakdown" section) to drop
+  the OLD-rule narrative and document the new ADR-0025 distribution
+  inline. Also refreshed the populated test's docstring (dropped the
+  "OLD rule still in force" line).
+- **Boundary held**. Touched files (3, all listed in T06's boundary):
+  * `backend/app/modules/vehicles/services.py` — only
+    `_classify_origin_bloc()` added + `stats_origin_bloc_breakdown`
+    body/docstring rewritten + the EU_MEMBER_ISO3 stale comment
+    refreshed. The 5 sibling origin helpers UNTOUCHED. The
+    `EU_MEMBER_ISO3` frozenset membership UNTOUCHED.
+  * `backend/tests/vehicles/test_polish_data_quality.py` — extended
+    with the 4 new tests + the `_STATS_ORIGIN_BLOC_BREAKDOWN`
+    constant + the `_ingest_origins_fixture` helper. No existing
+    tests modified.
+  * `backend/tests/vehicles/test_stats_origins.py` — only the
+    `_FIXTURE_BLOC_COUNTS` dict + the surrounding header comment +
+    the populated test's docstring. No assertion logic changed.
+- pytest results: `cd backend && uv run pytest
+  tests/vehicles/test_polish_data_quality.py -v -k "origin_bloc"` —
+  4 passed. `cd backend && uv run pytest
+  tests/vehicles/test_stats_origins.py -v` — 19 passed
+  (`test_stats_origin_bloc_breakdown_populated_four_buckets_fixed_order`
+  is the one consuming the count flip). `ruff check` + `ruff format
+  --check` both clean on all 3 touched files.
+- **Reviewer surface — no risks identified, but worth flagging**:
+  * The `_classify_origin_bloc()` helper uses
+    `def _classify_origin_bloc():  # type: ignore[no-untyped-def]`.
+    The SQLAlchemy `case()` return type is generic and pinning a
+    proper return type would require importing `ColumnElement[str]`
+    from `sqlalchemy.sql.elements`. The `# type: ignore` matches the
+    style elsewhere in the file (e.g. inline `case`/`func` builders
+    inside other stats helpers). Easy to relax with an explicit
+    annotation later; no behavior implication.
+  * Test #1 (`domestic_nonzero`) is a slightly weaker regression
+    guard than the planner's prompt suggested (Domestic > 0 also
+    holds under the OLD rule because the fixture has 2 LTU rows). I
+    added the additional pin `Domestic == 2` to make it stronger,
+    but the genuinely load-bearing pre-ADR-0025-vs-post regression
+    guard is the LTU-passthrough test (#2). Documented in the test
+    docstrings.
+- Per spec convention ("NO auto-commit for this spec"), no commit
+  created — working tree left dirty for human review.
 
 ### T07 notes
 
