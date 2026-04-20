@@ -257,6 +257,113 @@ _OWNER_TYPE_ALIASES: dict[str, str] = {
 }
 
 
+# Canonical Lithuanian ``KEB_PAVADINIMAS`` (body-type) values from the
+# production dataset, sorted alphabetically. Pulled from the latest
+# ``vehicle_snapshots`` snapshot via:
+#
+#     SELECT DISTINCT keb_pavadinimas
+#     FROM vehicle_snapshots
+#     WHERE snapshot_date = (SELECT MAX(snapshot_date) FROM vehicle_snapshots)
+#       AND keb_pavadinimas IS NOT NULL
+#     ORDER BY 1;
+#
+# Pinned here so T07's system-prompt rubric can name the exact strings
+# the LLM must emit when filling the ``body_type`` axis on the four
+# generic tools (``get_count``, ``get_top_by_metric``, ``get_time_series``,
+# ``get_distribution``). Per the spec's Q11 resolution + REQ-5: v1 ships
+# **Lithuanian-only** — no ``_BODY_TYPE_ALIASES`` table; the LLM must use
+# these strings verbatim.
+_KEB_PAVADINIMAS_VALUES: tuple[str, ...] = (
+    "Autocisterna",
+    "Autovežė",
+    "Autovežis",
+    "Bekėbulinė",
+    "Bekėbulis",
+    "Betonvežis",
+    "Bortinė",
+    "Bortinis",
+    "Centrinės ašies",
+    "Daugiatikslis",
+    "dviratis motociklas",
+    "Furgonas",
+    "Gyvulinė",
+    "Gyvulinis",
+    "Hečbekas",
+    "Izoterminiu kėbulu",
+    "Kabrioletas",
+    "Kaliniams vežti",
+    "Keleivinis",
+    "Kemperiai",
+    "Keturratis atviras",
+    "Keturratis su uždara kabina",
+    "Kita specializuota krovinių vežimo TP",
+    "Kitos specialios paskirties TP",
+    "Kombinuotas furgonas",
+    "Komercinis triratis (krovininis)",
+    "Konteinerinė",
+    "Konteinerinis",
+    "Kupė",
+    "Limuzinas",
+    "Limuzinas (6-12 m)",
+    "L kategorijos TP priekaba",
+    "Mažasis vienaaukštis",
+    "Mažasis vienaaukštis moksleiviams vežti",
+    "Mažasis vienaaukštis ne verslui",
+    "Mažasis žemagrindis vienaaukštis",
+    "Mažasis žemagr. vienaaukštis ne verslui",
+    "Mechanizmams vežti",
+    "Miesto dviaukštis",
+    "Miesto sujungtinis dviaukštis",
+    "Miesto sujungtinis vienaaukštis",
+    "Miesto sujungtinis žemagrindis vienaaukš",
+    "Miesto vienaaukštis",
+    "Miesto žemagrindis dviaukštis",
+    "Miesto žemagrindis vienaaukštis",
+    "Miškovežė",
+    "Miškovežis",
+    "Moksleiviams",
+    "Motociklams vežti",
+    "Motociklas",
+    "Ne centrinės ašies",
+    "Platforma",
+    "Priekabos vilkikas",
+    "Priemiestinis vienaaukštis",
+    "Priemiestinis vienaaukštis mokyklinis",
+    "Priemiestinis vienaaukštis ne verslui",
+    "Priemiestinis žemagrindis vienaaukštis",
+    "Priemist. sujungtinis žemagrindis vien.",
+    "Puspriekabė",
+    "Puspriekabės vilkikas",
+    "Šaldytuvas",
+    "Savivartė",
+    "Savivartis",
+    "Sedanas",
+    "Specialiems kroviniams vežti",
+    "Statybinei technikai vežti",
+    "Statybiniams mechanizmams vežti",
+    "Stiklavežė",
+    "Stiklavežis",
+    "Sujungtinis vienaaukštis troleibusas",
+    "Sunkusis kvadramobilis",
+    "Sunkvežimis",
+    "Tarpmiestinis dviaukštis",
+    "Tarpmiestinis moksleiviams vežti",
+    "Tarpmiestinis sujungtinis vienaaukštis",
+    "Tarpmiestinis vienaaukštis",
+    "Tarpmiestinis vienaaukštis ne verslui",
+    "TP suprojektuota vežti vandens TP",
+    "Triratis atviras",
+    "Triratis keleivinis mopedas",
+    "Triratis krovininis mopedas",
+    "Troleibusas",
+    "Troleibusas žemagrindis vienaaukštis",
+    "Universalas",
+    "Vandens TP vežti",
+    "Viršgabaritinė platforma",
+    "Viršgabaritinė transporto priemonė",
+)
+
+
 def _ascii_fold(s: str) -> str:
     """Lower-case + strip Lithuanian diacritics for alias lookup.
 

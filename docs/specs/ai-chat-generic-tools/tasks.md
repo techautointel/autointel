@@ -1,0 +1,464 @@
+# Tasks: AI Chat Generic Tools
+
+> Realizes [spec.md](./spec.md) per [design.md](./design.md). Ordered.
+> Each task: owned by one implementer invocation. Lean-mode Tier-1
+> applies: simpler tasks skip the reviewer pass; riskier tasks have
+> an explicit `Reviewer:` flag. One commit per task (no bundling).
+
+## Conventions
+
+- **Status**: ⬜ pending · 🔄 in-progress · ✅ done · ❌ blocked
+- **Boundary**: files the implementer is allowed to touch for this
+  task (no scope creep)
+- **Depends**: task-ids that must be ✅ before this one starts
+- **Accept**: concrete, runnable check that proves the task is done
+- **Reviewer**: `skip` (lean-mode Tier-1 default) or `required`
+  (called out per task)
+
+---
+
+## T01 — Data pull: enumerate `KEB_PAVADINIMAS` distinct values
+
+- **Status**: ✅ done
+- **Boundary**: `backend/app/modules/chat/tools.py` (additive — only
+  the new constant block + import) · `docs/specs/ai-chat-generic-tools/notes.md`
+- **Depends**: —
+- **Accept**: `cd backend && uv run python -c "from app.modules.chat.tools import _KEB_PAVADINIMAS_VALUES; assert isinstance(_KEB_PAVADINIMAS_VALUES, tuple) and len(_KEB_PAVADINIMAS_VALUES) >= 5 and all(isinstance(v, str) for v in _KEB_PAVADINIMAS_VALUES); print('ok', len(_KEB_PAVADINIMAS_VALUES))"`
+- **Reviewer**: skip (data pull + constant block; no logic)
+- **Description**:
+  - Query the production DB for distinct `keb_pavadinimas` values
+    against the latest snapshot. Suggested query:
+    `SELECT DISTINCT keb_pavadinimas FROM vehicle_snapshots WHERE snapshot_date = (SELECT MAX(snapshot_date) FROM vehicle_snapshots) AND keb_pavadinimas IS NOT NULL ORDER BY 1;`
+  - Pin the result as a `_KEB_PAVADINIMAS_VALUES: tuple[str, ...]`
+    constant near the top of `tools.py`, after the existing
+    `_OWNER_TYPE_ALIASES` block. Add a docstring referencing
+    REQ-5 + the spec's Q11 resolution.
+  - Record the exact query + the produced list (count + verbatim
+    values) in `docs/specs/ai-chat-generic-tools/notes.md` under
+    a `## T01 notes` heading.
+  - Do NOT add any tool body or helper here — this task only
+    pins the constant + docs. T07 will use the constant in the
+    system-prompt rubric.
+
+## T02 — `_build_generic_filters` shared helper + `_BODY_TYPE_NORMALIZER` + `_classify_region_granularity` + tests
+
+- **Status**: ⬜ pending
+- **Boundary**: `backend/app/modules/chat/tools.py` · `backend/tests/chat/test_generic_filters.py` (new)
+- **Depends**: T01
+- **Accept**: `cd backend && uv run pytest backend/tests/chat/test_generic_filters.py -v` — all green
+- **Reviewer**: skip (pure helper, deterministic)
+- **Description**:
+  - Write failing test first (TDD) covering: (a) each filter axis
+    in isolation — `marke`, `modelis`, `year_from`/`year_to`,
+    `reg_date_from`/`reg_date_to`, `region` (county + municipality
+    branches), `fuel`, `body_type`, `owner_type`, `status`
+    (active / deregistered / all), `age_min`/`age_max`,
+    `mileage_min`/`mileage_max`, `include_zero_mileage`,
+    `origin_country`, `origin_bloc`; (b) `Nuasmeninta` exclusion
+    is always present; (c) empty input returns the default
+    predicates (status=active + Nuasmeninta exclusion only);
+    (d) `_classify_region_granularity` per-branch output (county
+    only, municipality only, mixed → county, no filter → county).
+  - Implement `_BODY_TYPE_NORMALIZER: dict[str, str]` (lowercase
+    keyed identity table populated from `_KEB_PAVADINIMAS_VALUES`
+    — Lithuanian-only per Q11; no English aliases).
+  - Implement `_classify_region_granularity(values: list[str] | None) -> Literal["county", "municipality"]`.
+  - Implement `_build_generic_filters(snapshot_date, *, …) -> list[ColumnElement[bool]]`
+    emitting one predicate per populated axis. Use SQLAlchemy
+    `compile(compile_kwargs={"literal_binds": True})` in the
+    tests to assert the textual SQL clause shape.
+  - Do NOT touch any tool function body in this task (no
+    `get_count`, `get_top_by_metric`, etc. yet).
+
+## T03 — `get_count` tool + tests + cache wrapper
+
+- **Status**: ⬜ pending
+- **Boundary**: `backend/app/modules/chat/tools.py` (only the new `get_count` body + register it in `build_tools()`) · `backend/app/modules/vehicles/generic_aggregates.py` (new — `count_vehicles` helper only) · `backend/tests/chat/test_generic_tools.py` (new) · `backend/tests/vehicles/test_generic_aggregates.py` (new — `count_vehicles` tests only)
+- **Depends**: T02
+- **Accept**: `cd backend && uv run pytest backend/tests/chat/test_generic_tools.py::test_get_count -v && uv run pytest backend/tests/vehicles/test_generic_aggregates.py::test_count_vehicles -v` — all green
+- **Reviewer**: skip (simplest tool — no chart, no group_by, no metric)
+- **Description**:
+  - Write failing test first (TDD) for **REQ-1 happy path**:
+    `get_count(marke=["BMW"], region=["KAU"])` returns the
+    expected integer against the seeded fixture. Add coverage
+    for: each filter axis returning a different count;
+    `Nuasmeninta` rows excluded; `status` default (active);
+    `status="all"` and `status="deregistered"` opt-ins.
+  - Implement `count_vehicles(session, snapshot_date, predicates) -> int`
+    in `generic_aggregates.py` — single `SELECT COUNT(*)` against
+    `vehicle_snapshots` filtered by predicates list combined via
+    `sa.and_(...)`.
+  - Implement `get_count(...)` tool body in `chat/tools.py`:
+    resolves `snapshot_date`, builds predicates via
+    `_build_generic_filters`, calls `count_vehicles`. Wrap in
+    Redis cache (mirror existing pattern from the 10 narrow
+    tools).
+  - Register `get_count` in `build_tools()` (now returns 11
+    tools).
+  - Add cache-hit test: call `get_count` twice, assert the
+    underlying `count_vehicles` is invoked exactly once
+    (monkeypatch the helper).
+
+## T04 — `get_top_by_metric` tool + 7 metrics + tests
+
+- **Status**: ⬜ pending
+- **Boundary**: `backend/app/modules/chat/tools.py` (`get_top_by_metric` body + register) · `backend/app/modules/vehicles/generic_aggregates.py` (`top_by_metric` + `import_rate_denominator` helpers) · `backend/tests/chat/test_generic_tools.py` (extend) · `backend/tests/vehicles/test_generic_aggregates.py` (extend)
+- **Depends**: T03
+- **Accept**: `cd backend && uv run pytest backend/tests/chat/test_generic_tools.py::test_get_top_by_metric -v && uv run pytest backend/tests/vehicles/test_generic_aggregates.py::test_top_by_metric -v` — all green
+- **Reviewer**: **required** (largest tool: 7 group_by × 7 metric matrix; `pct_active` status-relaxation is subtle; `import_rate` denominator strips date filter)
+- **Description**:
+  - Write failing test first (TDD) for **REQ-2 happy path**:
+    `get_top_by_metric(group_by="marke", metric="avg_mileage", n=5, age_min=5, age_max=10)`
+    returns a `ChartSpec` with 5 rows sorted by `value` desc.
+  - Implement the helper layer in `generic_aggregates.py`:
+    - `top_by_metric(session, snapshot_date, group_by, metric, n, predicates, *, older_than=15) -> list[dict]`
+      with the SQL shape per metric pinned in design.md.
+    - `import_rate_denominator(session, snapshot_date, group_by, predicates_no_dates) -> dict[str, int]`
+      — separate query for the denominator (REQ-2 / Q10).
+  - Implement `get_top_by_metric(...)` tool body:
+    - `metric="pct_active"` ⇒ internally relax `status` to `"all"`
+      before building predicates (otherwise denominator is 100% by
+      definition); log a debug line via Logfire when this triggers.
+    - `metric="import_rate"` ⇒ build predicates twice — once with
+      `reg_date_*` (numerator) and once without (denominator);
+      compute the ratio per group; emit `value` as float.
+    - `group_by="region"` ⇒ branch on
+      `_classify_region_granularity(region)` to pick county vs
+      municipality.
+    - Build a `ChartSpec(type="bar", x_key=<group key>,
+      y_keys=["value"], stacked=False)` and return it.
+    - Cap output at `n` rows (sorted by `value` desc).
+  - Add tests for: every (group_by × metric) combo (7 × 7 = 49 —
+    table-driven test covers them all in one parametrize); the
+    `pct_active` relaxation; the `import_rate` denominator-strip
+    pin (compile-text assertion); the `region` granularity
+    auto-detection branches; the `n` cap.
+  - Register the tool in `build_tools()` (now returns 12 tools).
+  - Add cache-hit test (one call asserts the helper is hit; second
+    identical call asserts it isn't).
+
+## T05 — `get_time_series` tool + multi-series + clock mocking + tests
+
+- **Status**: ⬜ pending
+- **Boundary**: `backend/app/modules/chat/tools.py` (`get_time_series` body + the `_now()` helper + register) · `backend/app/modules/vehicles/generic_aggregates.py` (`time_series` helper) · `backend/tests/chat/test_generic_tools.py` (extend) · `backend/tests/vehicles/test_generic_aggregates.py` (extend)
+- **Depends**: T03 (uses shared filter helper from T02 + cache pattern from T03)
+- **Accept**: `cd backend && uv run pytest backend/tests/chat/test_generic_tools.py::test_get_time_series -v && uv run pytest backend/tests/vehicles/test_generic_aggregates.py::test_time_series -v` — all green
+- **Reviewer**: skip (one tool, well-constrained — wall-clock semantics covered by the dedicated test)
+- **Description**:
+  - Write failing test first (TDD) for **REQ-3 happy path**:
+    `get_time_series(metric="count", granularity="month", reg_date_from="2026-01-01", reg_date_to="2026-03-31")`
+    returns 3 buckets summing to the seeded Q1 2026 total.
+  - Implement `_now() -> datetime` helper at module-level in
+    `chat/tools.py` returning `datetime.utcnow()` — single seam
+    so tests can monkeypatch.
+  - Implement `time_series(session, snapshot_date, metric, granularity, group_by, predicates) -> list[dict]`
+    in `generic_aggregates.py` using
+    `func.date_trunc(granularity, pirm_reg_data_lt)` for bucket
+    derivation. For multi-series mode, project per-bucket per-
+    series counts via `CASE WHEN`.
+  - Implement `get_time_series(...)` tool body:
+    - When both `reg_date_from` and `reg_date_to` are None,
+      default window = `_now() - 36 months` (REQ-3 acceptance).
+    - When `group_by` is set and produces > 8 distinct series,
+      cap at top-8 by total count over the window + roll the
+      tail into a single `Other` series (REQ-3 / Q5).
+    - Build a `ChartSpec(type="line", x_key=<bucket label>,
+      y_keys=[<series>...])` with the bucket label format from
+      design.md (`"2026-01"` / `"2026-Q1"` / `"2026"`).
+  - Add clock-mocked test: monkeypatch `_now()` to a fixed
+    datetime; assert the default window resolves correctly.
+  - Add multi-series cap test: seed 12 distinct fuels; assert
+    resulting `y_keys` length is 9 (top-8 + `Other`).
+  - Register the tool in `build_tools()` (now 13 tools).
+
+## T06 — `get_distribution` tool + range + categorical 2-D cross-tab + tests
+
+- **Status**: ⬜ pending
+- **Boundary**: `backend/app/modules/chat/tools.py` (`get_distribution` body + register) · `backend/app/modules/vehicles/generic_aggregates.py` (`distribution` helper) · `backend/tests/chat/test_generic_tools.py` (extend) · `backend/tests/vehicles/test_generic_aggregates.py` (extend)
+- **Depends**: T03
+- **Accept**: `cd backend && uv run pytest backend/tests/chat/test_generic_tools.py::test_get_distribution -v && uv run pytest backend/tests/vehicles/test_generic_aggregates.py::test_distribution -v` — all green
+- **Reviewer**: **required** (range + categorical bucket-shape branching is the largest behaviour-surface; 2-D categorical cross-tab doubles the chart shape; `include_zero_mileage` adds an extra prepended bucket)
+- **Description**:
+  - Write failing test first (TDD) for **REQ-4 happy path**:
+    `get_distribution(buckets_of="mileage_range", group_by="fuel")`
+    returns 6 x-buckets stacked by fuel (top-8 + `Other`).
+  - Implement `distribution(session, snapshot_date, buckets_of, group_by, predicates) -> list[dict]`
+    in `generic_aggregates.py`:
+    - Range bucket axes (`mileage_range`, `age_range`,
+      `year_range`, `registration_year_range`) use fixed
+      boundaries from REQ-4. `mileage_range` boundaries:
+      `[0–50k, 50–100k, 100–150k, 150–200k, 200–300k, 300k+]`;
+      with `include_zero_mileage=true`, prepend `0 km (new)`.
+      `age_range`: `[0–3, 4–6, 7–10, 11–15, 16–20, 21+]`.
+    - Categorical axes (`fuel`, `body_type`, `marke`, `region`,
+      `owner_type`) emit one x-bucket per distinct value with no
+      bucketing applied.
+    - When `group_by` is set, emit a 2-D cross-tab with top-8
+      group values + `Other`.
+  - Implement `get_distribution(...)` tool body:
+    - Resolve snapshot, build predicates, call helper.
+    - Build `ChartSpec(type="bar", x_key=<bucket>, y_keys=<series>, stacked=<bool>)`.
+    - When `buckets_of=mileage_range` and
+      `include_zero_mileage=False` (default), also drop
+      `RIDA=0` rows from the predicates (REQ-7); when True,
+      prepend the `0 km (new)` bucket and include them.
+  - Add tests for: each `buckets_of` enum value (9 cases —
+    parametrize); `include_zero_mileage=true` adds the `0 km (new)`
+    bucket; `RIDA=0` excluded by default; 2-D categorical cross-tab
+    (Q8: `buckets_of=fuel, group_by=marke`); top-8 + `Other` cap
+    on group_by.
+  - Add a small jsdom + `<InlineChart>` rendering smoke (frontend
+    side; `frontend/src/components/Chat/InlineChart.test.tsx` —
+    extend, not replace) that verifies the 2-D stacked-bar shape
+    renders without warnings, against a fixture mirroring the Q8
+    payload. Frontend gate: `cd frontend && npm test -- InlineChart`.
+  - Register the tool in `build_tools()` (now 14 tools — final).
+
+## T07 — System-prompt rubric extension + few-shot examples
+
+- **Status**: ⬜ pending
+- **Boundary**: `backend/app/modules/chat/agent.py` (only the `SYSTEM_PROMPT` constant — no logic changes) · `backend/tests/chat/test_agent.py` (extend if it exists; otherwise pin via `test_question_coverage.py` in T08)
+- **Depends**: T06 (so all 4 tools exist before being named in the prompt)
+- **Accept**: `cd backend && uv run pytest backend/tests/chat -v -k "not question_coverage"` — all green; manual diff of `SYSTEM_PROMPT` shows the 4 new clauses
+- **Reviewer**: **required** (LLM-load-bearing; every word matters; sets the tool-pick behaviour for all 20 questions)
+- **Description**:
+  - Extend `SYSTEM_PROMPT` with a new "Tool selection rubric"
+    section (between rules 2 and 3 of the existing prompt):
+    - Name `get_count`, `get_top_by_metric`, `get_time_series`,
+      `get_distribution` as the **preferred** entry points for
+      filter-rich questions (any question mentioning multiple
+      axes or a metric beyond `count`).
+    - Document the wall-clock semantic for relative windows:
+      "'last N months' / 'last N years' resolve to today's
+      wall-clock at tool-call time". Tell the LLM to compute the
+      ISO-date `reg_date_from` value and pass it explicitly.
+    - List the canonical Lithuanian `KEB_PAVADINIMAS` values
+      from T01 (verbatim — pulled from `_KEB_PAVADINIMAS_VALUES`
+      to stay in sync). Tell the LLM to use these exact strings
+      when the user asks about body types.
+    - Mention the `Nuasmeninta` exclusion: "anonymized rows are
+      excluded; mention this in the answer when material to the
+      question (e.g. when reporting fleet-wide totals)".
+    - Include 2–3 few-shot examples mapping natural-language
+      questions to tool calls — pick from coverage table:
+      `Q1 (get_count)`, `Q5 (get_top_by_metric)`,
+      `Q11 (get_time_series)`.
+  - Do NOT change rule numbering or the existing rules' wording —
+    additive only, to keep prior behaviour stable.
+  - Pin the prompt's important phrases via a unit test in
+    `test_agent.py` (constants exist somewhere in the prompt
+    string) so future edits don't silently drop the rubric.
+
+## T08 — Question Coverage integration tests (20 questions × FunctionModel stub)
+
+- **Status**: ⬜ pending
+- **Boundary**: `backend/tests/chat/test_question_coverage.py` (new)
+- **Depends**: T07
+- **Accept**: `cd backend && uv run pytest backend/tests/chat/test_question_coverage.py -v` — all 20 tests green
+- **Reviewer**: skip (pure assertion of tool-pick + arg-shape; no production code touched)
+- **Description**:
+  - One parametrized test per row in the spec.md Question Coverage
+    table (20 rows). Each test:
+    - Constructs an `Agent` with a `FunctionModel` stub (per
+      ADR-0024 test pattern) registered with the same 14 tools as
+      production via `build_tools()` and the production
+      `SYSTEM_PROMPT`.
+    - Sends the question's natural-language prompt as a single
+      turn.
+    - Asserts the `FunctionModel` records the expected
+      `tool_name` + the expected `args` shape (per the table's
+      "Key arguments" column).
+    - For wall-clock-relative questions (Q10, Q11, Q13, Q20),
+      monkeypatches `_now()` to a fixed datetime so the
+      `reg_date_from` value is deterministic.
+  - The assertion is on tool-pick + argument shape, NOT on the
+    answer's value — values come from real SQL on a small fixture
+    and vary; what matters is whether the LLM picks correctly.
+  - Tests that fail flag a system-prompt rubric weakness; T07
+    iteration may follow if the rate is < 90%.
+
+## T09 — Surface alembic migration recommendation (HUMAN-GATED — do NOT run)
+
+- **Status**: ⬜ pending
+- **Boundary**: `backend/alembic/versions/<NNNN>_ai_generic_tools_indexes.py` (new) · `docs/specs/ai-chat-generic-tools/notes.md` (extend)
+- **Depends**: T06
+- **Accept**: `ls backend/alembic/versions/ | grep ai_generic_tools_indexes && head -50 backend/alembic/versions/*_ai_generic_tools_indexes.py | grep "CREATE INDEX"` — file exists with three `CREATE INDEX` statements
+- **Reviewer**: skip (file is human-gated; user reviews before running)
+- **Description**:
+  - Generate a new alembic migration via
+    `cd backend && uv run alembic revision -m "ai_generic_tools_indexes"`
+    (allowed — generation does NOT apply migrations).
+  - Edit the generated file to add the three composite indexes
+    from design.md "Index planning":
+    1. `CREATE INDEX CONCURRENTLY ix_vehicle_snapshots_snap_status_marke ON vehicle_snapshots (snapshot_date, dae_statusas_id, marke);`
+    2. `CREATE INDEX CONCURRENTLY ix_vehicle_snapshots_snap_pirm_reg_data_lt ON vehicle_snapshots (snapshot_date, pirm_reg_data_lt);`
+    3. `CREATE INDEX CONCURRENTLY ix_vehicle_snapshots_snap_keb_pavadinimas ON vehicle_snapshots (snapshot_date, keb_pavadinimas);`
+  - Use `op.execute(text(...))` (raw SQL) so alembic does not
+    wrap each in an implicit transaction (CONCURRENTLY requires
+    no surrounding txn).
+  - Mirror the down-migration with `DROP INDEX CONCURRENTLY` per
+    index.
+  - **Implementer must NOT run `alembic upgrade`.** Append a
+    section to `notes.md` titled "T09 follow-up — index migration
+    pending" listing the three indexes + the exact `uv run
+    alembic upgrade head` command the user runs out of band.
+  - **Implementer must NOT run any `alembic upgrade` / `downgrade`
+    invocation** in this task — flag it as human-gated per
+    `CLAUDE.md`.
+
+## T10 — Live Vertex AI smoke test (5 representative questions)
+
+- **Status**: ⬜ pending
+- **Boundary**: `docs/specs/ai-chat-generic-tools/notes.md` (extend with transcript only) · no code changes
+- **Depends**: T09 (so the migration file is produced; the user has run `alembic upgrade` separately before this task)
+- **Accept**: `cat docs/specs/ai-chat-generic-tools/notes.md | grep -c "## T10 transcript"` returns `1`; the section contains 5 questions with their full NDJSON-frame transcripts (reasoning + text + chart frames)
+- **Reviewer**: skip (smoke / manual; no production code touched)
+- **Description**:
+  - Pick 5 representative questions from the Question Coverage
+    table — one per tool plus one wild-card. Suggested set:
+    Q1 (`get_count`), Q5 (`get_top_by_metric`), Q3
+    (`get_time_series`), Q8 (`get_distribution` 2-D cross-tab),
+    Q20 (`get_top_by_metric` with `import_rate`).
+  - Boot `make backend-dev` + `make frontend-dev`; ensure
+    `gcloud auth application-default login` is current.
+  - For each question, send the prompt via the chat UI and
+    capture the full NDJSON-frame transcript (browser DevTools
+    network tab → response body) into `notes.md` under a
+    `## T10 transcript` heading.
+  - For each question, eyeball: (a) the LLM picked the correct
+    tool (matches the coverage table); (b) the chart rendered
+    correctly; (c) the answer text mentions `Nuasmeninta`
+    exclusion when material; (d) <2s P95 (record observed
+    latency).
+  - If any question fails, append to a `## T10 follow-ups`
+    section in `notes.md` and surface a follow-up task — do NOT
+    fix in T10.
+
+## T11 — End-to-end integration smoke (all REQs)
+
+- **Status**: ⬜ pending
+- **Boundary**: `backend/tests/chat/test_e2e_generic_tools.py` (new)
+- **Depends**: T08
+- **Accept**: `cd backend && uv run pytest backend/tests/chat/test_e2e_generic_tools.py -v && make check-backend` — all green
+- **Reviewer**: **required** (final gate — covers all 13 REQs in one place)
+- **Description**:
+  - One test per REQ from spec.md (REQ-1 through REQ-13). Each
+    test asserts the corresponding acceptance bullet from the
+    spec is met end-to-end via a real `Agent` (with
+    `FunctionModel` stub for the LLM side, real SQL on the
+    seeded fixture for the tool side).
+  - REQ-1: `get_count(marke=["BMW"], region=["KAU"])` returns
+    expected int.
+  - REQ-2: `get_top_by_metric(...)` per metric (sample 3 of 7).
+  - REQ-3: `get_time_series` clock-mocked default window.
+  - REQ-4: `get_distribution` range bucket + 2-D cross-tab.
+  - REQ-5: same input across all 4 tools yields identical filter
+    SQL clause.
+  - REQ-6: `status` default is "active" everywhere.
+  - REQ-7: `RIDA=0` excluded; `include_zero_mileage=true` adds
+    `0 km (new)` bucket.
+  - REQ-8: `Nuasmeninta` rows excluded from all 4 tools.
+  - REQ-9: representative call per tool < 2s on the fixture
+    (smoke; production-shape benchmark is in T10).
+  - REQ-10: cache-key determinism + cache-hit skips SQL.
+  - REQ-11: `build_tools()` returns 14; existing 10-tool tests
+    still pass; system prompt has the rubric.
+  - REQ-12: no SQL string accepted by any new tool (assert via
+    Pydantic AI tool schema introspection).
+  - REQ-13: `ChartSpec` payloads from all 4 tools render via the
+    existing `<InlineChart>` (frontend smoke).
+  - Final `make check-backend` must be green — ruff, ruff format
+    --check, mypy, vulture, deptry, pytest.
+
+---
+
+## Implementation notes
+
+Appended by implementer/debugger. One section per task.
+
+### T01 notes
+
+- Attempt 1 — passed on first try (data pull + constant block; no logic).
+- Ran the suggested query verbatim against the local Docker Compose
+  Postgres (latest snapshot in `vehicle_snapshots`):
+
+  ```sql
+  SELECT DISTINCT keb_pavadinimas
+  FROM vehicle_snapshots
+  WHERE snapshot_date = (SELECT MAX(snapshot_date) FROM vehicle_snapshots)
+    AND keb_pavadinimas IS NOT NULL
+  ORDER BY 1;
+  ```
+
+  Returned **87 distinct values** (sorted; Lithuanian-only per spec Q11).
+  Note Postgres collation places the lower-case "dviratis motociklas" at
+  position 11 — kept the DB-native order verbatim so the constant
+  matches what the SQL layer returns at query time. The set spans
+  passenger cars (`Sedanas`, `Universalas`, `Hečbekas`, `Daugiatikslis`,
+  `Kabrioletas`, `Kupė`, `Limuzinas`), commercial / truck bodies
+  (`Furgonas`, `Sunkvežimis`, `Savivartis`, `Autovežis`, `Betonvežis`,
+  `Šaldytuvas`, `Stiklavežis`, `Miškovežis`, `Konteinerinis`,
+  `Puspriekabė`, `Priekabos vilkikas`, …), bus variants (16 distinct
+  city / suburban / intercity single/double-deck rows including
+  `Miesto vienaaukštis`, `Tarpmiestinis dviaukštis`, `Mažasis
+  vienaaukštis`, `Troleibusas`, …), motorcycles / mopeds /
+  quadricycles (`Motociklas`, `dviratis motociklas`, `Triratis
+  atviras`, `Triratis krovininis mopedas`, `Sunkusis kvadramobilis`,
+  `Keturratis su uždara kabina`, …), and special-purpose
+  (`Autocisterna`, `Kemperiai`, `Kaliniams vežti`, `Mechanizmams
+  vežti`, `Vandens TP vežti`, `Viršgabaritinė platforma`, …).
+- Pinned the values as `_KEB_PAVADINIMAS_VALUES: tuple[str, ...]`
+  immediately after `_OWNER_TYPE_ALIASES` in
+  `backend/app/modules/chat/tools.py` with a docstring referencing
+  REQ-5 + Q11 + the exact source query.
+- Accept check `cd backend && uv run python -c "...; print('ok',
+  len(_KEB_PAVADINIMAS_VALUES))"` printed `ok 87`.
+- Decision (note for T02 / T07): kept lower-cased "dviratis
+  motociklas" verbatim (DB-native casing). T02's
+  `_BODY_TYPE_NORMALIZER` builds a lowercase identity table from this
+  tuple so the lookup is case-insensitive without forcing a casing
+  fix-up here.
+- Decision (note for T07): the system-prompt rubric will need to
+  *literally* enumerate these 87 strings for the LLM. Consider
+  truncating or paginating in the prompt — leave that call to T07's
+  reviewer-required pass.
+
+### T02 notes
+
+- (empty)
+
+### T03 notes
+
+- (empty)
+
+### T04 notes
+
+- (empty)
+
+### T05 notes
+
+- (empty)
+
+### T06 notes
+
+- (empty)
+
+### T07 notes
+
+- (empty)
+
+### T08 notes
+
+- (empty)
+
+### T09 notes
+
+- (empty)
+
+### T10 notes
+
+- (empty)
+
+### T11 notes
+
+- (empty)
