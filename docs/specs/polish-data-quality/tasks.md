@@ -27,7 +27,7 @@
 
 ## T01 — Backend: scaffold + RED test for REQ-1 happy path (new fixture-shape contract)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/tests/vehicles/test_polish_data_quality.py` (new)
 - **Depends**: —
@@ -635,7 +635,44 @@ Appended by implementer / debugger / qa-engineer. One section per task.
 
 ### T01 notes
 
-- (empty — to be filled by implementer after first attempt)
+- **Attempt 1**: passed.
+- Created `backend/tests/vehicles/test_polish_data_quality.py` with the
+  REQ-1 RED test `test_production_year_buckets_on_derived_field`. Mirrored
+  the import + login + httpx harness from `test_age_mileage_stats.py`
+  verbatim (F401 model imports, `SQLAlchemyUserDatabase` user seed,
+  `ASGITransport` AsyncClient, dependency-override `get_db` +
+  `login_rate_limiter`).
+- Seeded 2 `VehicleSnapshot` rows directly via the ORM (no fixture CSV
+  ingestion — production code is untouched on T01) plus 1 succeeded
+  `ImportLog` so `resolve_snapshot_date` returns the pinned
+  `2026-01-01`. Row A: `gamybos_metai=1990, vehicle_age_years=5,
+  vehicle_age_years_source='pirm_reg_data_lt'` (expected bucket
+  `"2021"` under ADR-0028, expected `"1990"` under the OLD rule).
+  Row B: `gamybos_metai=2020, vehicle_age_years=None, source=None`
+  (expected `"Unknown"` under ADR-0028, expected `"2020"` under the
+  OLD rule). Test asserts envelope shape (33 items, byte-stable
+  sequence) + bucket counts under the NEW rule + zero counts under
+  the OLD rule.
+- **RED state confirmed**: test executes past login + seed + HTTP call
+  + envelope-shape assertion, then fails on
+  `assert by_bucket["2021"] == 1` (got 0). That's the exact failure
+  T04 will fix when it rewrites `stats_by_production_year` to bucket
+  on `(snapshot_year - vehicle_age_years)`. Pytest output:
+  `1 failed in 3.98s` — `AssertionError: Row A (vehicle_age_years=5,
+  source='pirm_reg_data_lt') must land in bucket '2021' under
+  ADR-0028; got count 0 — assert 0 == 1`.
+- **Note**: the Accept command in tasks.md cites
+  `cd backend && uv run pytest backend/tests/...`. From `cd backend`
+  the relative path is `tests/...` (the doubled `backend/backend/`
+  prefix returns "file or directory not found"). Ran the test as
+  `cd backend && uv run pytest tests/vehicles/test_polish_data_quality.py::...`
+  — same effective scope. Future tasks: same path adjustment applies
+  (planner should consider rewriting all Accept commands without
+  the leading `backend/` segment, but that's a tasks.md polish, not
+  in-scope for T01).
+- No production code touched. Boundary held (only the new test file).
+- No commit per spec convention ("NO auto-commit for this spec —
+  implementer leaves the working tree dirty for human review").
 
 ### T02 notes
 
