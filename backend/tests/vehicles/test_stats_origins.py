@@ -189,17 +189,18 @@ def test_stats_origin_bloc_breakdown_round_trips() -> None:
 # T03 — /stats/by-origin (REQ-1) populated + empty-DB + non-existent-date.
 # ===========================================================================
 #
-# The hand-rolled ``sample-origins.csv`` fixture (T01) has 20 rows pinned to
+# The hand-rolled ``sample-origins.csv`` fixture (refreshed by polish-data-
+# quality T02 to exercise ADR-0025 buckets) has 23 rows pinned to
 # ``snapshot_date=2026-01-01`` and covers 18 distinct named ``KILMES_SALIS``
-# codes (DEU appearing twice, the rest singletons) plus 1 row with empty
+# codes (DEU=2, LTU=2, the other 16 singletons) plus 3 rows with empty
 # ``KILMES_SALIS``. The top-15 + ``Other`` + ``Unknown`` rollup therefore
 # splits as:
 #
-#   * Top-15 named buckets sum to 16 rows (DEU=2 + 14 singletons).
+#   * Top-15 named buckets sum to 17 rows (DEU=2 + LTU=2 + 13 singletons).
 #   * ``Other`` aggregates the remaining 3 named singletons → count=3.
-#   * ``Unknown`` aggregates the 1 empty-``KILMES_SALIS`` row → count=1.
+#   * ``Unknown`` aggregates the 3 empty-``KILMES_SALIS`` rows → count=3.
 #
-# Total: 16 + 3 + 1 = 20, matching the fixture row count.
+# Total: 17 + 3 + 3 = 23, matching the fixture row count.
 
 _API = "/api/v1"
 _STATS_BY_ORIGIN = f"{_API}/vehicles/stats/by-origin"
@@ -281,7 +282,7 @@ async def _login(client: AsyncClient) -> None:
 
 
 async def _ingest_fixture(session: AsyncSession) -> None:
-    """Ingest the 20-row sample-origins.csv fixture at 2026-01-01."""
+    """Ingest the 23-row sample-origins.csv fixture at 2026-01-01."""
     from app.modules.vehicles.services import stream_ingest_legacy
 
     await stream_ingest_legacy(
@@ -304,17 +305,18 @@ async def test_stats_by_origin_populated_top15_plus_other_plus_unknown(
     """REQ-1 — top-15 named buckets sorted by count desc, then ``Other``,
     then ``Unknown``; the items list sums to the fixture row count.
 
-    The ``sample-origins.csv`` fixture has 18 distinct named
-    ``KILMES_SALIS`` codes (DEU=2, the other 17 each =1) plus 1 row with
-    empty ``KILMES_SALIS``. Expected response:
+    The refreshed ``sample-origins.csv`` fixture (polish-data-quality T02)
+    has 18 distinct named ``KILMES_SALIS`` codes (DEU=2, LTU=2, the other
+    16 each =1) plus 3 rows with empty ``KILMES_SALIS``. Expected
+    response:
 
-    * 15 named items (DEU first with count=2, then 14 singletons in
-      tie-broken sort order).
+    * 15 named items (DEU first with count=2 — code-asc tiebreak vs.
+      LTU=2, then LTU=2, then 13 singletons in tie-broken sort order).
     * One ``Other`` item with count=3 (the 3 named codes that fell
       outside the top-15).
-    * One ``Unknown`` item with count=1 (the row with empty
+    * One ``Unknown`` item with count=3 (the rows with empty
       ``KILMES_SALIS``).
-    * Sum of all counts == 20 (the fixture row count).
+    * Sum of all counts == 23 (the fixture row count).
     """
     await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
     await _ingest_fixture(async_db_session)
@@ -339,9 +341,12 @@ async def test_stats_by_origin_populated_top15_plus_other_plus_unknown(
     assert codes[-2] == "Other", f"second-to-last item must be Other; got {codes[-2]!r}"
     assert codes[-1] == "Unknown", f"last item must be Unknown; got {codes[-1]!r}"
 
-    # The 15 named codes precede Other; ``DEU`` (count=2) sorts first.
+    # The 15 named codes precede Other; ``DEU`` (count=2) sorts first by
+    # code asc tiebreak vs. LTU (count=2).
     assert codes[0] == "DEU", f"top-1 code must be DEU; got {codes[0]!r}"
     assert items[0]["count"] == 2
+    assert codes[1] == "LTU", f"top-2 code must be LTU; got {codes[1]!r}"
+    assert items[1]["count"] == 2
 
     # ≥17 distinct origins exercised across the response (15 named codes
     # in items + Other + Unknown = 17 distinct buckets, but Other rolls
@@ -353,16 +358,17 @@ async def test_stats_by_origin_populated_top15_plus_other_plus_unknown(
     other = next(item for item in items if item["kilmes_salis_code"] == "Other")
     assert other["count"] == 3, f"Other must roll up 3 rows; got {other['count']}"
 
-    # Unknown captures the single empty-KILMES_SALIS row.
+    # Unknown captures the 3 empty-KILMES_SALIS rows (OPEL ASTRA,
+    # RENAULT CLIO, TOYOTA COROLLA per the refreshed fixture).
     unknown = next(item for item in items if item["kilmes_salis_code"] == "Unknown")
-    assert unknown["count"] == 1, f"Unknown must be 1; got {unknown['count']}"
+    assert unknown["count"] == 3, f"Unknown must be 3; got {unknown['count']}"
 
-    # Total counts sum to the fixture row count (20).
+    # Total counts sum to the fixture row count (23).
     total = sum(item["count"] for item in items)
-    assert total == 20, f"sum of counts must equal fixture row count 20; got {total}"
+    assert total == 23, f"sum of counts must equal fixture row count 23; got {total}"
 
-    # Top-15 named items are sorted by count desc — the rest are singletons
-    # so DEU=2 leads, every other top-15 entry has count==1.
+    # Top-15 named items are sorted by count desc — DEU=2 + LTU=2 lead,
+    # every other top-15 entry has count==1.
     top_15_named = items[:15]
     counts = [item["count"] for item in top_15_named]
     assert counts == sorted(counts, reverse=True), (
@@ -431,28 +437,33 @@ async def test_stats_by_origin_non_existent_snapshot_returns_empty_items(
 # T04 — /stats/origin-by-year (REQ-2) populated + empty-DB.
 # ===========================================================================
 #
-# The hand-rolled ``sample-origins.csv`` fixture has all 20 rows pinned with
-# non-null ``PIRM_REG_DATA_LT`` values spanning calendar years 2008..2024
-# (16 distinct years). With ``snapshot_date=2026-01-01`` the inclusive
-# 20-year window is ``[2006, 2026]`` (21 entries) — every fixture row falls
-# inside the window. Per-row breakdown by year:
+# The refreshed ``sample-origins.csv`` fixture (polish-data-quality T02) has
+# 22 of 23 rows with non-null ``PIRM_REG_DATA_LT`` (the 23rd — NISSAN
+# QASHQAI — has empty ``PIRM_REG_DATA_LT`` and is excluded from the year
+# breakdown AND from the top-5 picker, which restricts on
+# ``pirm_reg_data_lt IS NOT NULL``). With ``snapshot_date=2026-01-01`` the
+# inclusive 20-year window is ``[2006, 2026]`` (21 entries) — every
+# remaining fixture row falls inside the window. Per-row breakdown by year:
 #
-#   * 2008: JPN=1            -> {top-5 each: 0, Other: 1}
+#   * 2008: JPN=1            -> Other: 1
 #   * 2009: SWE=1            -> Other: 1
-#   * 2010: LTU=1            -> Other: 1
+#   * 2010: LTU=1            -> Other: 1 (LTU not in top-5)
 #   * 2011: ""=1 (empty)     -> Other: 1 (NULL/empty rolls into Other)
 #   * 2013: CAN=1, POL=1     -> CAN: 1, Other: 1
 #   * 2014: ITA=1, NOR=1     -> Other: 2
 #   * 2015: DEU=1            -> DEU: 1
-#   * 2017: DEU=1            -> DEU: 1
+#   * 2017: DEU=1, ""=1      -> DEU: 1, Other: 1 (RENAULT empty-origin)
 #   * 2018: GBR=1            -> Other: 1
 #   * 2019: KOR=1            -> Other: 1
+#   * 2021: ""=1 (empty)     -> Other: 1 (TOYOTA COROLLA empty-origin)
 #   * 2024: AUS=1, CHE=1, CZE=1, ESP=1, FRA=1, NLD=1, ROU=1, USA=1
 #                            -> AUS: 1, CHE: 1, CZE: 1, Other: 5
 #
-# Top-5 over the window: DEU=2 (only multi-row code), then 4 alphabetically
-# earliest singletons -> AUS, CAN, CHE, CZE (ties broken by code asc, same
-# rule as REQ-1). Years not enumerated above are zero-count buckets that
+# Top-5 picker (NULL/empty KILMES_SALIS excluded AND NULL pirm_reg_data_lt
+# excluded — so the NISSAN LTU passthrough row is filtered out and LTU has
+# count=1 in this picker, not count=2): DEU=2 wins outright; ties at 1
+# broken by code asc → AUS, CAN, CHE, CZE → top-5 = ["DEU", "AUS", "CAN",
+# "CHE", "CZE"]. Years not enumerated above are zero-count buckets that
 # must still be padded to the full top-5+Other key set.
 
 _STATS_ORIGIN_BY_YEAR = f"{_API}/vehicles/stats/origin-by-year"
@@ -470,9 +481,10 @@ _FIXTURE_YEAR_COUNTS: dict[int, dict[str, int]] = {
     2013: {"DEU": 0, "AUS": 0, "CAN": 1, "CHE": 0, "CZE": 0, "Other": 1},
     2014: {"DEU": 0, "AUS": 0, "CAN": 0, "CHE": 0, "CZE": 0, "Other": 2},
     2015: {"DEU": 1, "AUS": 0, "CAN": 0, "CHE": 0, "CZE": 0, "Other": 0},
-    2017: {"DEU": 1, "AUS": 0, "CAN": 0, "CHE": 0, "CZE": 0, "Other": 0},
+    2017: {"DEU": 1, "AUS": 0, "CAN": 0, "CHE": 0, "CZE": 0, "Other": 1},
     2018: {"DEU": 0, "AUS": 0, "CAN": 0, "CHE": 0, "CZE": 0, "Other": 1},
     2019: {"DEU": 0, "AUS": 0, "CAN": 0, "CHE": 0, "CZE": 0, "Other": 1},
+    2021: {"DEU": 0, "AUS": 0, "CAN": 0, "CHE": 0, "CZE": 0, "Other": 1},
     2024: {"DEU": 0, "AUS": 1, "CAN": 0, "CHE": 1, "CZE": 1, "Other": 5},
 }
 
@@ -487,10 +499,11 @@ async def test_stats_origin_by_year_populated_padded_window_and_top5_plus_other(
 
     The 20-year window is ``[snapshot_year - 20, snapshot_year]`` = ``[2006,
     2026]`` (21 entries). Years where the fixture has no rows (e.g. 2007,
-    2012, 2016, 2020..2023, 2025, 2026) must still appear as zero-count
-    rows so the stacked-area renders a stable x-axis. Origins outside the
-    top-5 (including the single empty-``KILMES_SALIS`` row) all roll into
-    ``Other``.
+    2012, 2016, 2020, 2022, 2023, 2025, 2026) must still appear as zero-
+    count rows so the stacked-area renders a stable x-axis. Origins outside
+    the top-5 (including the empty-``KILMES_SALIS`` rows) all roll into
+    ``Other``. The single fixture row with empty ``PIRM_REG_DATA_LT``
+    (NISSAN QASHQAI) is excluded entirely (no year bucket).
     """
     await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
     await _ingest_fixture(async_db_session)
@@ -538,9 +551,10 @@ async def test_stats_origin_by_year_populated_padded_window_and_top5_plus_other(
             f"year {year} must be all-zero; got {by_year[year]}"
         )
 
-    # Sum across all year buckets equals the fixture row count (20).
+    # Sum across all year buckets equals the fixture row count minus the
+    # NISSAN QASHQAI row excluded for empty PIRM_REG_DATA_LT (23 - 1 = 22).
     total = sum(sum(item["counts"].values()) for item in items)
-    assert total == 20, f"sum of all per-year counts must equal 20; got {total}"
+    assert total == 22, f"sum of all per-year counts must equal 22; got {total}"
 
 
 @pytest.mark.asyncio
@@ -561,40 +575,37 @@ async def test_stats_origin_by_year_empty_db_returns_404(
 # T05 — /stats/origin-by-county (REQ-3) populated + empty-DB.
 # ===========================================================================
 #
-# Top-10 picker over the fixture (count desc, code asc tie-break):
-# DEU=2 wins outright; the remaining 17 named singletons + 1 empty row
-# tie at count=1, so the 9 alphabetically earliest singletons fill the
-# top-10 -> ["AUS", "CAN", "CHE", "CZE", "DEU", "ESP", "FRA", "GBR",
-# "ITA", "JPN"] (server returns this list ALPHABETICALLY by the spec's
-# "no Other column in the heatmap" intent — but we accept either of the
-# two natural orderings and assert membership instead). The test pins
-# the SET of top-10 codes; the order is not load-bearing for REQ-3.
+# Top-10 picker over the refreshed fixture (count desc, code asc tie-break):
+# DEU=2 + LTU=2 win at count=2; the remaining 16 named singletons + 3 empty
+# rows tie at count=1, so the 8 alphabetically earliest singletons fill the
+# top-10 -> {DEU, LTU, AUS, CAN, CHE, CZE, ESP, FRA, GBR, ITA}. The test
+# pins the SET of top-10 codes; the order is not load-bearing for REQ-3.
 #
-# Counties present in the fixture: VIL (10 rows), KAU (8 rows), KLA (2
-# rows). The (county, top-origin) cells with count > 0 are:
-#   VIL: DEU=1, FRA=1, JPN=1, CHE=1, CAN=1, AUS=1     (6 cells)
-#   KAU: DEU=1, ITA=1, CZE=1                          (3 cells)
-#   KLA: ESP=1, GBR=1                                 (2 cells)
+# Counties present in the fixture: VIL (12 rows), KAU (9 rows), KLA (2 rows).
+# The (county, top-origin) cells with count > 0 are:
+#   VIL: DEU=1, LTU=2, FRA=1, CHE=1, CAN=1, AUS=1   (6 distinct cells)
+#   KAU: DEU=1, ITA=1, CZE=1                        (3 cells)
+#   KLA: ESP=1, GBR=1                               (2 cells)
 # Total non-zero cells in the top-10: 11.
 #
-# Origins outside the top-10 (LTU, NLD, POL, ROU, SWE, USA, KOR, NOR,
+# Origins outside the top-10 (JPN, NLD, POL, ROU, SWE, USA, KOR, NOR,
 # empty) MUST be absent from ``items`` per REQ-3 — the heatmap drops the
 # long tail entirely (no ``Other`` column, unlike REQ-1 / REQ-2).
 
 _STATS_ORIGIN_BY_COUNTY = f"{_API}/vehicles/stats/origin-by-county"
 
 _FIXTURE_TOP10: frozenset[str] = frozenset(
-    {"DEU", "AUS", "CAN", "CHE", "CZE", "ESP", "FRA", "GBR", "ITA", "JPN"}
+    {"DEU", "LTU", "AUS", "CAN", "CHE", "CZE", "ESP", "FRA", "GBR", "ITA"}
 )
 
 _FIXTURE_NON_TOP10: frozenset[str] = frozenset(
-    {"LTU", "NLD", "POL", "ROU", "SWE", "USA", "KOR", "NOR", ""}
+    {"JPN", "NLD", "POL", "ROU", "SWE", "USA", "KOR", "NOR", ""}
 )
 
 _FIXTURE_COUNTY_CELLS: dict[tuple[str, str], int] = {
     ("VIL", "DEU"): 1,
+    ("VIL", "LTU"): 2,
     ("VIL", "FRA"): 1,
-    ("VIL", "JPN"): 1,
     ("VIL", "CHE"): 1,
     ("VIL", "CAN"): 1,
     ("VIL", "AUS"): 1,
@@ -620,7 +631,7 @@ async def test_stats_origin_by_county_populated_top10_x_county_cells(
     * Each fixture (county, top-origin) cell appears with the expected
       count (cells with count == 0 may legitimately be omitted — the
       frontend treats absence as zero per REQ-3).
-    * Origins outside the top-10 (LTU, NLD, POL, ROU, SWE, USA, KOR,
+    * Origins outside the top-10 (JPN, NLD, POL, ROU, SWE, USA, KOR,
       NOR, empty) are absent from ``items``.
     * ``top_origins`` lists exactly the top-10 set (membership check;
       ordering is not load-bearing for the heatmap).
@@ -717,53 +728,54 @@ async def test_stats_origin_by_county_empty_db_returns_404(
 # ===========================================================================
 #
 # Top-10 brands x top-5 origins + ``Other`` per brand (REQ-4). The
-# ``sample-origins.csv`` fixture has 15 distinct brands; ties at count=2
-# (AUDI, SKODA, TOYOTA, VOLKSWAGEN, VOLVO) are broken alphabetically, so
-# the top-10 is:
+# refreshed ``sample-origins.csv`` fixture has 17 distinct brands; TOYOTA=3
+# wins outright (rows JPN, AUS, empty); ties at count=2 (AUDI, SKODA,
+# VOLKSWAGEN, VOLVO) are broken alphabetically, so the top-10 is:
 #
-#   AUDI=2, SKODA=2, TOYOTA=2, VOLKSWAGEN=2, VOLVO=2,
+#   TOYOTA=3, AUDI=2, SKODA=2, VOLKSWAGEN=2, VOLVO=2,
 #   BMW=1, CHEVROLET=1, DACIA=1, FIAT=1, FORD=1.
 #
 # Top-5 origins globally (REQ-1 picker over the whole snapshot, NULL/empty
-# excluded): DEU=2 wins outright; ties at 1 broken by code asc → AUS, CAN,
-# CHE, CZE → top-5 = ["DEU", "AUS", "CAN", "CHE", "CZE"].
+# excluded): DEU=2 + LTU=2 win at count=2; ties at 1 broken by code asc →
+# AUS, CAN, CHE → top-5 = ["DEU", "LTU", "AUS", "CAN", "CHE"].
 #
 # Per-brand origin rollup (top-5 codes + ``Other``; ``Other`` aggregates
 # everything outside the top-5 INCLUDING NULL/empty ``KILMES_SALIS``):
 #
-#   AUDI       total=2  DEU=0 AUS=0 CAN=0 CHE=1 CZE=0 Other=1  (LTU)
-#   SKODA      total=2  DEU=0 AUS=0 CAN=0 CHE=0 CZE=1 Other=1  (POL)
-#   TOYOTA     total=2  DEU=0 AUS=1 CAN=0 CHE=0 CZE=0 Other=1  (JPN)
-#   VOLKSWAGEN total=2  DEU=1 AUS=0 CAN=0 CHE=0 CZE=0 Other=1  (NLD)
-#   VOLVO      total=2  DEU=0 AUS=0 CAN=0 CHE=0 CZE=0 Other=2  (SWE+NOR)
+#   TOYOTA     total=3  DEU=0 LTU=0 AUS=1 CAN=0 CHE=0 Other=2  (JPN+empty)
+#   AUDI       total=2  DEU=0 LTU=1 AUS=0 CAN=0 CHE=1 Other=0
+#   SKODA      total=2  DEU=0 LTU=0 AUS=0 CAN=0 CHE=0 Other=2  (POL+CZE)
+#   VOLKSWAGEN total=2  DEU=1 LTU=0 AUS=0 CAN=0 CHE=0 Other=1  (NLD)
+#   VOLVO      total=2  DEU=0 LTU=0 AUS=0 CAN=0 CHE=0 Other=2  (SWE+NOR)
 #   BMW        total=1  DEU=1 (rest 0)
 #   CHEVROLET  total=1  Other=1 (USA)
 #   DACIA      total=1  Other=1 (ROU)
 #   FIAT       total=1  Other=1 (ITA)
 #   FORD       total=1  CAN=1 (rest 0)
 #
-# OPEL (1 row, empty ``KILMES_SALIS``) is dropped — it falls outside the
-# alpha-sorted top-10 1-count tier (OPEL > FORD).
+# Brands outside the top-10 (HYUNDAI, MINI, NISSAN, OPEL, PEUGEOT,
+# RENAULT, SEAT — each with 1 row) are dropped — they fall outside the
+# alpha-sorted top-10 1-count tier (HYUNDAI > FORD).
 
 _STATS_BRAND_BY_ORIGIN = f"{_API}/vehicles/stats/brand-by-origin"
 
-_FIXTURE_TOP5_ORIGINS: list[str] = ["DEU", "AUS", "CAN", "CHE", "CZE"]
+_FIXTURE_TOP5_ORIGINS: list[str] = ["DEU", "LTU", "AUS", "CAN", "CHE"]
 _FIXTURE_BRAND_BY_ORIGIN_EXPECTED: dict[str, dict[str, int]] = {
-    "AUDI": {"DEU": 0, "AUS": 0, "CAN": 0, "CHE": 1, "CZE": 0, "Other": 1},
-    "SKODA": {"DEU": 0, "AUS": 0, "CAN": 0, "CHE": 0, "CZE": 1, "Other": 1},
-    "TOYOTA": {"DEU": 0, "AUS": 1, "CAN": 0, "CHE": 0, "CZE": 0, "Other": 1},
-    "VOLKSWAGEN": {"DEU": 1, "AUS": 0, "CAN": 0, "CHE": 0, "CZE": 0, "Other": 1},
-    "VOLVO": {"DEU": 0, "AUS": 0, "CAN": 0, "CHE": 0, "CZE": 0, "Other": 2},
-    "BMW": {"DEU": 1, "AUS": 0, "CAN": 0, "CHE": 0, "CZE": 0, "Other": 0},
-    "CHEVROLET": {"DEU": 0, "AUS": 0, "CAN": 0, "CHE": 0, "CZE": 0, "Other": 1},
-    "DACIA": {"DEU": 0, "AUS": 0, "CAN": 0, "CHE": 0, "CZE": 0, "Other": 1},
-    "FIAT": {"DEU": 0, "AUS": 0, "CAN": 0, "CHE": 0, "CZE": 0, "Other": 1},
-    "FORD": {"DEU": 0, "AUS": 0, "CAN": 1, "CHE": 0, "CZE": 0, "Other": 0},
+    "TOYOTA": {"DEU": 0, "LTU": 0, "AUS": 1, "CAN": 0, "CHE": 0, "Other": 2},
+    "AUDI": {"DEU": 0, "LTU": 1, "AUS": 0, "CAN": 0, "CHE": 1, "Other": 0},
+    "SKODA": {"DEU": 0, "LTU": 0, "AUS": 0, "CAN": 0, "CHE": 0, "Other": 2},
+    "VOLKSWAGEN": {"DEU": 1, "LTU": 0, "AUS": 0, "CAN": 0, "CHE": 0, "Other": 1},
+    "VOLVO": {"DEU": 0, "LTU": 0, "AUS": 0, "CAN": 0, "CHE": 0, "Other": 2},
+    "BMW": {"DEU": 1, "LTU": 0, "AUS": 0, "CAN": 0, "CHE": 0, "Other": 0},
+    "CHEVROLET": {"DEU": 0, "LTU": 0, "AUS": 0, "CAN": 0, "CHE": 0, "Other": 1},
+    "DACIA": {"DEU": 0, "LTU": 0, "AUS": 0, "CAN": 0, "CHE": 0, "Other": 1},
+    "FIAT": {"DEU": 0, "LTU": 0, "AUS": 0, "CAN": 0, "CHE": 0, "Other": 1},
+    "FORD": {"DEU": 0, "LTU": 0, "AUS": 0, "CAN": 1, "CHE": 0, "Other": 0},
 }
 _FIXTURE_BRAND_TOTALS: dict[str, int] = {
+    "TOYOTA": 3,
     "AUDI": 2,
     "SKODA": 2,
-    "TOYOTA": 2,
     "VOLKSWAGEN": 2,
     "VOLVO": 2,
     "BMW": 1,
@@ -875,11 +887,12 @@ async def test_stats_brand_by_origin_empty_db_returns_404(
 # T07 — /stats/avg-age-by-origin (REQ-5) populated + empty-DB.
 # ===========================================================================
 #
-# Top-10 origins by row count over the fixture (count desc, code asc tie-
-# break; NULL/empty ``KILMES_SALIS`` excluded entirely from the picker
-# because Unknown is meaningless for an age-by-origin chart per REQ-5):
-# DEU=2 wins outright; the 9 alphabetically earliest singletons fill the
-# top-10 -> [DEU, AUS, CAN, CHE, CZE, ESP, FRA, GBR, ITA, JPN].
+# Top-10 origins by row count over the refreshed fixture (count desc, code
+# asc tie-break; NULL/empty ``KILMES_SALIS`` excluded entirely from the
+# picker because Unknown is meaningless for an age-by-origin chart per
+# REQ-5): DEU=2 + LTU=2 win at count=2; the 8 alphabetically earliest
+# singletons fill the top-10 -> [DEU, LTU, AUS, CAN, CHE, CZE, ESP, FRA,
+# GBR, ITA]. JPN is bumped out of the top-10 by LTU.
 #
 # ``vehicle_age_years`` is computed at ingest via the three-tier fallback
 # (gamybos_metai → pirm_reg_data → pirm_reg_data_lt) against
@@ -887,6 +900,8 @@ async def test_stats_brand_by_origin_empty_db_returns_404(
 #
 #   * DEU: VW PASSAT (gam=2015 → age=11), BMW 320 (gam=2017 → age=9)
 #          mean = (11+9)/2 = 10.0
+#   * LTU: AUDI A4 (gam=2010 → age=16), NISSAN QASHQAI (gam=2018 → age=8)
+#          mean = (16+8)/2 = 12.0
 #   * AUS: TOYOTA HILUX (gam=2016 → age=10) → 10.0
 #   * CAN: FORD FOCUS (gam=2013 → age=13) → 13.0
 #   * CHE: AUDI Q5 (gam empty → fallback PIRM_REG_DATA=2021-04-12 → age=5)
@@ -896,7 +911,6 @@ async def test_stats_brand_by_origin_empty_db_returns_404(
 #   * FRA: PEUGEOT 308 (gam=2019 → age=7) → 7.0
 #   * GBR: MINI COOPER (gam=2018 → age=8) → 8.0
 #   * ITA: FIAT PUNTO (gam=2014 → age=12) → 12.0
-#   * JPN: TOYOTA AVENSIS (gam=2008 → age=18) → 18.0
 #
 # The fixture has zero rows where every contributing row has NULL
 # ``vehicle_age_years``, so no top-10 origin yields ``avg_age_years=null``
@@ -906,10 +920,11 @@ async def test_stats_brand_by_origin_empty_db_returns_404(
 _STATS_AVG_AGE_BY_ORIGIN = f"{_API}/vehicles/stats/avg-age-by-origin"
 
 # Top-10 origins for REQ-5 are picked by count desc + code asc, identical
-# to the REQ-3 picker (NULL/empty excluded). Pinned order: DEU=2 first,
-# then 9 alphabetically earliest count=1 codes.
+# to the REQ-3 picker (NULL/empty excluded). Pinned order: DEU=2 + LTU=2
+# lead, then 8 alphabetically earliest count=1 codes.
 _FIXTURE_AVG_AGE_TOP10: list[str] = [
     "DEU",
+    "LTU",
     "AUS",
     "CAN",
     "CHE",
@@ -918,10 +933,10 @@ _FIXTURE_AVG_AGE_TOP10: list[str] = [
     "FRA",
     "GBR",
     "ITA",
-    "JPN",
 ]
 _FIXTURE_AVG_AGE_COUNTS: dict[str, int] = {
     "DEU": 2,
+    "LTU": 2,
     "AUS": 1,
     "CAN": 1,
     "CHE": 1,
@@ -930,10 +945,10 @@ _FIXTURE_AVG_AGE_COUNTS: dict[str, int] = {
     "FRA": 1,
     "GBR": 1,
     "ITA": 1,
-    "JPN": 1,
 }
 _FIXTURE_AVG_AGE_VALUES: dict[str, float] = {
     "DEU": 10.0,
+    "LTU": 12.0,
     "AUS": 10.0,
     "CAN": 13.0,
     "CHE": 5.0,
@@ -942,7 +957,6 @@ _FIXTURE_AVG_AGE_VALUES: dict[str, float] = {
     "FRA": 7.0,
     "GBR": 8.0,
     "ITA": 12.0,
-    "JPN": 18.0,
 }
 
 
@@ -984,13 +998,16 @@ async def test_stats_avg_age_by_origin_populated_top10_with_hand_computed_means(
         f"top-10 set mismatch: {sorted(codes)}"
     )
 
-    # Sorted by count desc (DEU=2 leads; the 9 singletons follow).
+    # Sorted by count desc (DEU=2 + LTU=2 lead via code-asc tiebreak;
+    # the 8 singletons follow).
     counts = [item["count"] for item in items]
     assert counts == sorted(counts, reverse=True), (
         f"items must be sorted by count desc; got {counts}"
     )
     assert codes[0] == "DEU", f"top-1 code must be DEU; got {codes[0]!r}"
     assert items[0]["count"] == 2
+    assert codes[1] == "LTU", f"top-2 code must be LTU; got {codes[1]!r}"
+    assert items[1]["count"] == 2
 
     # Per-origin count + avg_age_years match hand-computed reference.
     items_by_code = {item["kilmes_salis_code"]: item for item in items}
@@ -1024,28 +1041,42 @@ async def test_stats_avg_age_by_origin_empty_db_returns_404(
 # T08 — /stats/origin-bloc-breakdown (REQ-6) populated + empty-DB.
 # ===========================================================================
 #
-# Bucket assignment over the ``sample-origins.csv`` fixture (20 rows):
+# Bucket assignment over the refreshed ``sample-origins.csv`` fixture
+# (23 rows) under the OLD pre-ADR-0025 rule that is still in force at
+# polish-data-quality T05 (the bloc-breakdown helper is rewritten in T06):
 #
-#   * Domestic — ``KILMES_SALIS == 'LTU'``: 1 row (AUDI A4).
+#   * Domestic — ``KILMES_SALIS == 'LTU'``: 2 rows (AUDI A4, NISSAN
+#                QASHQAI).
 #   * EU       — ``KILMES_SALIS`` IN the 26 ``EU_MEMBER_ISO3`` codes:
 #                DEU=2, FRA=1, ITA=1, ESP=1, NLD=1, POL=1, CZE=1, ROU=1,
 #                SWE=1 → 10 rows.
-#   * Non-EU   — everything else: USA=1, JPN=1, KOR=1, GBR=1, CHE=1, NOR=1,
-#                CAN=1, AUS=1 → 8 rows.
-#   * Unknown  — NULL/empty ``KILMES_SALIS``: 1 row (OPEL ASTRA).
+#   * Non-EU   — everything else (named, non-EU, non-LTU): USA=1, JPN=1,
+#                KOR=1, GBR=1, CHE=1, NOR=1, CAN=1, AUS=1 → 8 rows.
+#   * Unknown  — NULL/empty ``KILMES_SALIS``: 3 rows (OPEL ASTRA,
+#                RENAULT CLIO, TOYOTA COROLLA).
 #
-# Total: 1 + 10 + 8 + 1 = 20 (matches fixture row count). All four buckets
-# have non-zero rows, exercising the populated-bucket path. The fixed-order
-# contract (Domestic → EU → Non-EU → Unknown) is also asserted via the
-# pinned ordering of items.
+# Total: 2 + 10 + 8 + 3 = 23 (matches fixture row count).
+#
+# T06 (rewrite of the Domestic CASE per ADR-0025) will flip these counts to
+# {Domestic: 2, EU: 10, Non-EU: 10, Unknown: 1}: the 2 LTU rows above will
+# route to Non-EU (Decision 4 — bare LTU passthrough is no longer Domestic),
+# RENAULT CLIO + TOYOTA COROLLA will route to Domestic (PIRM_REG_DATA_LT
+# present, KILMES_SALIS empty, PIRM_REG_DATA either empty or matching LT),
+# and OPEL ASTRA will stay Unknown (PIRM_REG_DATA != PIRM_REG_DATA_LT and
+# KILMES_SALIS empty). The fold-in count update lives in T06's boundary —
+# for T05 we keep the OLD-rule counts so this file stays green against the
+# helper still in force.
 
 _STATS_ORIGIN_BLOC_BREAKDOWN = f"{_API}/vehicles/stats/origin-bloc-breakdown"
 
+# polish-data-quality TODO(T06): flip to
+# {"Domestic": 2, "EU": 10, "Non-EU": 10, "Unknown": 1} when the
+# ADR-0025 ``_classify_origin_bloc()`` helper ships.
 _FIXTURE_BLOC_COUNTS: dict[str, int] = {
-    "Domestic": 1,
+    "Domestic": 2,
     "EU": 10,
     "Non-EU": 8,
-    "Unknown": 1,
+    "Unknown": 3,
 }
 
 
@@ -1062,8 +1093,10 @@ async def test_stats_origin_bloc_breakdown_populated_four_buckets_fixed_order(
     * ``items`` has exactly 4 entries in the pinned order Domestic → EU
       → Non-EU → Unknown.
     * Per-bucket counts match the hand-computed reference derived from
-      the bloc-rule decision tree against the fixture.
-    * Sum of counts equals the fixture row count (20).
+      the bloc-rule decision tree against the fixture (OLD pre-ADR-0025
+      rule still in force; polish-data-quality T06 flips the helper +
+      bumps these counts).
+    * Sum of counts equals the fixture row count (23).
     """
     await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
     await _ingest_fixture(async_db_session)
@@ -1093,9 +1126,9 @@ async def test_stats_origin_bloc_breakdown_populated_four_buckets_fixed_order(
             f"bloc {bloc} count mismatch: expected {expected_count}, got {by_bloc[bloc]}"
         )
 
-    # Sum across all 4 buckets equals the fixture row count (20).
+    # Sum across all 4 buckets equals the fixture row count (23).
     total = sum(item["count"] for item in items)
-    assert total == 20, f"sum of bloc counts must equal 20; got {total}"
+    assert total == 23, f"sum of bloc counts must equal 23; got {total}"
 
 
 @pytest.mark.asyncio

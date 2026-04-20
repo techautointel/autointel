@@ -226,7 +226,7 @@
 
 ## T05 — Backend: refresh `test_stats_origins.py` for new fixture distribution (REQ-7)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/tests/vehicles/test_stats_origins.py`
 - **Depends**: T02 (fixture refreshed; new bucket counts known)
@@ -886,7 +886,74 @@ Appended by implementer / debugger / qa-engineer. One section per task.
 
 ### T05 notes
 
-- (empty)
+- **Attempt 1**: passed.
+- Re-derived per-bucket counts for all 6 origin endpoints against the
+  refreshed 23-row `sample-origins.csv` (T02). Updated 6 populated tests
+  in-place; 13 other tests (3 empty-DB-404s, 1 non-existent-snapshot, 6
+  schema round-trip, 3 integration validators) needed no changes. Final
+  result: 19 tests, all green. (User's prompt mentioned ~30 — actual
+  module size is 19; the count discrepancy is a planner estimate.)
+- **Per-endpoint count diff summary** (rough sense; ~15 integer assertion
+  edits + ~6 docstring blocks):
+  * **stats_by_origin** (REQ-1): top-15 named=15 (was DEU + 14 singletons,
+    now DEU + LTU + 13 singletons), Other=3 (unchanged numerically),
+    Unknown=1 → **3** (3 empty-KILMES_SALIS rows: OPEL, RENAULT, TOYOTA
+    COROLLA), total=20 → **23**. Added top-2 ordering pin (LTU at index 1)
+    for stronger regression guard on the new tied-top-2 picker behavior.
+  * **stats_origin_by_year** (REQ-2): top-5 set unchanged (DEU + AUS, CAN,
+    CHE, CZE) because the picker filters on `pirm_reg_data_lt IS NOT NULL`
+    AND non-empty `kilmes_salis`, so NISSAN's LTU passthrough row is
+    excluded from the picker — LTU stays at count=1, doesn't make top-5.
+    Added 2017 cell (`Other:1` for RENAULT) and new 2021 row (`Other:1`
+    for TOYOTA COROLLA). 2024 Other count grows from 5 → 5 (unchanged —
+    new rows landed in 2017/2021 not 2024). Wait, 2024 stayed at Other=5
+    actually because no new rows landed in 2024. Recap: total per-year
+    sum 20 → **22** (NISSAN excluded for empty PIRM_REG_DATA_LT).
+  * **stats_origin_by_county** (REQ-3): top-10 set flips — JPN (was in
+    top-10) bumped out by LTU (count=2). New cell `(VIL, LTU): 2`
+    (rows 1 + 23). Non-top-10 swaps: removed LTU, added JPN. 11 non-zero
+    cells (same count, different membership).
+  * **stats_brand_by_origin** (REQ-4): top-10 brands re-derived — TOYOTA
+    flips to count=3 (rows 13/JPN, 20/AUS, 22/empty), claims #1. AUDI
+    drops to #2 (count=2 — same value, swapped origin set: now LTU=1 +
+    CHE=1). VOLKSWAGEN drops to #4. Top-5 origins shift to
+    `["DEU", "LTU", "AUS", "CAN", "CHE"]` because the brand-by-origin
+    helper's origin picker doesn't filter on PIRM_REG_DATA_LT (unlike
+    REQ-2). All 10 brand rows recomputed. OPEL (formerly in top-10
+    1-count tier as "OPEL > FORD" alpha-loser) is still out, joined by
+    HYUNDAI/MINI/NISSAN/PEUGEOT/RENAULT/SEAT.
+  * **stats_avg_age_by_origin** (REQ-5): top-10 set flips — JPN bumped
+    out by LTU (count=2). LTU avg age = 12.0 (AUDI A4 age 16 + NISSAN
+    age 8). Added top-2 ordering pin (LTU at index 1).
+  * **stats_origin_bloc_breakdown** (REQ-6): kept OLD pre-ADR-0025 rule's
+    expected counts since the helper rewrite ships in T06. New counts
+    under OLD rule: `{Domestic: 2, EU: 10, Non-EU: 8, Unknown: 3}`,
+    total=23. Added explicit comment block + `TODO(T06)` marker pinned
+    on `_FIXTURE_BLOC_COUNTS` documenting the post-T06 flip target:
+    `{Domestic: 2 (different rows: RENAULT+TOYOTA COROLLA), EU: 10
+    (unchanged), Non-EU: 10 (LTU rows now route here), Unknown: 1
+    (only OPEL — its PIRM_REG_DATA mismatches PIRM_REG_DATA_LT)}`.
+- **No regression-guard test for LTU passthrough added in T05**. Per the
+  task strategy ("leave the assertion shape but document in code comment
+  that T06 will flip the expected count"), the dedicated
+  `test_origin_bloc_breakdown_ltu_routes_to_non_eu` test belongs to T06's
+  boundary in `test_polish_data_quality.py`. Adding it now would be RED
+  under the OLD rule still in force (LTU → Domestic), violating T05's
+  "ALL GREEN" Accept gate. T06 will own it.
+- **Critical flag for T06**: the `_FIXTURE_BLOC_COUNTS` dict at line ~1067
+  needs the count flip per the inline `TODO(T06)` comment. The
+  populated bloc-breakdown test (`test_stats_origin_bloc_breakdown_
+  populated_four_buckets_fixed_order`) is the ONE assertion in this file
+  that requires a numerical update post-T06. Everything else stays
+  byte-stable across the T06 helper rewrite (the 5 sibling origin
+  endpoints use raw `KILMES_SALIS`, untouched by the helper change).
+- **No production code touched**. Boundary held: only
+  `backend/tests/vehicles/test_stats_origins.py` modified (15
+  assertions/value-table edits + 6 docstring/comment block updates).
+- **pytest output**: `19 passed in 9.22s`. `ruff check` + `ruff format
+  --check` both clean.
+- Per lean-mode + spec convention ("NO auto-commit for this spec"), no
+  commit created — working tree left dirty for human review.
 
 ### T06 notes
 
