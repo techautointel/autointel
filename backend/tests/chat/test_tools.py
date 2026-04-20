@@ -126,20 +126,37 @@ class TestBuildTools:
     """Registry-level invariants — count, names, shape, docstrings."""
 
     def test_build_tools_returns_exactly_ten_tool_instances(self) -> None:
+        """The 10 narrow ``ai-fleet-chat`` tools must remain registered (REQ-11
+        of ``ai-chat-generic-tools`` — coexistence, no deprecation).
+
+        ``ai-chat-generic-tools`` T03+ register additional generic tools
+        (``get_count`` then T04-T06's three more) alongside these 10.
+        This assertion was originally an exact ``== 10`` snapshot; we
+        relax it to ``>= 10`` so the 10 narrow tools' presence stays
+        load-bearing without coupling the test to the running
+        generic-tool count. The narrow-tool name set is pinned
+        separately by ``test_build_tools_names_match_design_catalog``.
+        """
         from app.modules.chat.tools import build_tools
 
         tools = build_tools()
-        assert len(tools) == 10, f"expected 10 tools, got {len(tools)}"
+        assert len(tools) >= 10, f"expected at least 10 tools, got {len(tools)}"
         for tool in tools:
             assert isinstance(tool, Tool), (
                 f"every entry must be a pydantic_ai.Tool; got {type(tool).__name__}"
             )
 
     def test_build_tools_names_match_design_catalog(self) -> None:
-        """All 10 catalog names from design.md must be present, no extras."""
+        """All 10 narrow catalog names from ``ai-fleet-chat`` design.md
+        must be present (REQ-11 — coexistence). ``ai-chat-generic-tools``
+        T03+ add additional generic-tool names alongside these; we
+        assert *superset*, not equality, so the narrow-tool catalog
+        stays pinned without coupling the test to the running
+        generic-tool count.
+        """
         from app.modules.chat.tools import build_tools
 
-        expected = {
+        narrow_catalog = {
             "get_total",
             "get_top_brands",
             "get_top_models",
@@ -152,8 +169,9 @@ class TestBuildTools:
             "get_by_origin",
         }
         names = {tool.name for tool in build_tools()}
-        assert names == expected, (
-            f"tool name set must match the design.md catalog exactly; got {names!r}"
+        missing = narrow_catalog - names
+        assert not missing, (
+            f"narrow-tool catalog drift: {missing!r} no longer registered; got {names!r}"
         )
 
     def test_every_tool_has_callable_function(self) -> None:

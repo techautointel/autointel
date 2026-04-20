@@ -55,7 +55,7 @@ Public API:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date  # noqa: TC003 — runtime-resolved by Pydantic AI tool schema
+from datetime import date
 from typing import TYPE_CHECKING, Any, Literal
 
 import sqlalchemy as sa
@@ -1242,12 +1242,235 @@ async def get_by_origin(
 
 
 # ---------------------------------------------------------------------------
+# Generic-tool result cache (``ai-chat-generic-tools`` REQ-10)
+#
+# Process-local in-memory cache for the four new generic chat tools
+# (``get_count``, ``get_top_by_metric``, ``get_time_series``,
+# ``get_distribution``). REQ-10 acceptance pins:
+#
+# * deterministic key for ``(tool_name, sorted(args), snapshot_date)`` —
+#   identical args ⇒ identical key.
+# * a repeat call within the cache window skips the SQL helper (the
+#   T03 ``test_get_count_cache_hit_skips_sql_on_second_call`` asserts
+#   the underlying ``count_vehicles`` is invoked exactly once across
+#   two identical calls).
+# * cache invalidation on snapshot import follows the existing pattern
+#   used by the 10 narrow tools — those tools have NO redis cache layer
+#   today, so v1 of this generic tool family ships with a process-local
+#   dict cache. A future refinement can swap to Redis behind the same
+#   key shape (REQ-10 is satisfied either way; design.md flags this).
+#
+# The cache is intentionally process-local: the chat route runs inside
+# a single FastAPI worker process per Cloud Run instance, so cross-
+# request hits within an instance are fast; cross-instance cache misses
+# are acceptable (the worst case is one extra SQL execution, not a
+# correctness issue). T08's cache-hit test pins behaviour deterministically
+# by resetting the dict between cases.
+#
+# The cache is unbounded by design — the per-tool argument space is
+# small (each tool has <30 distinct realistic call shapes per session)
+# and the chat-tool layer flushes the entire cache on each new
+# snapshot import via ``_reset_generic_tools_cache`` (T03 ships the
+# reset hook; later tasks wire it to the import pipeline).
+# ---------------------------------------------------------------------------
+
+
+_GENERIC_TOOLS_CACHE: dict[str, Any] = {}
+
+
+def _generic_tools_cache_key(
+    tool_name: str,
+    snapshot_date: date,
+    kwargs: dict[str, Any],
+) -> str:
+    """Build a deterministic cache key for a generic-tool invocation.
+
+    Realises ``ai-chat-generic-tools`` REQ-10 acceptance: same
+    ``(tool_name, sorted(args), snapshot_date)`` tuple ⇒ same key.
+    Implementation: stable JSON-ish string with sorted keys, ``None``
+    values dropped, lists sorted, dates ISO-stringified.
+    """
+
+    import json
+
+    # Stage 1 — drop None values + canonicalise list-of-strings + dates.
+    canonical: dict[str, Any] = {}
+    for key in sorted(kwargs):
+        value = kwargs[key]
+        if value is None:
+            continue
+        if isinstance(value, list):
+            # Sort list-of-string filter values so ["AUDI","BMW"] and
+            # ["BMW","AUDI"] hit the same cache key (REQ-10 / Q-determinism).
+            canonical[key] = sorted(str(v) for v in value)
+        elif isinstance(value, date):
+            canonical[key] = value.isoformat()
+        else:
+            canonical[key] = value
+    payload = json.dumps(canonical, sort_keys=True, separators=(",", ":"))
+    return f"chat:tool:{tool_name}:{payload}:{snapshot_date.isoformat()}"
+
+
+def _reset_generic_tools_cache_for_tests() -> None:
+    """Clear the process-local generic-tool cache.
+
+    Test seam — the cache-hit unit tests in
+    ``backend/tests/chat/test_generic_tools.py`` call this between cases
+    so call-count assertions are deterministic regardless of test
+    ordering. Production code never calls this.
+    """
+    _GENERIC_TOOLS_CACHE.clear()
+
+
+# ---------------------------------------------------------------------------
+# Tool 11 — get_count (``ai-chat-generic-tools`` REQ-1)
+# ---------------------------------------------------------------------------
+
+
+async def get_count(
+    ctx: RunContext[ChatToolDeps],
+    snapshot_date: date | None = None,
+    *,
+    marke: list[str] | None = None,
+    modelis: list[str] | None = None,
+    year_from: int | None = None,
+    year_to: int | None = None,
+    reg_date_from: date | None = None,
+    reg_date_to: date | None = None,
+    region: list[str] | None = None,
+    fuel: list[str] | None = None,
+    body_type: list[str] | None = None,
+    owner_type: list[str] | None = None,
+    status: Literal["active", "deregistered", "all"] = "active",
+    age_min: int | None = None,
+    age_max: int | None = None,
+    mileage_min: int | None = None,
+    mileage_max: int | None = None,
+    include_zero_mileage: bool = False,
+    origin_country: list[str] | None = None,
+    origin_bloc: Literal["Domestic", "EU", "Non-EU", "Unknown"] | None = None,
+) -> int:
+    """Return the count of vehicles matching the supplied filter axes
+    (``ai-chat-generic-tools`` REQ-1).
+
+    Use this for single-number questions like "How many BMWs in Kaunas?"
+    / "How many diesel universals imported in 2024?" / "How many active
+    Volvos?". Every filter axis is optional and AND-combined; defaults
+    return the active fleet (``status="active"``) on the latest snapshot
+    with anonymised rows excluded (``Nuasmeninta`` per REQ-8).
+
+    Filter-arg vocabulary (synonyms accepted via the same alias tables
+    used by ``get_top_brands`` / ``get_top_models``):
+    - ``marke`` / ``modelis``: UPPERCASE registry strings
+      (e.g. ``["BMW"]``, ``["3 SERIES"]``).
+    - ``year_from`` / ``year_to``: production-year integers (inclusive).
+    - ``reg_date_from`` / ``reg_date_to``: ISO dates filtering
+      ``PIRM_REG_DATA_LT`` (first-LT-registration date). For relative
+      windows like "last 12 months", compute the ISO date against
+      today's wall clock at tool-call time.
+    - ``region``: county codes (10) ``VIL/KAU/KLA/ŠIA/PAN/ALY/MAR/TAU/TEL/UTE``
+      or city / county / municipality names; auto-normalised.
+    - ``fuel``: ``Benzinas/Dyzelinas/Elektra/Dujos`` or English
+      equivalents (``petrol/diesel/electric/gas``).
+    - ``body_type``: Lithuanian ``KEB_PAVADINIMAS`` values only —
+      ``Sedanas``, ``Universalas``, ``Hečbekas``, ``Daugiatikslis``,
+      ``Furgonas``, … (the system prompt enumerates the full list).
+    - ``owner_type``: ``Fizinis/Juridinis`` or ``private/corporate``.
+    - ``status``: ``"active"`` (default) / ``"deregistered"`` / ``"all"``.
+      "active" maps to ``DAE_STATUSAS = 'T'``; "deregistered" to ``'N'``;
+      "all" drops the status filter entirely (use this for questions
+      about the historical fleet including deregistered vehicles).
+    - ``age_min`` / ``age_max``: years (derived from
+      ``snapshot_year - GAMYBOS_METAI``).
+    - ``mileage_min`` / ``mileage_max``: km (filtered against ``RIDA``).
+    - ``include_zero_mileage``: opt-in flag. ``False`` (default) is the
+      right choice for ``get_count`` — this flag only matters in tools
+      that compute mileage aggregations.
+    - ``origin_country``: 3-letter ``KILMES_SALIS`` codes
+      (e.g. ``["DEU", "JPN"]``).
+    - ``origin_bloc``: one of ``"Domestic"`` (LTU) / ``"EU"`` /
+      ``"Non-EU"`` / ``"Unknown"``.
+
+    Anonymised rows (``MARKE = 'Nuasmeninta'``) are excluded in v1.
+    Mention this in the answer when the question asks about fleet-wide
+    totals. Omit ``snapshot_date`` to use the most recent snapshot.
+    """
+
+    resolved = await _resolve_or_today(ctx.deps.session, snapshot_date)
+
+    # Build the cache key BEFORE building predicates so different
+    # snapshots / arg shapes don't collide.
+    cache_kwargs: dict[str, Any] = {
+        "marke": marke,
+        "modelis": modelis,
+        "year_from": year_from,
+        "year_to": year_to,
+        "reg_date_from": reg_date_from.isoformat() if reg_date_from else None,
+        "reg_date_to": reg_date_to.isoformat() if reg_date_to else None,
+        "region": region,
+        "fuel": fuel,
+        "body_type": body_type,
+        "owner_type": owner_type,
+        "status": status,
+        "age_min": age_min,
+        "age_max": age_max,
+        "mileage_min": mileage_min,
+        "mileage_max": mileage_max,
+        "include_zero_mileage": include_zero_mileage,
+        "origin_country": origin_country,
+        "origin_bloc": origin_bloc,
+    }
+    cache_key = _generic_tools_cache_key("get_count", resolved, cache_kwargs)
+    cached = _GENERIC_TOOLS_CACHE.get(cache_key)
+    if cached is not None:
+        # ``int`` values can be ``0`` — but ``dict.get`` returns ``None``
+        # for missing keys, so the ``is not None`` guard is correct.
+        return int(cached)
+
+    predicates = _build_generic_filters(
+        resolved,
+        marke=marke,
+        modelis=modelis,
+        year_from=year_from,
+        year_to=year_to,
+        reg_date_from=reg_date_from,
+        reg_date_to=reg_date_to,
+        region=region,
+        fuel=fuel,
+        body_type=body_type,
+        owner_type=owner_type,
+        status=status,
+        age_min=age_min,
+        age_max=age_max,
+        mileage_min=mileage_min,
+        mileage_max=mileage_max,
+        include_zero_mileage=include_zero_mileage,
+        origin_country=origin_country,
+        origin_bloc=origin_bloc,
+    )
+
+    # Import inside the body — defers the cross-module dependency until
+    # the tool is actually invoked (mirrors the existing 10 narrow
+    # tools' convention) and lets the cache-hit test monkeypatch the
+    # helper on the ``generic_aggregates`` module.
+    from app.modules.vehicles import generic_aggregates
+
+    result = await generic_aggregates.count_vehicles(
+        ctx.deps.session,
+        resolved,
+        predicates=predicates,
+    )
+    _GENERIC_TOOLS_CACHE[cache_key] = result
+    return result
+
+
+# ---------------------------------------------------------------------------
 # Registry factory — T04's :class:`Agent` constructor consumes this
 # ---------------------------------------------------------------------------
 
 
 def build_tools() -> list[Tool[ChatToolDeps]]:
-    """Build the 10 :class:`pydantic_ai.Tool` instances for the chat agent.
+    """Build the :class:`pydantic_ai.Tool` instances for the chat agent.
 
     T04's :func:`agent.build_agent` calls this when constructing the
     Pydantic AI :class:`Agent` so every tool registered with the agent
@@ -1258,6 +1481,10 @@ def build_tools() -> list[Tool[ChatToolDeps]]:
     JSON-arg shape) from each function's signature + docstring; we do
     NOT pass explicit ``name=`` / ``description=`` overrides so the
     docstring stays the single source of truth.
+
+    Returns 11 tools after T03 (10 narrow + ``get_count``); T04-T06
+    grow this to 14 (adding ``get_top_by_metric``, ``get_time_series``,
+    ``get_distribution``).
     """
 
     return [
@@ -1271,6 +1498,7 @@ def build_tools() -> list[Tool[ChatToolDeps]]:
         Tool(get_age_mileage_matrix),
         Tool(get_origin_bloc_breakdown),
         Tool(get_by_origin),
+        Tool(get_count),
     ]
 
 
@@ -1284,6 +1512,7 @@ __all__ = [
     "get_by_origin",
     "get_by_region",
     "get_by_year",
+    "get_count",
     "get_ev_adoption_by_year",
     "get_origin_bloc_breakdown",
     "get_top_brands",
