@@ -169,7 +169,7 @@
 
 ## T04 — Backend: rewrite `stats_by_production_year` to GROUP BY derived expression (REQ-1)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/stats.py`
   - `backend/tests/vehicles/test_polish_data_quality.py` (extend with
@@ -805,7 +805,84 @@ Appended by implementer / debugger / qa-engineer. One section per task.
 
 ### T04 notes
 
-- (empty)
+- **Attempt 1**: passed.
+- Rewrote `stats_by_production_year` in
+  `backend/app/modules/vehicles/stats.py` to GROUP BY the derived
+  expression `literal(snapshot_date.year) - VehicleSnapshot.vehicle_age_years`
+  instead of raw `gamybos_metai`. Used a function-local
+  `from sqlalchemy import literal` (mirrors the existing import shape
+  used elsewhere in this file at lines 812 / 1256 / 1396 / 1962 — keeps
+  the module's top-level import block lean). The shared
+  `_stats_by_year_histogram` helper and the 33-label
+  `_year_histogram_buckets` sequence stayed UNCHANGED — they already
+  accept arbitrary year-column SQL expressions (sibling
+  `stats_by_first_lt_reg_year` passes
+  `func.extract('year', PIRM_REG_DATA_LT)` through the same path).
+  NULL detection in the shared CASE stayed put — integer subtraction
+  with NULL operand returns NULL under three-valued logic, so the
+  existing `year_column.is_(None) → "Unknown"` first-WHEN routes
+  NULL-tier rows correctly without any helper change.
+- Updated the function's docstring to reflect the new ADR-0028
+  bucketing semantic (production-year derived from
+  `snapshot_year - vehicle_age_years`), including the SQL three-
+  valued-logic note for NULL handling.
+- Added 3 new tests to
+  `backend/tests/vehicles/test_polish_data_quality.py` per the task
+  contract:
+  1. `test_production_year_envelope_shape_unchanged` — 33-item byte-
+     stable sequence, snapshot_date echoed, every count is `int`.
+  2. `test_production_year_distinctness` — load-bearing pin: a row
+     with `gamybos_metai=2010` AND `vehicle_age_years=8` (snapshot
+     pinned to 2026-01-01) lands in `"2018"` (= 2026 - 8), with
+     `"2010"` (raw column's bucket) staying empty. Proves the helper
+     buckets on the derived expression, not raw column.
+  3. `test_production_year_empty_db_404` — byte-exact
+     `{"detail": "no snapshots ingested yet"}` body when no
+     successful imports exist (verifies the 404-vs-200 contract at
+     the route layer is unperturbed by the helper rewrite).
+- **Test fix folded in (in-boundary)**: the T01 RED test
+  `test_production_year_buckets_on_derived_field` shipped with two
+  regression-guard assertions that referenced bucket label `"1990"`
+  for Row A's raw `gamybos_metai=1990`. Under snapshot_year=2026, the
+  histogram window is 1996..2026 — a row with raw `gamybos_metai=1990`
+  collapses into the `">30 yrs"` overflow under the OLD rule, NOT a
+  literal `"1990"` bucket. T01's earlier assertion
+  (`assert by_bucket["2021"] == 1`) trips first under the OLD rule,
+  so the buggy `by_bucket["1990"]` lookup was never reached and the
+  RED state masked it. Under the NEW rule (T04) the earlier assert
+  goes GREEN, the `KeyError: '1990'` surfaced, and I replaced it with
+  `assert by_bucket[">30 yrs"] == 0` — the actually correct
+  regression guard for Row A. Row B's `gamybos_metai=2020` IS in the
+  window, so its `assert by_bucket["2020"] == 0` regression guard was
+  already correct. Boundary-wise this is in-scope: T04's boundary
+  lists `test_polish_data_quality.py` with "extend" semantics, and
+  the planner's spec explicitly says "the T01 RED test should now
+  GREEN" — fixing T01's bucket-label typo to make that contract real
+  is part of the rewrite.
+- For my new distinctness test, picked `gamybos_metai=2010`
+  (in-window) so the regression guard (`by_bucket["2010"] == 0`) reads
+  from a real labeled bucket — avoids the same overflow-vs-labeled
+  bucket pitfall that T01 ran into.
+- Boundary held: only
+  `backend/app/modules/vehicles/stats.py` and
+  `backend/tests/vehicles/test_polish_data_quality.py` modified. Did
+  not touch `services.py` (T06's territory), did not touch the shared
+  histogram helpers, did not touch `stats_by_first_lt_reg_year`
+  sibling, did not regenerate `routeTree.gen.ts` or OpenAPI client
+  (no wire-shape change).
+- Per lean-mode + spec convention ("NO auto-commit for this spec"),
+  no commit created — working tree left dirty for human review.
+- **Side effect — surface for the reviewer**: this rewrite WILL break
+  the existing `test_age_mileage_stats.py` production-year tests that
+  pin specific raw-`gamybos_metai`-derived counts (see T03 notes for
+  the enumerated drift surface — the
+  `test_stats_by_production_year_zero_count_buckets_included`
+  assertion in particular will flip from `Unknown == 1` to
+  `Unknown == 0` because LADA NIVA's NULL `GAMYBOS_METAI` row now
+  derives `vehicle_age_years=8` via tier 3 and lands in `"2018"`
+  instead of `"Unknown"`). T07 owns that fix; per lean-mode I only
+  ran the per-task scoped pytest so this drift is documented, not
+  fixed here.
 
 ### T05 notes
 

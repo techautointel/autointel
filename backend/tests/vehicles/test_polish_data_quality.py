@@ -281,16 +281,183 @@ async def test_production_year_buckets_on_derived_field(
         f"bucket 'Unknown' under ADR-0028; got count {by_bucket['Unknown']}"
     )
 
-    # Regression guard: the OLD-rule buckets ("1990" for Row A,
-    # "2020" for Row B) MUST be empty after the rewrite.
-    assert by_bucket["1990"] == 0, (
-        "Row A must NOT land in '1990' (its raw gamybos_metai) under "
-        f"the derived rule; got count {by_bucket['1990']}"
+    # Regression guard: the OLD-rule buckets MUST be empty after the
+    # rewrite. Row A's raw ``gamybos_metai=1990`` is below the 30-year
+    # window (Y-30 = 1996), so under the OLD rule it would have collapsed
+    # into ``">30 yrs"`` (NOT a literal ``"1990"`` bucket — that label
+    # isn't in the histogram). Row B's raw ``gamybos_metai=2020`` IS in
+    # the window, so under the OLD rule it would have landed in
+    # ``"2020"``.
+    assert by_bucket[">30 yrs"] == 0, (
+        "Row A must NOT land in '>30 yrs' (its raw gamybos_metai=1990 "
+        f"under the OLD rule) under the derived rule; got count "
+        f"{by_bucket['>30 yrs']}"
     )
     assert by_bucket["2020"] == 0, (
         "Row B must NOT land in '2020' (its raw gamybos_metai) under "
         f"the derived rule; got count {by_bucket['2020']}"
     )
+
+
+# ---------------------------------------------------------------------------
+# REQ-1 — T04: envelope shape, derived-bucket distinctness, empty-DB-404.
+# ---------------------------------------------------------------------------
+#
+# These three tests join the original T01 RED test
+# (``test_production_year_buckets_on_derived_field``) once T04 ships the
+# production rewrite of :func:`stats_by_production_year` to GROUP BY the
+# derived expression ``snapshot_date.year - vehicle_age_years``. All four
+# tests then go GREEN under the new rule.
+
+
+@pytest.mark.asyncio
+async def test_production_year_envelope_shape_unchanged(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-1 — envelope shape is byte-stable under the rule change.
+
+    The response items list MUST always be exactly 33 entries in the
+    chronological ``[Y-30..Y, ">30 yrs", "Unknown"]`` sequence (per
+    REQ-1 acceptance), regardless of whether the helper buckets on raw
+    ``gamybos_metai`` (pre-ADR-0028) or the derived expression
+    ``snapshot_year - vehicle_age_years`` (post-ADR-0028). This test
+    seeds the same 2 synthetic rows used by the T01 RED test and
+    asserts envelope shape ALONE — the bucket-distribution semantics
+    are exercised by the sibling tests.
+    """
+
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _seed_two_synthetic_rows(async_db_session)
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_BY_PRODUCTION_YEAR)
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    assert body["snapshot_date"] == "2026-01-01"
+
+    items = body["items"]
+    assert len(items) == 33, (
+        f"items must be exactly 33 entries (31 years + '>30 yrs' + "
+        f"'Unknown'); got {len(items)}"
+    )
+    assert [item["bucket"] for item in items] == list(_EXPECTED_YEAR_BUCKETS), (
+        "bucket sequence must be byte-stable across rule changes per REQ-1 acceptance"
+    )
+
+    # Every item MUST carry an integer ``count`` — the post-fill in
+    # :func:`_stats_by_year_histogram` populates zero-count buckets so
+    # the chart renders 33 stable slots.
+    for item in items:
+        assert isinstance(item["count"], int), (
+            f"item['count'] must be int; got {type(item['count']).__name__} for "
+            f"bucket {item['bucket']!r}"
+        )
+
+
+@pytest.mark.asyncio
+async def test_production_year_distinctness(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-1 — load-bearing assertion that the helper buckets on the
+    derived expression, NOT raw ``gamybos_metai``.
+
+    Seeds a single row with ``gamybos_metai=2010`` (would land in
+    ``"2010"`` under the OLD rule — well inside the 30-year window
+    so the regression guard reads from a real bucket label) AND
+    ``vehicle_age_years=8`` (lands in ``"2018"`` under the NEW rule,
+    since ``2026 - 8 = 2018``). The assertion that ``"2018"`` carries
+    count=1 — regardless of the raw ``gamybos_metai`` value — is the
+    distinctness pin proving ADR-0028 is in force.
+    """
+
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+
+    h = _hash32("polish-distinctness-row")
+    async_db_session.add(
+        VehicleSnapshot(
+            marke="DISTINCTNESS",
+            komercinis_pav="DERIVED_BUCKET_2018",
+            # Raw column carries 2010 — would bucket into "2010" under
+            # the OLD rule (in-window). The NEW rule ignores this and
+            # reads ``vehicle_age_years`` instead.
+            gamybos_metai=2010,
+            vehicle_age_years=8,
+            vehicle_age_years_source="gamybos_metai",
+            snapshot_date=_SNAPSHOT_DATE,
+            row_hash=h,
+            soft_identity_hash=h,
+            soft_identity_collision_count=1,
+            is_anonymized=False,
+        )
+    )
+    async_db_session.add(
+        ImportLog(
+            snapshot_date=_SNAPSHOT_DATE,
+            source_file_path="/test/polish-distinctness.csv",
+            row_count_in=1,
+            row_count_loaded=1,
+            row_count_skipped=0,
+            started_at=datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC),
+            finished_at=datetime(2026, 1, 1, 12, 5, 0, tzinfo=UTC),
+            status="succeeded",
+        )
+    )
+    await async_db_session.commit()
+
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_BY_PRODUCTION_YEAR)
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    by_bucket = {item["bucket"]: item["count"] for item in body["items"]}
+
+    # NEW-rule expectation — bucket derived from
+    # ``snapshot_year - vehicle_age_years = 2026 - 8 = 2018``.
+    assert by_bucket["2018"] == 1, (
+        "row with vehicle_age_years=8 (snapshot_year=2026) must land in "
+        f"derived bucket '2018' under ADR-0028; got count {by_bucket['2018']}"
+    )
+
+    # Regression guard — the OLD-rule bucket "2010" (raw gamybos_metai)
+    # MUST be empty.
+    assert by_bucket["2010"] == 0, (
+        "row must NOT land in '2010' (its raw gamybos_metai) under the "
+        f"derived rule; got count {by_bucket['2010']}"
+    )
+
+    # And ``"Unknown"`` must be empty too — vehicle_age_years is not NULL.
+    assert by_bucket["Unknown"] == 0, (
+        "row with non-NULL vehicle_age_years must NOT land in 'Unknown'; "
+        f"got count {by_bucket['Unknown']}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_production_year_empty_db_404(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-1 — empty-DB-404 contract is preserved across the rule change.
+
+    Byte-exact ``{"detail": "no snapshots ingested yet"}`` body when no
+    successful imports exist (same shape as the sibling
+    :func:`test_stats_by_production_year_empty_db_returns_404` in
+    ``test_age_mileage_stats.py``). The 404-vs-200 boundary lives at
+    the route layer (``services.resolve_snapshot_date`` returning
+    ``None`` triggers the ``HTTPException``); the bucket helper
+    rewrite in T04 must not perturb this contract.
+    """
+
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_BY_PRODUCTION_YEAR)
+    assert response.status_code == 404, response.text
+    assert response.json() == {"detail": "no snapshots ingested yet"}
 
 
 # ---------------------------------------------------------------------------

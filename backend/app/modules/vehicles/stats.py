@@ -2135,7 +2135,7 @@ async def stats_by_production_year(
     session: AsyncSession,
     snapshot_date: date,
 ) -> list[dict[str, Any]]:
-    """Production-year histogram for ``snapshot_date`` (REQ-1).
+    """Production-year histogram for ``snapshot_date`` (REQ-1, ADR-0028).
 
     Returns a list of dicts ``{"bucket": str, "count": int}`` in the
     stable 33-label order from :func:`_year_histogram_buckets` — 31
@@ -2143,17 +2143,51 @@ async def stats_by_production_year(
     Buckets with ``count == 0`` ARE INCLUDED so the bar chart renders
     33 stable slots regardless of the snapshot's distribution.
 
-    NULL ``GAMYBOS_METAI`` rows bucket into ``"Unknown"``; rows with
-    ``GAMYBOS_METAI < snapshot_year - 30`` bucket into ``">30 yrs"``.
+    Per ADR-0028 (polish-data-quality REQ-1) the bucketing year is
+    DERIVED at the SQL level as
+    ``snapshot_date.year - VehicleSnapshot.vehicle_age_years`` — NOT
+    raw ``GAMYBOS_METAI``. ``vehicle_age_years`` is the publisher-
+    independent canonical age column, populated by the ingestion path's
+    3-tier fallback (tier 1 ``GAMYBOS_METAI`` → tier 2 ``PIRM_REG_DATA``
+    → tier 3 ``PIRM_REG_DATA_LT``). Bucketing on the derived year keeps
+    the histogram in lock-step with the canonical age signal: rows
+    where the publisher omitted ``GAMYBOS_METAI`` but tier 2/3 supplied
+    a registration-derived age now land in their true production-year
+    bucket instead of collapsing into ``"Unknown"``.
+
+    Bucket assignment (under three-valued logic in the shared CASE):
+
+    * Individual year ``Y'`` for rows where
+      ``snapshot_year - vehicle_age_years = Y'`` AND
+      ``snapshot_year - 30 <= Y' <= snapshot_year``.
+    * ``">30 yrs"`` for rows where the derived year is below
+      ``snapshot_year - 30``.
+    * ``"Unknown"`` for rows where ``vehicle_age_years IS NULL`` —
+      integer subtraction with a NULL operand returns NULL under SQL
+      three-valued logic, and the shared helper's NULL-WHEN routes
+      that to ``"Unknown"`` (FIRST WHEN, before any value-equality
+      arm).
 
     Single round-trip: one ``SELECT bucket_label, COUNT(*) ... GROUP BY
     bucket_label`` query against ``vehicle_snapshots``.
     """
 
+    # Late import keeps the module-level import block lean (mirrors the
+    # same shape used by other helpers in this file that need ``literal``).
+    from sqlalchemy import literal
+
+    # Derived year computed AT THE SQL LEVEL — literal-int subtraction
+    # over the integer-typed ``vehicle_age_years`` column. NULL operand
+    # → NULL result (three-valued logic), which the shared helper's
+    # ``year_column.is_(None)`` WHEN routes to ``"Unknown"``.
+    derived_year = (
+        literal(snapshot_date.year) - VehicleSnapshot.vehicle_age_years
+    ).label("derived_year")
+
     return await _stats_by_year_histogram(
         session,
         snapshot_date,
-        year_column=VehicleSnapshot.gamybos_metai,
+        year_column=derived_year,
     )
 
 
