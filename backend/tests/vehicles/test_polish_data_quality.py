@@ -12,8 +12,10 @@ T04 lands the production rewrite that flips it GREEN.
 
 from __future__ import annotations
 
+import csv
 import hashlib
 from datetime import UTC, date, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
@@ -42,6 +44,7 @@ from app.modules.vehicles.models import (  # noqa: F401 — registers tables
     ValdTipas,
     VehicleSnapshot,
 )
+from app.modules.vehicles.services import EU_MEMBER_ISO3
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -261,8 +264,7 @@ async def test_production_year_buckets_on_derived_field(
         f"'Unknown'); got {len(items)}"
     )
     assert [item["bucket"] for item in items] == list(_EXPECTED_YEAR_BUCKETS), (
-        "bucket sequence must be byte-stable across rule changes per "
-        "REQ-1 acceptance"
+        "bucket sequence must be byte-stable across rule changes per REQ-1 acceptance"
     )
 
     by_bucket = {item["bucket"]: item["count"] for item in items}
@@ -288,4 +290,146 @@ async def test_production_year_buckets_on_derived_field(
     assert by_bucket["2020"] == 0, (
         "Row B must NOT land in '2020' (its raw gamybos_metai) under "
         f"the derived rule; got count {by_bucket['2020']}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# REQ-6 — fixture-shape contract: ``sample-origins.csv`` covers all 4
+# ADR-0025 buckets + the LTU-passthrough edge (Decision 4).
+# ---------------------------------------------------------------------------
+
+# Resolve the fixture path relative to this test module so the test runs
+# regardless of the CWD pytest is invoked from.
+_ORIGINS_FIXTURE_PATH: Path = (
+    Path(__file__).resolve().parent / "fixtures" / "sample-origins.csv"
+)
+
+
+def _classify_origin_bloc_py(row: dict[str, str]) -> str:
+    """Pure-Python mirror of the ADR-0025 4-bucket SQL CASE.
+
+    Keeps the predicate evaluation in lock-step with the
+    ``_classify_origin_bloc`` SQL helper that ships in T06; this test
+    intentionally encodes the rule independently so the fixture refresh
+    in T02 can be verified WITHOUT depending on T06's production code.
+    """
+
+    pirm_reg_data_lt = row.get("PIRM_REG_DATA_LT", "") or ""
+    pirm_reg_data = row.get("PIRM_REG_DATA", "") or ""
+    kilmes_salis = row.get("KILMES_SALIS", "") or ""
+
+    # Domestic (top-down): LT-side reg present, no contradicting
+    # foreign reg, no foreign-origin signal.
+    domestic_predicate = (
+        bool(pirm_reg_data_lt)
+        and (not pirm_reg_data or pirm_reg_data == pirm_reg_data_lt)
+        and (kilmes_salis == "")
+    )
+    if domestic_predicate:
+        return "Domestic"
+
+    if kilmes_salis in EU_MEMBER_ISO3:
+        return "EU"
+
+    # Non-EU covers the bare ``'LTU'`` passthrough per Decision 4.
+    if kilmes_salis != "":
+        return "Non-EU"
+
+    return "Unknown"
+
+
+def test_origins_fixture_covers_all_blocs() -> None:
+    """REQ-6 — ``sample-origins.csv`` must exercise every ADR-0025 branch.
+
+    Asserts (via stdlib CSV parse, no DB):
+    * ≥1 row classifies into each of ``Domestic``, ``EU``, ``Non-EU``,
+      ``Unknown`` under the ADR-0025 4-bucket rule.
+    * ≥1 row carries ``KILMES_SALIS='LTU'`` so the Decision-4
+      LTU-passthrough edge is covered. The LTU row(s) MUST classify
+      into ``Non-EU`` (not Domestic, not EU) — that's the whole point
+      of pinning the edge: a bare ``LTU`` without a Lithuanian-side
+      registration date cannot assert Domestic.
+    * Row count stays scannable (≤30) per tasks.md guidance.
+    * 69-column publisher header is preserved verbatim.
+    """
+
+    assert _ORIGINS_FIXTURE_PATH.exists(), f"fixture missing at {_ORIGINS_FIXTURE_PATH}"
+
+    # ``utf-8-sig`` strips a stray BOM if a future regen ever adds one;
+    # the ingestion pipeline tolerates both.
+    with _ORIGINS_FIXTURE_PATH.open(encoding="utf-8-sig", newline="") as fh:
+        reader = csv.DictReader(fh)
+        fieldnames = reader.fieldnames or []
+        rows = list(reader)
+
+    # Header contract — preserve the publisher's 69-column shape.
+    assert len(fieldnames) == 69, (
+        f"sample-origins.csv must keep the publisher's 69-column header; "
+        f"got {len(fieldnames)} columns"
+    )
+    for required in ("PIRM_REG_DATA_LT", "PIRM_REG_DATA", "KILMES_SALIS"):
+        assert required in fieldnames, (
+            f"sample-origins.csv header is missing required column {required!r}"
+        )
+
+    # Bucket coverage — ≥1 row per ADR-0025 bucket.
+    by_bucket: dict[str, int] = {
+        "Domestic": 0,
+        "EU": 0,
+        "Non-EU": 0,
+        "Unknown": 0,
+    }
+    for row in rows:
+        bucket = _classify_origin_bloc_py(row)
+        by_bucket[bucket] += 1
+
+    assert by_bucket["Domestic"] >= 1, (
+        "sample-origins.csv must contain ≥1 row that classifies into "
+        "Domestic under ADR-0025 (PIRM_REG_DATA_LT set, no contradicting "
+        f"PIRM_REG_DATA, KILMES_SALIS empty); got {by_bucket}"
+    )
+    assert by_bucket["EU"] >= 1, (
+        f"sample-origins.csv must contain ≥1 EU row; got {by_bucket}"
+    )
+    assert by_bucket["Non-EU"] >= 1, (
+        f"sample-origins.csv must contain ≥1 Non-EU row; got {by_bucket}"
+    )
+    assert by_bucket["Unknown"] >= 1, (
+        f"sample-origins.csv must contain ≥1 Unknown row; got {by_bucket}"
+    )
+
+    # Decision-4 edge: ≥1 LTU passthrough row exists, AND every LTU row
+    # classifies as Non-EU (NOT Domestic, NOT EU). The presence pin
+    # alone wouldn't catch a regression where someone inadvertently
+    # paired LTU with a PIRM_REG_DATA_LT that flipped Domestic — so we
+    # assert the resulting bucket explicitly.
+    ltu_rows = [r for r in rows if (r.get("KILMES_SALIS") or "") == "LTU"]
+    assert ltu_rows, (
+        "sample-origins.csv must contain ≥1 row with KILMES_SALIS='LTU' "
+        "to exercise the Decision-4 LTU-passthrough edge"
+    )
+    for ltu_row in ltu_rows:
+        bucket = _classify_origin_bloc_py(ltu_row)
+        assert bucket == "Non-EU", (
+            f"every LTU row must classify into Non-EU per Decision 4; "
+            f"row marke={ltu_row.get('MARKE')!r} got {bucket!r}"
+        )
+
+    # The LTU-passthrough edge proper: ≥1 LTU row with NO LT-side
+    # registration date. This is the row shape that makes Decision 4
+    # load-bearing — without ``PIRM_REG_DATA_LT`` we cannot assert
+    # Domestic, so the helper falls through to Non-EU on
+    # ``KILMES_SALIS != ''``.
+    ltu_passthrough_rows = [r for r in ltu_rows if not (r.get("PIRM_REG_DATA_LT") or "")]
+    assert ltu_passthrough_rows, (
+        "sample-origins.csv must contain ≥1 row with KILMES_SALIS='LTU' "
+        "AND empty PIRM_REG_DATA_LT — the actual LTU-passthrough shape "
+        "Decision 4 is meant to exercise"
+    )
+
+    # Scannability guard — keep the fixture below the planner's ≤30
+    # row ceiling so reviewers can audit it by eye.
+    assert len(rows) <= 30, (
+        f"sample-origins.csv has {len(rows)} data rows; tasks.md caps "
+        f"the fixture at ≤30 to keep it scannable"
     )

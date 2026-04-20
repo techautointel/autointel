@@ -69,7 +69,7 @@
 
 ## T02 — Backend: refresh `sample-origins.csv` fixture for ADR-0025 buckets (REQ-6)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/tests/vehicles/fixtures/sample-origins.csv`
   - `backend/tests/vehicles/test_polish_data_quality.py` (extend with
@@ -676,7 +676,53 @@ Appended by implementer / debugger / qa-engineer. One section per task.
 
 ### T02 notes
 
-- (empty)
+- **Attempt 1**: passed.
+- Wrote failing fixture-shape test `test_origins_fixture_covers_all_blocs`
+  first (RED): pure-Python mirror of the ADR-0025 4-bucket CASE
+  (`_classify_origin_bloc_py`) iterates the CSV via `csv.DictReader` (no
+  DB) and asserts ≥1 row in each of `Domestic / EU / Non-EU / Unknown`,
+  ≥1 LTU row exists, every LTU row classifies into Non-EU, ≥1 LTU row
+  has empty `PIRM_REG_DATA_LT` (the actual passthrough shape Decision 4
+  is meant to exercise), 69-column header preserved, and ≤30 rows
+  total. RED state confirmed: pre-refresh fixture distribution was
+  `{Domestic: 0, EU: 10, Non-EU: 9, Unknown: 1}` → first assertion
+  trips on Domestic≥1.
+- Refreshed `sample-origins.csv`: kept all 20 existing rows (their
+  EU/Non-EU/Unknown classifications are stable under ADR-0025) and
+  appended 3 new rows: `RENAULT,CLIO` (Domestic — `PIRM_REG_DATA`
+  empty, `PIRM_REG_DATA_LT=2017-08-15`, `KILMES_SALIS=''`),
+  `TOYOTA,COROLLA` (Domestic — `PIRM_REG_DATA == PIRM_REG_DATA_LT
+  = 2021-09-20`, `KILMES_SALIS=''`), `NISSAN,QASHQAI` (LTU
+  passthrough — `KILMES_SALIS=LTU`, `PIRM_REG_DATA_LT=''`,
+  `PIRM_REG_DATA=2018-04-15`). Final distribution: Domestic=2, EU=10,
+  Non-EU=10, Unknown=1, total 23 rows (well under the ≤30 ceiling).
+  Note: existing row 2 `AUDI,A4` already has `KILMES_SALIS=LTU` AND a
+  `PIRM_REG_DATA_LT` — it lands in Non-EU because `KILMES_SALIS != ''`
+  fails the Domestic predicate. The new `NISSAN,QASHQAI` row exercises
+  the **passthrough** edge proper (LTU + no LT-side reg date), which
+  is what Decision 4 hinges on.
+- 69-column publisher header preserved verbatim (copied byte-for-byte
+  from the existing fixture's first line). All 23 data rows verified
+  at 69 columns each via awk.
+- Ruff auto-fixed import ordering (moved `from app.modules.vehicles.services
+  import EU_MEMBER_ISO3` into the existing `app.*` import block) and
+  reformatted whitespace. No manual reverts — the auto-fix is the
+  canonical layout.
+- Boundary held: only `backend/tests/vehicles/fixtures/sample-origins.csv`
+  and `backend/tests/vehicles/test_polish_data_quality.py` modified. No
+  production code touched.
+- T01's RED test (`test_production_year_buckets_on_derived_field`)
+  remains RED as expected — that's T04's job to flip. Confirmed by
+  running the full module: 1 passed (T02), 1 failed (T01 RED).
+- **Side effect**: `backend/tests/vehicles/test_stats_origins.py`
+  is now broken because its assertions are pinned to the OLD 20-row
+  fixture distribution (and to `LTU → Domestic` semantics under the
+  pre-ADR-0025 rule). T05 explicitly owns the rewrite — out of
+  boundary for T02. Per lean-mode protocol I only ran the per-task
+  scoped pytest, so this test_stats_origins.py drift is expected and
+  documented for the T05 implementer.
+- Per lean-mode + spec convention ("NO auto-commit for this spec"),
+  no commit created — working tree left dirty for human review.
 
 ### T03 notes
 
