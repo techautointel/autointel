@@ -28,7 +28,7 @@
 
 ## T02 — ProductionYearChart: rotate X-axis ticks -45° (REQ-2)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/components/AgeMileage/ProductionYearChart.tsx`
   - `frontend/src/components/AgeMileage/ProductionYearChart.test.tsx`

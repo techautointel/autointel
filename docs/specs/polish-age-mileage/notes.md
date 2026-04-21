@@ -9,3 +9,9 @@ Implementer + debugger working notes. One section per task.
 - TDD-red probe surprise: tested how `<SimpleGrid>` renders in jsdom — Chakra v3 emits `display: grid` via Emotion-injected CSS class, and `window.getComputedStyle(el).display` returns `"grid"` reliably. So the assertion path is `getComputedStyle(...).display === "grid"` walked along the ancestors of each widget testid, not over every descendant of `widgets-grid` (the AgeMileageMatrix legitimately uses `<Grid>` internally below its `data-testid`).
 - Added a SimpleGrid-absence assertion + 7-widget vertical-order assertion + REQ-4/REQ-5 title/subtitle assertions to `-age-mileage-flow.test.tsx`. The SimpleGrid-absence + ordering assertions now pass post-fix; the title/subtitle assertions stay red until T05.
 
+### T02 notes
+
+- Wired `<XAxis>` with `angle={-45}`, `textAnchor="end"`, `interval={0}`, `height={60}` and added `tick={{ fontSize: 12 }}` (consistency with the EmissionStandardChart precedent). Bumped `<ResponsiveContainer height>` 300 → 360 and `BarChart` margin.bottom 0 → 8 so the rotated labels would not clip in a real browser.
+- jsdom + Recharts 3.8.1 surprise: with 33 ticks at -45° the default Recharts tick renderer SKIPS the per-tick `<text>` emission (it computes the rotated labels would overlap on a polyfilled 400×300 canvas). Tick groups + `<line>` elements DO render reliably. CategoryChart's solution is a custom `tick={CategoryTick}` renderer; that's overkill for this rotation-only fix.
+- TDD-resilient assertion: query the per-tick `<line>` elements and assert their `angle="-45"` + `text-anchor="end"` SVG attributes (these mirror the XAxis props directly), plus `height="60"` on the axis line. 33 `recharts-cartesian-axis-tick` groups proves `interval={0}` is wired. This is the same surface the design-reviewer's puppeteer screenshot exercises in real Chromium where labels DO render.
+
