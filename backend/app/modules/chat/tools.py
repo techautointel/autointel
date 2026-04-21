@@ -1465,6 +1465,294 @@ async def get_count(
 
 
 # ---------------------------------------------------------------------------
+# Tool 12 — get_top_by_metric (``ai-chat-generic-tools`` REQ-2)
+# ---------------------------------------------------------------------------
+
+
+# Per-metric chart label so the chat-side answer can describe units
+# without round-tripping through the metric enum.
+_METRIC_Y_LABELS: dict[str, str] = {
+    "count": "Vehicles",
+    "avg_mileage": "Avg mileage (km)",
+    "avg_age": "Avg age (years)",
+    "avg_mileage_per_year": "Avg km / year",
+    "pct_older_than_N": "% older than N",
+    "pct_active": "% active",
+    "import_rate": "Import rate (window / fleet)",
+}
+
+
+_TopByMetricGroupBy = Literal[
+    "marke", "modelis", "region", "fuel", "body_type", "year", "origin_country"
+]
+_TopByMetricMetric = Literal[
+    "count",
+    "avg_mileage",
+    "avg_age",
+    "avg_mileage_per_year",
+    "pct_older_than_N",
+    "pct_active",
+    "import_rate",
+]
+
+
+async def get_top_by_metric(
+    ctx: RunContext[ChatToolDeps],
+    group_by: _TopByMetricGroupBy = "marke",
+    metric: _TopByMetricMetric = "count",
+    n: int = 10,
+    older_than: int = 15,
+    snapshot_date: date | None = None,
+    *,
+    marke: list[str] | None = None,
+    modelis: list[str] | None = None,
+    year_from: int | None = None,
+    year_to: int | None = None,
+    reg_date_from: date | None = None,
+    reg_date_to: date | None = None,
+    region: list[str] | None = None,
+    fuel: list[str] | None = None,
+    body_type: list[str] | None = None,
+    owner_type: list[str] | None = None,
+    status: Literal["active", "deregistered", "all"] = "active",
+    age_min: int | None = None,
+    age_max: int | None = None,
+    mileage_min: int | None = None,
+    mileage_max: int | None = None,
+    include_zero_mileage: bool = False,
+    origin_country: list[str] | None = None,
+    origin_bloc: Literal["Domestic", "EU", "Non-EU", "Unknown"] | None = None,
+) -> ChartSpec:
+    """Return the top-``n`` groupings by a chosen aggregation metric as a
+    bar chart (``ai-chat-generic-tools`` REQ-2).
+
+    Use this for "Top 5 makes 5-10yr by avg mileage" / "Top BMW models" /
+    "Most deregistered makes" / "Cities with highest concentration of
+    >12yr cars" / "Imports vs existing fleet" style questions.
+
+    ``group_by`` axis ∈ ``marke / modelis / region / fuel / body_type /
+    year / origin_country``. For ``group_by="region"`` the granularity
+    is auto-detected from the supplied ``region`` filter values: county
+    codes / names ⇒ county buckets (10); municipality names with the
+    ``" m. sav."`` / ``" r. sav."`` suffix family ⇒ municipality buckets
+    (60); mixed input ⇒ county. No ``region`` filter ⇒ county.
+
+    Metrics:
+      * ``count`` — number of rows per group (default).
+      * ``avg_mileage`` — average ``RIDA`` per group; ``RIDA = 0`` rows
+        excluded by default (REQ-7); pass ``include_zero_mileage=True``
+        to opt in.
+      * ``avg_age`` — average ``snapshot_year - GAMYBOS_METAI``.
+      * ``avg_mileage_per_year`` — same exclusion as ``avg_mileage``.
+      * ``pct_older_than_N`` — % of group older than ``older_than``
+        years (integer arg, default 15).
+      * ``pct_active`` — % of group with ``DAE_STATUSAS = 'T'``. NOTE
+        the ``status`` filter is automatically relaxed to ``"all"`` for
+        this metric (otherwise the denominator would exclude
+        deregistered rows and the result would be 100% by definition).
+      * ``import_rate`` — ``count(rows in window) / count(rows in
+        fleet)`` per group, where "window" = rows matching
+        ``reg_date_from`` / ``reg_date_to`` (and other filters) and
+        "fleet" = the same group_by + same non-date filters but with
+        ``reg_date_*`` stripped.
+
+    Filter-arg vocabulary — same canonical codes as ``get_count``.
+    Anonymised rows (``MARKE = 'Nuasmeninta'``) are excluded in v1.
+    Rows where mileage is unrecorded (``RIDA = 0``) are excluded from
+    mileage aggregations by default; pass ``include_zero_mileage=True``
+    to include them. Omit ``snapshot_date`` to use the most recent
+    snapshot.
+    """
+
+    import logfire
+
+    resolved = await _resolve_or_today(ctx.deps.session, snapshot_date)
+
+    # ----- Subtle invariants pinned by the planner ------------------------
+    # (1) ``pct_active`` MUST relax ``status`` to ``"all"`` BEFORE building
+    #     predicates — otherwise the denominator (``COUNT(*)``) would
+    #     exclude deregistered rows by construction and every group's
+    #     answer would be 100%. Log a Logfire debug line so the chat-
+    #     side observability captures the relaxation.
+    effective_status = status
+    if metric == "pct_active" and status != "all":
+        logfire.debug(
+            "get_top_by_metric.pct_active: relaxing status to 'all' "
+            "(denominator must include deregistered rows)",
+            original_status=status,
+            metric=metric,
+        )
+        effective_status = "all"
+
+    # ----- Cache key ------------------------------------------------------
+    cache_kwargs: dict[str, Any] = {
+        "group_by": group_by,
+        "metric": metric,
+        "n": n,
+        "older_than": older_than,
+        "marke": marke,
+        "modelis": modelis,
+        "year_from": year_from,
+        "year_to": year_to,
+        "reg_date_from": reg_date_from.isoformat() if reg_date_from else None,
+        "reg_date_to": reg_date_to.isoformat() if reg_date_to else None,
+        "region": region,
+        "fuel": fuel,
+        "body_type": body_type,
+        "owner_type": owner_type,
+        "status": effective_status,
+        "age_min": age_min,
+        "age_max": age_max,
+        "mileage_min": mileage_min,
+        "mileage_max": mileage_max,
+        "include_zero_mileage": include_zero_mileage,
+        "origin_country": origin_country,
+        "origin_bloc": origin_bloc,
+    }
+    cache_key = _generic_tools_cache_key("get_top_by_metric", resolved, cache_kwargs)
+    cached = _GENERIC_TOOLS_CACHE.get(cache_key)
+    if cached is not None:
+        # Re-validate the cached payload via Pydantic so a stale shape
+        # blows up loudly rather than silently shipping the wrong type.
+        return ChartSpec.model_validate(cached)
+
+    # ----- Region granularity auto-detection (Q3) ------------------------
+    region_granularity: Literal["county", "municipality"] = (
+        _classify_region_granularity(region) if group_by == "region" else "county"
+    )
+
+    # ----- Build numerator predicates ------------------------------------
+    numerator_predicates = _build_generic_filters(
+        resolved,
+        marke=marke,
+        modelis=modelis,
+        year_from=year_from,
+        year_to=year_to,
+        reg_date_from=reg_date_from,
+        reg_date_to=reg_date_to,
+        region=region,
+        fuel=fuel,
+        body_type=body_type,
+        owner_type=owner_type,
+        status=effective_status,
+        age_min=age_min,
+        age_max=age_max,
+        mileage_min=mileage_min,
+        mileage_max=mileage_max,
+        include_zero_mileage=include_zero_mileage,
+        origin_country=origin_country,
+        origin_bloc=origin_bloc,
+    )
+
+    from app.modules.vehicles import generic_aggregates
+
+    if metric == "import_rate":
+        # (2) ``import_rate`` invariant: numerator query carries the full
+        #     predicates (with ``reg_date_*``); denominator strips
+        #     ``reg_date_*`` so it represents the existing fleet for the
+        #     group. The denominator is a separate query.
+        denominator_predicates = _build_generic_filters(
+            resolved,
+            marke=marke,
+            modelis=modelis,
+            year_from=year_from,
+            year_to=year_to,
+            # Explicitly DROP reg_date_from / reg_date_to.
+            reg_date_from=None,
+            reg_date_to=None,
+            region=region,
+            fuel=fuel,
+            body_type=body_type,
+            owner_type=owner_type,
+            status=effective_status,
+            age_min=age_min,
+            age_max=age_max,
+            mileage_min=mileage_min,
+            mileage_max=mileage_max,
+            include_zero_mileage=include_zero_mileage,
+            origin_country=origin_country,
+            origin_bloc=origin_bloc,
+        )
+
+        # Numerator: per-group counts within the reg-date window. We ask
+        # the helper for a wide-net result (n=1000 — bigger than any
+        # realistic axis cardinality) so we can join with the
+        # denominator before applying the user's ``n`` cap.
+        numerator_rows = await generic_aggregates.top_by_metric(
+            ctx.deps.session,
+            resolved,
+            group_by=group_by,
+            metric="import_rate",  # numerator-only count via top_by_metric
+            n=1000,
+            predicates=numerator_predicates,
+            older_than=older_than,
+            region_granularity=region_granularity,
+            include_zero_mileage=include_zero_mileage,
+        )
+        denom = await generic_aggregates.import_rate_denominator(
+            ctx.deps.session,
+            resolved,
+            group_by=group_by,
+            predicates_no_dates=denominator_predicates,
+            region_granularity=region_granularity,
+        )
+        # Compute ratio per group; keep only groups with a non-zero
+        # denominator (otherwise the ratio is undefined). Cap at n.
+        group_key = "year" if group_by == "year" else group_by
+        ratio_rows: list[dict[str, Any]] = []
+        for row in numerator_rows:
+            label = row[group_key]
+            denom_key = "" if label is None else str(label)
+            denom_count = denom.get(denom_key, 0)
+            if denom_count == 0:
+                continue
+            ratio = row["value"] / denom_count
+            ratio_rows.append({group_key: label, "value": float(ratio)})
+        # Sort + cap.
+        ratio_rows.sort(key=lambda r: r["value"], reverse=True)
+        rows = ratio_rows[:n]
+    else:
+        rows = await generic_aggregates.top_by_metric(
+            ctx.deps.session,
+            resolved,
+            group_by=group_by,
+            metric=metric,
+            n=n,
+            predicates=numerator_predicates,
+            older_than=older_than,
+            region_granularity=region_granularity,
+            include_zero_mileage=include_zero_mileage,
+        )
+
+    # Build the ChartSpec. The ``x_key`` is the group_by column name as
+    # the helper labels it ("year" for year axis; otherwise the axis
+    # name itself).
+    group_key = "year" if group_by == "year" else group_by
+    title = f"Top {n} by {metric} ({group_by})"
+    chart = ChartSpec(
+        type="bar",
+        title=title,
+        data=[
+            {
+                group_key: ("Unknown" if row[group_key] is None else row[group_key]),
+                "value": row["value"],
+            }
+            for row in rows
+        ],
+        x_key=group_key,
+        y_keys=["value"],
+        x_label=group_key.capitalize(),
+        y_label=_METRIC_Y_LABELS.get(metric, metric),
+        stacked=False,
+    )
+
+    # Cache the validated payload so a future cache hit re-validates via
+    # ``ChartSpec.model_validate`` (cheap; same shape).
+    _GENERIC_TOOLS_CACHE[cache_key] = chart.model_dump()
+    return chart
+
+
+# ---------------------------------------------------------------------------
 # Registry factory — T04's :class:`Agent` constructor consumes this
 # ---------------------------------------------------------------------------
 
@@ -1482,9 +1770,9 @@ def build_tools() -> list[Tool[ChatToolDeps]]:
     NOT pass explicit ``name=`` / ``description=`` overrides so the
     docstring stays the single source of truth.
 
-    Returns 11 tools after T03 (10 narrow + ``get_count``); T04-T06
-    grow this to 14 (adding ``get_top_by_metric``, ``get_time_series``,
-    ``get_distribution``).
+    Returns 12 tools after T04 (10 narrow + ``get_count`` +
+    ``get_top_by_metric``); T05/T06 grow this to 14 (adding
+    ``get_time_series``, ``get_distribution``).
     """
 
     return [
@@ -1499,6 +1787,7 @@ def build_tools() -> list[Tool[ChatToolDeps]]:
         Tool(get_origin_bloc_breakdown),
         Tool(get_by_origin),
         Tool(get_count),
+        Tool(get_top_by_metric),
     ]
 
 
@@ -1516,6 +1805,7 @@ __all__ = [
     "get_ev_adoption_by_year",
     "get_origin_bloc_breakdown",
     "get_top_brands",
+    "get_top_by_metric",
     "get_top_models",
     "get_total",
 ]

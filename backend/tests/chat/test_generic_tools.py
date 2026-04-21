@@ -97,13 +97,14 @@ def _make_ctx(session: AsyncSession):
 
 
 class TestBuildToolsIncludesGetCount:
-    """``build_tools()`` returns 11 tools after T03 (10 narrow + get_count)."""
+    """``build_tools()`` returns ≥ 11 tools after T03 (10 narrow + get_count;
+    grows in T04+ as more generic tools land)."""
 
-    def test_build_tools_returns_eleven_after_t03(self) -> None:
+    def test_build_tools_returns_at_least_eleven_after_t03(self) -> None:
         from app.modules.chat.tools import build_tools
 
         tools = build_tools()
-        assert len(tools) == 11, f"expected 11 tools, got {len(tools)}"
+        assert len(tools) >= 11, f"expected at least 11 tools, got {len(tools)}"
 
     def test_get_count_is_registered(self) -> None:
         from app.modules.chat.tools import build_tools
@@ -427,3 +428,361 @@ class TestGetCountCache:
             marke=["AUDI"],
         )
         assert call_count["n"] == 2
+
+
+# ---------------------------------------------------------------------------
+# get_top_by_metric — T04 (ai-chat-generic-tools REQ-2)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_get_top_by_metric(populated_session: AsyncSession) -> None:
+    """REQ-2 happy-path acceptance —
+    ``get_top_by_metric(group_by="marke", metric="count", n=5)`` returns a
+    bar ChartSpec with up to 5 rows sorted by value desc, and registers
+    in ``build_tools()``.
+
+    Top-level alias of
+    :meth:`TestGetTopByMetric.test_get_top_by_metric_marke_count_returns_bar_chart_spec`
+    so the accept-check command in ``tasks.md`` can target this test
+    directly via ``::test_get_top_by_metric``.
+    """
+    from app.modules.chat.schemas import ChartSpec
+    from app.modules.chat.tools import get_top_by_metric
+
+    result = await get_top_by_metric(
+        _make_ctx(populated_session),
+        snapshot_date=_SNAPSHOT_DATE,
+        group_by="marke",
+        metric="count",
+        n=5,
+    )
+    assert isinstance(result, ChartSpec)
+    assert result.type == "bar"
+    assert result.x_key == "marke"
+    assert result.y_keys == ["value"]
+    assert len(result.data) <= 5
+    # Sorted desc.
+    if len(result.data) >= 2:
+        first_value = result.data[0]["value"]
+        last_value = result.data[-1]["value"]
+        assert first_value >= last_value
+
+
+@pytest.mark.asyncio
+class TestGetTopByMetric:
+    """Per-group_by x per-metric behaviour for ``get_top_by_metric``."""
+
+    async def test_get_top_by_metric_returns_chart_spec(
+        self, populated_session: AsyncSession
+    ) -> None:
+        from app.modules.chat.schemas import ChartSpec
+        from app.modules.chat.tools import get_top_by_metric
+
+        result = await get_top_by_metric(
+            _make_ctx(populated_session),
+            snapshot_date=_SNAPSHOT_DATE,
+            group_by="marke",
+            metric="count",
+            n=10,
+        )
+        assert isinstance(result, ChartSpec)
+
+    async def test_get_top_by_metric_caps_at_n_three(
+        self, populated_session: AsyncSession
+    ) -> None:
+        """``n=3`` returns at most 3 rows in ``data`` (cap pinned)."""
+        from app.modules.chat.tools import get_top_by_metric
+
+        result = await get_top_by_metric(
+            _make_ctx(populated_session),
+            snapshot_date=_SNAPSHOT_DATE,
+            group_by="marke",
+            metric="count",
+            n=3,
+        )
+        assert len(result.data) == 3
+
+    async def test_get_top_by_metric_avg_mileage_age_5_to_10(
+        self, populated_session: AsyncSession
+    ) -> None:
+        """REQ-2 — ``group_by="marke", metric="avg_mileage", age_min=5,
+        age_max=10`` (snapshot=2026-01-01 ⇒ production years 2016..2021)
+        narrows to brands manufactured in that window with ``rida > 0``.
+
+        Active rows in the 2016..2021 window:
+          * BMW X5 (2017, 110000) → BMW
+          * BMW 320 (2020, 80000) → BMW
+          * AUDI A4 (2019, 95000) → AUDI
+          * VOLVO XC60 (2018, 90000) → VOLVO
+
+        Expected: 3 brands (BMW with avg=95000, AUDI=95000, VOLVO=90000).
+        """
+        from app.modules.chat.tools import get_top_by_metric
+
+        result = await get_top_by_metric(
+            _make_ctx(populated_session),
+            snapshot_date=_SNAPSHOT_DATE,
+            group_by="marke",
+            metric="avg_mileage",
+            n=5,
+            age_min=5,
+            age_max=10,
+        )
+        # 3 rows expected (BMW, AUDI, VOLVO).
+        assert len(result.data) == 3
+        brands = {row["marke"] for row in result.data}
+        assert brands == {"BMW", "AUDI", "VOLVO"}
+        # BMW should have avg = (110000 + 80000) / 2 = 95000.
+        bmw_row = next(row for row in result.data if row["marke"] == "BMW")
+        assert bmw_row["value"] == pytest.approx(95000)
+
+    async def test_get_top_by_metric_region_county_branch(
+        self, populated_session: AsyncSession
+    ) -> None:
+        """``group_by="region"`` with no region filter ⇒ county granularity.
+
+        Active fleet by county: KAU=6 (BMW X5, TOYOTA COROLLA, VOLVO XC60,
+        VOLVO V70, LADA SAMARA, RENAULT MEGANE), VIL=4 (BMW 320, AUDI A4,
+        TOYOTA PRIUS, TESLA MODEL3, PEUGEOT 406 = 5; minus AUDI Q5 =
+        deregistered KLA — wait re-counting:
+          VIL active: BMW 320, AUDI A4, TOYOTA PRIUS, TESLA MODEL3,
+                      PEUGEOT 406 = 5
+          KAU active: BMW X5, TOYOTA COROLLA, VOLVO XC60, VOLVO V70,
+                      LADA SAMARA, RENAULT MEGANE = 6
+          KLA active: TESLA MODELY, NISSAN LEAF = 2
+        Total = 13 (matches the ``test_get_count_no_filters_returns_active_total``
+        baseline).
+        """
+        from app.modules.chat.tools import get_top_by_metric
+
+        result = await get_top_by_metric(
+            _make_ctx(populated_session),
+            snapshot_date=_SNAPSHOT_DATE,
+            group_by="region",
+            metric="count",
+            n=10,
+        )
+        assert result.x_key == "region"
+        # Three counties present (KAU, VIL, KLA) on active fleet.
+        regions = {row["region"] for row in result.data}
+        assert regions == {"KAU", "VIL", "KLA"}
+        kau = next(row for row in result.data if row["region"] == "KAU")
+        assert kau["value"] == 6
+
+    async def test_get_top_by_metric_pct_active_relaxes_status_to_all(
+        self,
+        populated_session: AsyncSession,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """``metric="pct_active"`` MUST internally relax ``status`` to
+        ``"all"`` BEFORE building predicates — otherwise the denominator
+        excludes deregistered rows and the result is 100% by definition
+        for every group.
+
+        We assert this by spying on ``_build_generic_filters`` and
+        confirming it's called with ``status="all"`` regardless of the
+        caller's input.
+        """
+        from app.modules.chat import tools as tools_module
+
+        tools_module._reset_generic_tools_cache_for_tests()
+
+        captured_kwargs: list[dict] = []
+        original = tools_module._build_generic_filters
+
+        def _spy(*args, **kwargs):  # type: ignore[no-untyped-def]
+            captured_kwargs.append(dict(kwargs))
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(tools_module, "_build_generic_filters", _spy)
+
+        await tools_module.get_top_by_metric(
+            _make_ctx(populated_session),
+            snapshot_date=_SNAPSHOT_DATE,
+            group_by="marke",
+            metric="pct_active",
+            n=5,
+            status="active",  # caller-supplied default; tool must relax
+        )
+        # The relaxation point: every captured filter call must carry
+        # status="all" so the denominator includes deregistered rows.
+        assert captured_kwargs, "spy never invoked"
+        for kwargs in captured_kwargs:
+            assert kwargs.get("status") == "all", (
+                f"pct_active failed to relax status to 'all'; got {kwargs.get('status')}"
+            )
+
+    async def test_get_top_by_metric_import_rate_denominator_strips_reg_date(
+        self,
+        populated_session: AsyncSession,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """``metric="import_rate"`` MUST build the denominator predicates
+        WITHOUT ``reg_date_*`` (numerator carries them).
+
+        Spies on ``import_rate_denominator`` to inspect the predicates list
+        passed in; confirms no predicate references ``pirm_reg_data_lt``.
+        """
+        import sqlalchemy as sa_ext
+
+        from app.modules.chat import tools as tools_module
+        from app.modules.vehicles import generic_aggregates
+
+        tools_module._reset_generic_tools_cache_for_tests()
+
+        captured_preds: list[list] = []
+        original = generic_aggregates.import_rate_denominator
+
+        async def _spy(*args, **kwargs):  # type: ignore[no-untyped-def]
+            captured_preds.append(list(kwargs.get("predicates_no_dates", [])))
+            return await original(*args, **kwargs)
+
+        monkeypatch.setattr(generic_aggregates, "import_rate_denominator", _spy)
+
+        from datetime import date as _date
+
+        await tools_module.get_top_by_metric(
+            _make_ctx(populated_session),
+            snapshot_date=_SNAPSHOT_DATE,
+            group_by="marke",
+            metric="import_rate",
+            n=5,
+            reg_date_from=_date(2025, 1, 1),
+            reg_date_to=_date(2025, 12, 31),
+        )
+        assert captured_preds, "import_rate_denominator spy never invoked"
+        # Compile every predicate to text and assert NONE mention pirm_reg_data_lt.
+        for preds in captured_preds:
+            for pred in preds:
+                compiled = pred.compile(
+                    dialect=sa_ext.dialects.postgresql.dialect(),
+                    compile_kwargs={"literal_binds": True},
+                )
+                assert "pirm_reg_data_lt" not in str(compiled).lower(), (
+                    f"import_rate denominator predicate leaked reg_date: {compiled}"
+                )
+
+
+# ---------------------------------------------------------------------------
+# get_top_by_metric — cache-hit (REQ-10)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+class TestGetTopByMetricCache:
+    """REQ-10 — repeat call with same args skips the SQL helper."""
+
+    async def test_get_top_by_metric_cache_hit_skips_sql_on_second_call(
+        self,
+        populated_session: AsyncSession,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Calling ``get_top_by_metric`` twice with identical args invokes
+        ``top_by_metric`` exactly once (second call hits the cache)."""
+        from app.modules.chat import tools as tools_module
+        from app.modules.vehicles import generic_aggregates
+
+        tools_module._reset_generic_tools_cache_for_tests()
+
+        call_count = {"n": 0}
+        original = generic_aggregates.top_by_metric
+
+        async def _spy(*args, **kwargs):  # type: ignore[no-untyped-def]
+            call_count["n"] += 1
+            return await original(*args, **kwargs)
+
+        monkeypatch.setattr(generic_aggregates, "top_by_metric", _spy)
+
+        first = await tools_module.get_top_by_metric(
+            _make_ctx(populated_session),
+            snapshot_date=_SNAPSHOT_DATE,
+            group_by="marke",
+            metric="count",
+            n=5,
+        )
+        second = await tools_module.get_top_by_metric(
+            _make_ctx(populated_session),
+            snapshot_date=_SNAPSHOT_DATE,
+            group_by="marke",
+            metric="count",
+            n=5,
+        )
+        # Same payload returned, helper called exactly once.
+        assert first.data == second.data
+        assert call_count["n"] == 1, (
+            f"expected top_by_metric to be invoked exactly once "
+            f"(cache hit on 2nd call); got {call_count['n']}"
+        )
+
+    async def test_get_top_by_metric_cache_miss_on_different_args(
+        self,
+        populated_session: AsyncSession,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Different args ⇒ separate cache key ⇒ helper invoked twice."""
+        from app.modules.chat import tools as tools_module
+        from app.modules.vehicles import generic_aggregates
+
+        tools_module._reset_generic_tools_cache_for_tests()
+
+        call_count = {"n": 0}
+        original = generic_aggregates.top_by_metric
+
+        async def _spy(*args, **kwargs):  # type: ignore[no-untyped-def]
+            call_count["n"] += 1
+            return await original(*args, **kwargs)
+
+        monkeypatch.setattr(generic_aggregates, "top_by_metric", _spy)
+
+        await tools_module.get_top_by_metric(
+            _make_ctx(populated_session),
+            snapshot_date=_SNAPSHOT_DATE,
+            group_by="marke",
+            metric="count",
+            n=5,
+        )
+        await tools_module.get_top_by_metric(
+            _make_ctx(populated_session),
+            snapshot_date=_SNAPSHOT_DATE,
+            group_by="marke",
+            metric="count",
+            n=10,  # different n → different key
+        )
+        assert call_count["n"] == 2
+
+
+# ---------------------------------------------------------------------------
+# Registry — get_top_by_metric is registered alongside the existing 11 tools
+# ---------------------------------------------------------------------------
+
+
+class TestBuildToolsIncludesGetTopByMetric:
+    """``build_tools()`` returns 12 tools after T04.
+
+    (10 narrow + ``get_count`` + ``get_top_by_metric``.)
+    """
+
+    def test_build_tools_returns_twelve_after_t04(self) -> None:
+        from app.modules.chat.tools import build_tools
+
+        tools = build_tools()
+        assert len(tools) == 12, f"expected 12 tools, got {len(tools)}"
+
+    def test_get_top_by_metric_is_registered(self) -> None:
+        from app.modules.chat.tools import build_tools
+
+        names = {tool.name for tool in build_tools()}
+        assert "get_top_by_metric" in names
+
+    def test_get_top_by_metric_docstring_at_least_twenty_chars(self) -> None:
+        """LLM-load-bearing — the tool docstring is the model's only signal."""
+        from app.modules.chat.tools import build_tools
+
+        for tool in build_tools():
+            if tool.name == "get_top_by_metric":
+                doc = tool.function.__doc__
+                assert doc is not None
+                assert len(doc.strip()) >= 20
+                return
+        pytest.fail("get_top_by_metric tool not in build_tools()")

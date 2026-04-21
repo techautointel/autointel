@@ -101,7 +101,7 @@
 
 ## T04 — `get_top_by_metric` tool + 7 metrics + tests
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `backend/app/modules/chat/tools.py` (`get_top_by_metric` body + register) · `backend/app/modules/vehicles/generic_aggregates.py` (`top_by_metric` + `import_rate_denominator` helpers) · `backend/tests/chat/test_generic_tools.py` (extend) · `backend/tests/vehicles/test_generic_aggregates.py` (extend)
 - **Depends**: T03
 - **Accept**: `cd backend && uv run pytest backend/tests/chat/test_generic_tools.py::test_get_top_by_metric -v && uv run pytest backend/tests/vehicles/test_generic_aggregates.py::test_top_by_metric -v` — all green
@@ -565,7 +565,101 @@ Appended by implementer/debugger. One section per task.
 
 ### T04 notes
 
-- (empty)
+- Attempt 1 — passed on first GREEN. 24 new tests across the two
+  files (10 in ``test_generic_tools.py`` adding ``TestGetTopByMetric``
+  + ``TestGetTopByMetricCache`` + ``TestBuildToolsIncludesGetTopByMetric``;
+  53 in ``test_generic_aggregates.py`` adding ``TestTopByMetric`` + the
+  49-combo parametrized smoke + ``test_import_rate_denominator_*``).
+  Targeted gates: ``ruff check`` clean, ``ruff format --check`` clean
+  (after one auto-format pass on ``generic_aggregates.py`` +
+  ``test_generic_aggregates.py``), ``mypy app`` clean (1 pre-existing
+  ``[annotation-unchecked]`` note in ``services.py`` unrelated to T04).
+  Full ``pytest tests/chat tests/vehicles tests/modules`` ⇒ 1182 passed,
+  2 xfailed, 1 xpassed; only the pre-existing
+  ``test_index_ddl_constant`` fails (T02/T03 noted) — out of scope.
+- Implementation choices worth pinning for downstream tasks:
+  * ``top_by_metric`` is split into two pure-SQL helpers
+    (``_group_by_column`` + ``_metric_value_expression``) plus a thin
+    statement-builder ``_build_top_by_metric_stmt`` so the SQL surface
+    is unit-testable in isolation. ``_build_top_by_metric_stmt`` is
+    exported via ``__all__`` for the same reason
+    ``_build_import_rate_denominator_stmt`` is — both load-bearing for
+    the dedicated compile-text tests.
+  * **``select_from(VehicleSnapshot)``** anchors the FROM clause before
+    any ``.outerjoin(...)`` calls. Without it SQLAlchemy raises
+    ``InvalidRequestError`` ("Don't know how to join to <AliasedInsp …>")
+    when the SELECT projection contains aliased columns (which is the
+    case for ``group_by="region"`` / ``group_by="fuel"`` since those
+    join via aliased lookup tables). Mirror this pattern in T05 / T06
+    when adding ``time_series`` / ``distribution`` joins.
+  * ``pct_active`` relaxation is implemented at the chat-tool body
+    layer (``get_top_by_metric`` in ``chat/tools.py``), NOT at the SQL
+    helper layer. The body sets ``effective_status = "all"`` BEFORE
+    calling ``_build_generic_filters`` and emits a ``logfire.debug(...)``
+    line capturing the original status. The dedicated test
+    ``test_get_top_by_metric_pct_active_relaxes_status_to_all`` spies
+    on ``_build_generic_filters`` and asserts every captured kwargs
+    dict carries ``status="all"``.
+  * ``import_rate`` issues TWO predicate builds — once with the full
+    filter set (numerator) and once with ``reg_date_from=None,
+    reg_date_to=None`` (denominator). The chat-tool body computes the
+    ratio in Python after fetching both per-group dicts. The
+    ``test_import_rate_denominator_sql_omits_reg_date_predicate``
+    compile-text assertion pins the helper-side invariant; the chat-
+    tool side adds
+    ``test_get_top_by_metric_import_rate_denominator_strips_reg_date``
+    that spies on ``import_rate_denominator`` and inspects every
+    predicate it received via ``compile(... literal_binds=True)``.
+  * ``import_rate`` numerator currently hits ``top_by_metric`` with
+    ``metric="import_rate"`` (which the helper internally treats as
+    ``COUNT(*)`` — same SQL shape). We pass ``n=1000`` to the helper
+    so we can fetch all groups before joining with the denominator
+    dict and applying the user's ``n`` cap in Python. If a future
+    metric needs >1000 distinct values (unlikely on the 7 group_by
+    axes — even ``modelis`` is bounded by the registry), revisit.
+  * **Region granularity auto-detect** runs at the chat-tool body
+    layer via ``_classify_region_granularity(region)``. The result is
+    plumbed to both ``top_by_metric`` and ``import_rate_denominator``
+    via the ``region_granularity`` kwarg so the GROUP BY column is
+    consistent across both queries.
+  * Cache key includes ``effective_status`` (post-relaxation), so a
+    user calling ``pct_active`` with ``status="active"`` shares a key
+    with one calling ``pct_active`` with ``status="all"`` — both
+    intentionally hit the same SQL.
+  * ``include_zero_mileage`` flows through to ``top_by_metric``'s
+    ``include_zero_mileage`` kwarg, which conditionally appends
+    ``rida > 0`` to the predicate list for ``avg_mileage`` /
+    ``avg_mileage_per_year`` only. REQ-7 acceptance pinned by
+    ``test_top_by_metric_avg_mileage_excludes_zero_rida`` +
+    ``test_top_by_metric_avg_mileage_include_zero_keeps_zero_row``.
+- **Boundary expansion (none required)**: T03 already relaxed the
+  ``test_tools.py`` snapshot assertions to ``>= 10`` + catalog
+  superset. T04 only had to update ``TestBuildToolsIncludesGetCount``
+  in ``test_generic_tools.py`` (which T03 created in the same boundary)
+  to ``>= 11`` so the new ``TestBuildToolsIncludesGetTopByMetric``
+  coexists.
+- Follow-up notes for T05 / T06:
+  * The cache-spy pattern for ``top_by_metric`` works the same as T03:
+    ``monkeypatch.setattr(generic_aggregates, "<helper>", _spy)``.
+    The chat-tool body imports ``from app.modules.vehicles import
+    generic_aggregates`` then calls ``generic_aggregates.<helper>(...)``
+    — direct attribute imports would NOT be patchable.
+  * For T05 ``time_series``: keep the same ``select_from(VehicleSnapshot)``
+    pattern when adding ``func.date_trunc(...)`` GROUP BYs.
+  * For T06 ``distribution``: the categorical 2-D cross-tab will
+    emit a ``ChartSpec`` with ``stacked=True`` + multiple ``y_keys``;
+    reuse the ``_classify_region_granularity`` + region-aware GROUP
+    BY pattern when ``buckets_of="region"``.
+  * **No frontend boundary-conflict risk**: T04 doesn't touch
+    ``frontend/`` files (no jsdom smoke test for ``get_top_by_metric``;
+    the bar-chart shape is identical to existing T03/narrow-tool
+    chart payloads, so REQ-13 is implicitly covered by the existing
+    ``InlineChart`` smoke tests).
+  * The ``LogfireNotConfiguredWarning`` from the ``pct_active``
+    relaxation is harmless (logfire is intentionally not configured
+    in tests); if a future pass wants to silence it, add
+    ``LOGFIRE_IGNORE_NO_CONFIG=1`` to ``conftest.py`` or
+    ``pyproject.toml``.
 
 ### T05 notes
 

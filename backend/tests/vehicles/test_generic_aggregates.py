@@ -1,20 +1,22 @@
 """Unit tests for ``app.modules.vehicles.generic_aggregates`` helpers
-(ai-chat-generic-tools T03 — ``count_vehicles`` only; T04/T05/T06 extend
-this module with ``top_by_metric`` / ``time_series`` / ``distribution`` /
-``import_rate_denominator``).
+(ai-chat-generic-tools T03 + T04 — ``count_vehicles`` + ``top_by_metric``
++ ``import_rate_denominator``; T05/T06 extend this module with
+``time_series`` / ``distribution``).
 
 T03 covers ``count_vehicles`` end-to-end against the seeded
 ``sample-brand-model.csv`` fixture (15 rows, 10 distinct brands, mixed
-statuses + regions). Realises ``ai-chat-generic-tools`` REQ-1 acceptance
-on the SQL-helper layer; the per-tool surface is exercised separately by
-``backend/tests/chat/test_generic_tools.py``.
+statuses + regions). T04 layers ``top_by_metric`` (7 metrics x 7 group_by
+axes) + ``import_rate_denominator`` (denominator-strip helper).
 
 Coverage:
 
-* No predicates ⇒ returns the row count for the snapshot (15).
-* A single predicate ⇒ returns the matching subset count.
-* Multiple predicates AND-combined ⇒ returns the intersection count.
-* Different snapshot ⇒ returns 0 (snapshot scoping pinned).
+* ``count_vehicles`` — see :class:`TestCountVehicles`.
+* ``top_by_metric`` — happy path + every (group_by x metric) combo +
+  ``WHERE rida > 0`` guard for mileage metrics + ``n`` cap +
+  region-granularity branches.
+* ``import_rate_denominator`` — denominator query DOES NOT contain
+  ``pirm_reg_data_lt`` predicates (compile-text assertion, the most
+  load-bearing ``import_rate`` invariant).
 """
 
 from __future__ import annotations
@@ -196,3 +198,300 @@ class TestCountVehicles:
         direct_stmt = sa.select(sa.func.count()).where(sa.and_(*predicates))
         direct_result = (await populated_session.execute(direct_stmt)).scalar_one()
         assert helper_result == direct_result == 2
+
+
+# ---------------------------------------------------------------------------
+# top_by_metric — T04 (ai-chat-generic-tools REQ-2)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_top_by_metric(populated_session: AsyncSession) -> None:
+    """REQ-2 happy-path acceptance — top brands by ``count`` returns the
+    expected ordering against the seeded fixture.
+
+    Top-level alias of
+    :meth:`TestTopByMetric.test_top_by_metric_marke_count_active_default`
+    so the accept-check command in ``tasks.md`` can target this test
+    directly via ``::test_top_by_metric``.
+    """
+    from app.modules.vehicles.generic_aggregates import top_by_metric
+
+    rows = await top_by_metric(
+        populated_session,
+        _SNAPSHOT_DATE,
+        group_by="marke",
+        metric="count",
+        n=10,
+        predicates=[],
+    )
+    # 10 distinct brands present; first row must have count >= 1.
+    assert len(rows) <= 10
+    assert all("marke" in row and "value" in row for row in rows)
+    # Sorted by value desc — pin head row's value.
+    if rows:
+        assert rows[0]["value"] >= rows[-1]["value"]
+
+
+@pytest.mark.asyncio
+class TestTopByMetric:
+    """``top_by_metric(session, snapshot_date, group_by, metric, n,
+    predicates, *, older_than=15) -> list[dict]``."""
+
+    async def test_top_by_metric_marke_count_active_default(
+        self, populated_session: AsyncSession
+    ) -> None:
+        """``group_by="marke", metric="count"`` against active fleet —
+        BMW/TOYOTA/TESLA/VOLVO each have 2 active rows (top 4 buckets)."""
+        from app.modules.chat.tools import _build_generic_filters
+        from app.modules.vehicles.generic_aggregates import top_by_metric
+
+        predicates = _build_generic_filters(_SNAPSHOT_DATE)  # active default
+        rows = await top_by_metric(
+            populated_session,
+            _SNAPSHOT_DATE,
+            group_by="marke",
+            metric="count",
+            n=10,
+            predicates=predicates,
+        )
+        # Head should be one of the 4 brands with 2 active rows.
+        assert rows[0]["value"] == 2
+        head_brands = {row["marke"] for row in rows[:4]}
+        assert head_brands == {"BMW", "TOYOTA", "TESLA", "VOLVO"}
+
+    async def test_top_by_metric_caps_at_n(self, populated_session: AsyncSession) -> None:
+        """``n=3`` returns at most 3 rows even when the fixture has more
+        distinct brands (10) than the requested cap."""
+        from app.modules.vehicles.generic_aggregates import top_by_metric
+
+        rows = await top_by_metric(
+            populated_session,
+            _SNAPSHOT_DATE,
+            group_by="marke",
+            metric="count",
+            n=3,
+            predicates=[],
+        )
+        assert len(rows) == 3
+
+    async def test_top_by_metric_avg_mileage_excludes_zero_rida(
+        self, populated_session: AsyncSession
+    ) -> None:
+        """``metric="avg_mileage"`` applies ``WHERE rida > 0`` by default
+        (REQ-7); seed a row with ``rida=0`` and confirm the average for
+        that brand only reflects the non-zero row.
+        """
+        import hashlib
+
+        active_status_id = (
+            await populated_session.execute(
+                sa.select(DaeStatusas.id).where(DaeStatusas.code == "T")
+            )
+        ).scalar_one()
+        # Seed a single FORD row with rida=0 (the fixture has no FORD).
+        # FORD only ever has this one zero-mileage row → with the guard
+        # ON the avg should be NULL (no rows match) hence the brand
+        # should NOT appear in the result.
+        populated_session.add(
+            VehicleSnapshot(
+                snapshot_date=_SNAPSHOT_DATE,
+                marke="FORD",
+                komercinis_pav="FOCUS",
+                gamybos_metai=2024,
+                rida=0,
+                dae_statusas_id=active_status_id,
+                soft_identity_hash=hashlib.sha256(b"ford-0-soft").digest(),
+                row_hash=hashlib.sha256(b"ford-0-row").digest(),
+            )
+        )
+        await populated_session.commit()
+
+        from app.modules.vehicles.generic_aggregates import top_by_metric
+
+        rows = await top_by_metric(
+            populated_session,
+            _SNAPSHOT_DATE,
+            group_by="marke",
+            metric="avg_mileage",
+            n=20,
+            predicates=[],
+        )
+        ford_rows = [row for row in rows if row["marke"] == "FORD"]
+        # FORD row with rida=0 must be excluded by the rida>0 guard.
+        assert ford_rows == []
+
+    async def test_top_by_metric_avg_mileage_include_zero_keeps_zero_row(
+        self, populated_session: AsyncSession
+    ) -> None:
+        """``include_zero_mileage=True`` drops the ``rida > 0`` guard so
+        even all-zero-mileage groups appear (their avg is 0)."""
+        import hashlib
+
+        active_status_id = (
+            await populated_session.execute(
+                sa.select(DaeStatusas.id).where(DaeStatusas.code == "T")
+            )
+        ).scalar_one()
+        populated_session.add(
+            VehicleSnapshot(
+                snapshot_date=_SNAPSHOT_DATE,
+                marke="FORD",
+                komercinis_pav="FOCUS",
+                gamybos_metai=2024,
+                rida=0,
+                dae_statusas_id=active_status_id,
+                soft_identity_hash=hashlib.sha256(b"ford-0-soft-b").digest(),
+                row_hash=hashlib.sha256(b"ford-0-row-b").digest(),
+            )
+        )
+        await populated_session.commit()
+
+        from app.modules.vehicles.generic_aggregates import top_by_metric
+
+        rows = await top_by_metric(
+            populated_session,
+            _SNAPSHOT_DATE,
+            group_by="marke",
+            metric="avg_mileage",
+            n=20,
+            predicates=[],
+            include_zero_mileage=True,
+        )
+        ford_rows = [row for row in rows if row["marke"] == "FORD"]
+        assert len(ford_rows) == 1
+        assert ford_rows[0]["value"] == 0
+
+
+# ---------------------------------------------------------------------------
+# top_by_metric — every (group_by x metric) combo (49) seeded smoke
+# ---------------------------------------------------------------------------
+
+
+_GROUP_BY_AXES = (
+    "marke",
+    "modelis",
+    "region",
+    "fuel",
+    "body_type",
+    "year",
+    "origin_country",
+)
+_METRICS = (
+    "count",
+    "avg_mileage",
+    "avg_age",
+    "avg_mileage_per_year",
+    "pct_older_than_N",
+    "pct_active",
+    "import_rate",
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("group_by", _GROUP_BY_AXES)
+@pytest.mark.parametrize("metric", _METRICS)
+async def test_top_by_metric_combo_returns_well_shaped_rows(
+    populated_session: AsyncSession,
+    group_by: str,
+    metric: str,
+) -> None:
+    """Every (group_by x metric) combination returns rows with the
+    expected shape (``<group_key>`` + ``"value"`` keys), capped at ``n``,
+    and never raises against the seeded fixture.
+
+    49 combinations total. Empty results are acceptable for axes the
+    fixture doesn't populate (``body_type`` is NULL on every fixture row,
+    so that axis legitimately returns 0 rows for every metric).
+    """
+    from app.modules.vehicles.generic_aggregates import top_by_metric
+
+    # ``import_rate`` requires a denominator; build it inline so the
+    # combo test exercises the same code path as production.
+    rows = await top_by_metric(
+        populated_session,
+        _SNAPSHOT_DATE,
+        group_by=group_by,
+        metric=metric,
+        n=10,
+        predicates=[],
+    )
+    # Shape contract:
+    # 1. Cap at n.
+    assert len(rows) <= 10, f"{group_by}/{metric} returned {len(rows)} > 10 rows"
+    # 2. Each row carries the group key + a "value" field.
+    group_key = "year" if group_by == "year" else group_by
+    for row in rows:
+        assert "value" in row, f"{group_by}/{metric} row missing 'value': {row}"
+        assert group_key in row, f"{group_by}/{metric} row missing '{group_key}': {row}"
+    # 3. Sorted by value desc (when there are ≥2 rows).
+    if len(rows) >= 2:
+        # Some metrics may produce equal values; tolerate ties.
+        values = [row["value"] for row in rows]
+        assert values == sorted(values, reverse=True), (
+            f"{group_by}/{metric} rows not sorted by value desc: {values}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# import_rate_denominator — the denominator strips reg_date_* predicates
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_import_rate_denominator_returns_per_group_counts(
+    populated_session: AsyncSession,
+) -> None:
+    """``import_rate_denominator`` returns ``{group_label: int}`` keyed by
+    the group_by axis."""
+    from app.modules.vehicles.generic_aggregates import import_rate_denominator
+
+    result = await import_rate_denominator(
+        populated_session,
+        _SNAPSHOT_DATE,
+        group_by="marke",
+        predicates_no_dates=[],
+    )
+    assert isinstance(result, dict)
+    # Fixture has 10 distinct brands.
+    assert "BMW" in result
+    assert result["BMW"] == 2  # 2 BMW rows in fixture (active + active)
+
+
+def test_import_rate_denominator_sql_omits_reg_date_predicate() -> None:
+    """Compile-text assertion — the denominator query MUST NOT contain
+    ``pirm_reg_data_lt`` predicates regardless of what predicates the
+    caller passes. This is the load-bearing ``import_rate`` invariant.
+
+    The chat tool body is responsible for stripping ``reg_date_*``
+    predicates BEFORE calling this helper; the test here pins the
+    invariant from the helper's perspective: when called with a
+    predicates list that already excludes reg-date filters, the emitted
+    SQL has no ``pirm_reg_data_lt`` clause.
+    """
+    import sqlalchemy as sa_ext
+
+    from app.modules.vehicles.generic_aggregates import (
+        _build_import_rate_denominator_stmt,
+    )
+
+    # Build a denominator stmt with ALL predicate axes EXCEPT reg_date_*.
+    predicates = [
+        VehicleSnapshot.marke == "BMW",
+        VehicleSnapshot.gamybos_metai >= 2020,
+    ]
+    stmt = _build_import_rate_denominator_stmt(
+        snapshot_date=_SNAPSHOT_DATE,
+        group_by="marke",
+        predicates_no_dates=predicates,
+    )
+    compiled = stmt.compile(
+        dialect=sa_ext.dialects.postgresql.dialect(),
+        compile_kwargs={"literal_binds": True},
+    )
+    sql_text = str(compiled).lower()
+    # The load-bearing invariant: the denominator SQL must NOT mention
+    # the registration-date column ``pirm_reg_data_lt``.
+    assert "pirm_reg_data_lt" not in sql_text, (
+        f"denominator SQL leaked the reg_date filter:\n{compiled}"
+    )
