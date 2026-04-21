@@ -13,7 +13,7 @@
 
 ## T01 — Layout collapse to single-column VStack (REQ-1)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/routes/_layout/age-mileage.tsx`
   - `frontend/src/routes/_layout/-age-mileage-flow.test.tsx`

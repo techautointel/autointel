@@ -491,6 +491,64 @@ describe("Age & Mileage integration flow — T16", () => {
 
     // No error alert (REQ-12): the error branch is not active.
     expect(screen.queryByText("Failed to load age and mileage data.")).toBeNull()
+
+    // ---- polish-age-mileage REQ-1 (single-column VStack, no SimpleGrid) ----
+    // No SimpleGrid wrapper between the `widgets-grid` container and any of
+    // the 5 chart widgets. Checks every ancestor of each chart widget up to
+    // (and excluding) `widgets-grid` itself: none may have computed
+    // `display: grid` (that signature would indicate a Chakra SimpleGrid
+    // wrapper sneaking back in). The age×mileage matrix is allowed to use
+    // CSS grid internally — that lives BELOW its `data-testid` so it is
+    // outside the walked path.
+    const widgetsGrid = await screen.findByTestId("widgets-grid")
+    const widgetIdsToCheckAncestry = [
+      "prod-year-chart",
+      "first-lt-reg-chart",
+      "mileage-chart",
+      "body-type-chart",
+      "avg-mileage-line",
+      "age-mileage-matrix",
+      "high-mileage-segments-table",
+    ] as const
+    for (const id of widgetIdsToCheckAncestry) {
+      const widget = screen.getByTestId(id)
+      let cur: HTMLElement | null = widget.parentElement
+      while (cur && cur !== widgetsGrid) {
+        expect(window.getComputedStyle(cur).display).not.toBe("grid")
+        cur = cur.parentElement
+      }
+    }
+
+    // ---- polish-age-mileage REQ-7 (vertical order of all 7 widgets) ----
+    // The widgets render in a strict top-to-bottom order: production-year
+    // → first-LT-reg-year → mileage → body-type → avg-mileage-line →
+    // age×mileage matrix → high-mileage-segments table.
+    const orderedTestIds = [
+      "prod-year-chart",
+      "first-lt-reg-chart",
+      "mileage-chart",
+      "body-type-chart",
+      "avg-mileage-line",
+      "age-mileage-matrix",
+      "high-mileage-segments-table",
+    ] as const
+    const widgetEls = orderedTestIds.map((id) => screen.getByTestId(id))
+    for (let i = 0; i < widgetEls.length - 1; i++) {
+      const a = widgetEls[i]
+      const b = widgetEls[i + 1]
+      // Node.compareDocumentPosition: 4 = b follows a in document order.
+      expect(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    }
+
+    // ---- polish-age-mileage REQ-4 + REQ-5 (high-mileage table copy) ----
+    expect(
+      screen.getByText("Most common high-mileage models (RIDA > 200,000 km)"),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        /Top 20 \(make, model\) combinations by count.*parts-trader segment identification\./,
+      ),
+    ).toBeInTheDocument()
   })
 
   it("renders the byte-exact empty-state copy and DOES NOT issue any /stats/* requests when /snapshots/latest returns 404", async () => {

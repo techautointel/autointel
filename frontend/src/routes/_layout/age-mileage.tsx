@@ -33,7 +33,6 @@ import {
   Container,
   Heading,
   HStack,
-  SimpleGrid,
   Spinner,
   Text,
   VStack,
@@ -209,13 +208,11 @@ export function AgeMileagePage() {
         </Heading>
 
         <VStack data-testid="widgets-grid" align="stretch" gap={4}>
-          <SimpleGrid columns={{ base: 1, lg: 2 }} gap={4}>
-            <ProductionYearChart data={productionYearData} />
-            <FirstLtRegYearChart data={firstLtRegYearData} />
-            <MileageChart data={byMileageData} />
-            <BodyTypeChart data={byBodyTypeData} />
-            <AvgMileageByAgeLine data={avgMileageByAgeData} />
-          </SimpleGrid>
+          <ProductionYearChart data={productionYearData} />
+          <FirstLtRegYearChart data={firstLtRegYearData} />
+          <MileageChart data={byMileageData} />
+          <BodyTypeChart data={byBodyTypeData} />
+          <AvgMileageByAgeLine data={avgMileageByAgeData} />
           <AgeMileageMatrix data={ageMileageMatrixData} />
           <HighMileageSegmentsTable data={highMileageSegmentsData} />
         </VStack>
