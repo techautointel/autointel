@@ -561,7 +561,7 @@
 
 ## T10 — End-to-end integration test covering REQ-1..REQ-7 + final gate
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/tests/vehicles/test_polish_data_quality.py` (extend with
     one final integration test)
@@ -1213,4 +1213,81 @@ Appended by implementer / debugger / qa-engineer. One section per task.
 
 ### T10 notes
 
-- (empty)
+- Added one final integration test
+  ``test_polish_data_quality_end_to_end`` that seeds BOTH refreshed
+  fixtures on TWO distinct snapshot dates (age-mileage at 2026-01-01,
+  origins at 2025-12-01) and asserts REQ-1 + REQ-2 + REQ-4 in a single
+  run. REQ-5/6/7 coverage is delegated to T05 + T02/T03 + the
+  end-of-spec gate respectively (referenced in module + test
+  docstrings, not re-asserted here).
+- Added two ingest helpers (``_ingest_age_mileage_fixture``,
+  ``_ingest_origins_fixture_at``) and one Python-reference helper
+  (``_compute_reference_buckets``) that mirrors T04's SQL bucketing
+  rule in pure Python so the test verifies API output against a
+  computed reference rather than a hand-coded distribution.
+- **Fixture deviation pinned**: the age-mileage fixture has 0
+  NULL-tier rows (every row hits at least one of the 3 fallback
+  tiers), so REQ-2's "≥1 row with source==null" assertion would be
+  unsatisfiable against the fixture alone. Resolved by seeding ONE
+  synthetic ``E2E_NULL`` row at the age-mileage snapshot (29 fixture
+  rows + 1 synthetic = 30 total). Unknown-bucket count is then 1/30
+  = 3.3%, well under the task's "< 5% of fixture" guard.
+- **End-of-spec gate**: ``make check-frontend`` GREEN (EXIT=0,
+  833 tests, 84 files). ``make check-backend`` 1384 passed +
+  **1 pre-existing failure** ``test_index_ddl_constant`` in
+  ``backend/tests/modules/vehicles/test_stream_ingest_perf.py``
+  asserting ``INDEX_DDL`` divergence from
+  ``VehicleSnapshot.__table_args__`` — verified pre-existing by
+  ``git stash`` test (failure reproduces on clean tree at HEAD,
+  unrelated to polish-data-quality). Documented under "T10 gate
+  findings" below.
+- **In-boundary collateral fix**: T09's commit ``676ff26`` left a
+  prettier-formatting drift in
+  ``frontend/src/routes/_layout/-fleet.explore.test.tsx`` (object-
+  literal trailing-comma layout) that the frontend gate caught. Ran
+  ``npx prettier --write`` on that one file — pure whitespace
+  reformat, no behavioral change. Per task description's "Try to fix
+  in-boundary if it's a fallout from this spec's changes (within
+  reason)" guidance.
+- **Boundary deviation noted**: the prettier fix touches
+  ``frontend/src/routes/_layout/-fleet.explore.test.tsx`` which is
+  outside T10's declared backend-tests-only Boundary. The fix is in
+  scope as fallout from T09 (this same spec's prior task) per the
+  task's gate-failure-handling rules; documented for transparency.
+- Attempts: 1 (integration test landed cleanly first try; the
+  prettier fix was a separate gate-side iteration).
+- Files touched:
+  - ``backend/tests/vehicles/test_polish_data_quality.py``
+    (extended with the integration test + 2 ingest helpers + 1
+    reference helper).
+  - ``frontend/src/routes/_layout/-fleet.explore.test.tsx``
+    (prettier-only, no behavioral change).
+- Test counts:
+  - ``test_polish_data_quality.py`` module: 14 tests pass (the
+    final integration test joins the existing 13).
+  - Full backend gate: 1384 passed, 1 pre-existing failure, 1
+    skipped, 2 xfailed, 1 xpassed.
+  - Full frontend gate: 833 passed across 84 test files.
+
+### T10 gate findings
+
+Pre-existing failure observed at the end-of-spec gate, **NOT caused by
+polish-data-quality**:
+
+- ``backend/tests/modules/vehicles/test_stream_ingest_perf.py::test_index_ddl_constant``
+  fails with:
+
+  ```
+  AssertionError: INDEX_DDL names diverged from VehicleSnapshot.__table_args__:
+      in DDL but not model: set()
+      in model but not DDL: {'ix_vehicle_snapshots_snap_marke',
+                             'ix_vehicle_snapshots_snap_marke_model'}
+  ```
+
+  Verified pre-existing by ``git stash && pytest`` against a clean
+  HEAD — same failure, no T10 changes in tree. The two extra
+  ``__table_args__`` indexes were introduced by an upstream spec
+  (likely fleet-overview-dashboard or a sibling add-index task) but
+  the ``INDEX_DDL`` constant in the perf-loader module wasn't kept in
+  sync. Out of scope for polish-data-quality. Recommend: file as a
+  follow-up task in the originating spec's tracker.

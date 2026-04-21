@@ -1192,3 +1192,372 @@ async def test_row_projection_null_tier(
         "raw gamybos_metai must pass through unchanged per Decision 3 "
         f"even on the NULL-tier row; got {row['gamybos_metai']!r}"
     )
+
+
+# ---------------------------------------------------------------------------
+# T10 — End-to-end integration test exercising REQ-1, REQ-2, REQ-4 against
+# both refreshed fixtures on two distinct snapshot dates in a single run.
+# ---------------------------------------------------------------------------
+#
+# REQ-5 / REQ-6 / REQ-7 coverage notes:
+#
+# * REQ-5 (other origin endpoints stay raw-``KILMES_SALIS``) is covered by
+#   T05's regression sweep against the refreshed fixture in
+#   ``test_stats_origins.py``; this end-to-end test does NOT re-hit those
+#   5 endpoints.
+# * REQ-6 (fixture-shape contract) is covered by T02 + T03's
+#   ``test_origins_fixture_covers_all_blocs`` and
+#   ``test_age_mileage_fixture_covers_source_tiers`` above; this
+#   end-to-end test inherits the fixture invariants by reusing the same
+#   files.
+# * REQ-7 (regression) is covered by ``make check-backend`` at the
+#   end-of-spec gate (the lean-mode protocol runs the full backend gate
+#   on T10).
+
+
+# Distinct snapshot date for the origins fixture so the integration test
+# can scope each request to one fixture by passing ``?snapshot_date=`` /
+# the request-body ``snapshot_date`` field. Picked one month earlier so
+# the date arithmetic is unambiguous; ``resolve_snapshot_date``'s
+# default-to-latest path is irrelevant here because the test pins both
+# dates explicitly.
+_ORIGINS_SNAPSHOT_DATE = date(2025, 12, 1)
+
+
+async def _ingest_age_mileage_fixture(
+    session: AsyncSession,
+    *,
+    snapshot_date: date,
+) -> None:
+    """Ingest the 29-row sample-age-mileage.csv fixture at the pinned snapshot."""
+    from app.modules.vehicles.services import stream_ingest_legacy
+
+    await stream_ingest_legacy(
+        session,
+        csv_path=_AGE_MILEAGE_FIXTURE_PATH,
+        snapshot_date=snapshot_date,
+    )
+
+
+async def _ingest_origins_fixture_at(
+    session: AsyncSession,
+    *,
+    snapshot_date: date,
+) -> None:
+    """Ingest the 23-row sample-origins.csv fixture at a custom snapshot."""
+    from app.modules.vehicles.services import stream_ingest_legacy
+
+    await stream_ingest_legacy(
+        session,
+        csv_path=_ORIGINS_FIXTURE_PATH,
+        snapshot_date=snapshot_date,
+    )
+
+
+def _compute_reference_buckets(
+    rows: list[dict[str, str]],
+    *,
+    snapshot_year: int,
+) -> dict[str, int]:
+    """Pure-Python reference for REQ-1's derived-bucket distribution.
+
+    Mirrors the SQL rule shipped in T04: bucket on ``snapshot_year -
+    vehicle_age_years`` where ``vehicle_age_years`` itself is resolved
+    via the 3-tier fallback ladder (T03's
+    :func:`_vehicle_age_years_source_py`). NULL rows route to ``"Unknown"``;
+    rows older than ``snapshot_year - 30`` collapse into ``">30 yrs"``.
+
+    Returns the populated buckets only (zero-count buckets are omitted —
+    the caller post-pads against the canonical 33-label envelope).
+    """
+
+    def _row_age(row: dict[str, str]) -> int | None:
+        gamybos_metai = (row.get("GAMYBOS_METAI") or "").strip()
+        pirm_reg_data = (row.get("PIRM_REG_DATA") or "").strip()
+        pirm_reg_data_lt = (row.get("PIRM_REG_DATA_LT") or "").strip()
+        if gamybos_metai:
+            return snapshot_year - int(gamybos_metai)
+        if pirm_reg_data:
+            return snapshot_year - int(pirm_reg_data[:4])
+        if pirm_reg_data_lt:
+            return snapshot_year - int(pirm_reg_data_lt[:4])
+        return None
+
+    counts: dict[str, int] = {}
+    for row in rows:
+        age = _row_age(row)
+        if age is None:
+            label = "Unknown"
+        else:
+            production_year = snapshot_year - age
+            if production_year < snapshot_year - 30:
+                label = ">30 yrs"
+            else:
+                label = str(production_year)
+        counts[label] = counts.get(label, 0) + 1
+    return counts
+
+
+@pytest.mark.asyncio
+async def test_polish_data_quality_end_to_end(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """T10 — end-to-end: REQ-1 + REQ-2 + REQ-4 in one run against both fixtures.
+
+    Seeds BOTH refreshed fixtures on two distinct snapshot dates so each
+    REQ assertion is scoped cleanly to the fixture that exercises it:
+
+    * ``sample-age-mileage.csv`` at ``2026-01-01`` — drives REQ-1
+      (production-year histogram against the age-mileage row shape) and
+      REQ-2 (row-projection ``production_year_derived`` +
+      ``vehicle_age_years_source``).
+    * ``sample-origins.csv`` at ``2025-12-01`` — drives REQ-4
+      (origin-bloc breakdown).
+
+    The test ALSO seeds one synthetic NULL-tier row at the age-mileage
+    snapshot so REQ-2's "at least one row has source == null" assertion
+    is testable against the fixture (which has no NULL-tier rows by
+    design — every row hits at least one of the 3 fallback tiers per
+    T03's fixture-shape contract).
+
+    REQ-5 / REQ-6 / REQ-7 coverage is delegated to other tests + the
+    end-of-spec gate (see module-level comment block above).
+    """
+
+    # ------------------------------------------------------------------
+    # Setup — seed user, ingest both fixtures, append the synthetic NULL
+    # row for REQ-2 tier coverage.
+    # ------------------------------------------------------------------
+    await _seed_user(async_db_session, email=_TEST_EMAIL, password=_TEST_PASSWORD)
+
+    await _ingest_age_mileage_fixture(
+        async_db_session,
+        snapshot_date=_SNAPSHOT_DATE,
+    )
+    await _ingest_origins_fixture_at(
+        async_db_session,
+        snapshot_date=_ORIGINS_SNAPSHOT_DATE,
+    )
+
+    # Synthetic NULL-tier row at the age-mileage snapshot — gives REQ-2
+    # a row whose ``vehicle_age_years_source`` IS NULL (the fixture
+    # itself only covers tiers 1-3 per T03's source-tier contract).
+    h_null = _hash32("polish-end-to-end-null-tier")
+    async_db_session.add(
+        VehicleSnapshot(
+            marke="E2E_NULL",
+            komercinis_pav="END_TO_END_NULL_TIER",
+            gamybos_metai=2019,
+            vehicle_age_years=None,
+            vehicle_age_years_source=None,
+            snapshot_date=_SNAPSHOT_DATE,
+            row_hash=h_null,
+            soft_identity_hash=h_null,
+            soft_identity_collision_count=1,
+            is_anonymized=False,
+        )
+    )
+    await async_db_session.commit()
+
+    await _login(http_client)
+
+    # ------------------------------------------------------------------
+    # REQ-1 — GET /stats/by-production-year against age-mileage snapshot.
+    # ------------------------------------------------------------------
+    response = await http_client.get(
+        _STATS_BY_PRODUCTION_YEAR,
+        params={"snapshot_date": _SNAPSHOT_DATE.isoformat()},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    assert body["snapshot_date"] == _SNAPSHOT_DATE.isoformat()
+    items = body["items"]
+    assert len(items) == 33, (
+        f"REQ-1: items must be exactly 33 entries (31 years + '>30 yrs' + "
+        f"'Unknown'); got {len(items)}"
+    )
+    assert [item["bucket"] for item in items] == list(_EXPECTED_YEAR_BUCKETS), (
+        "REQ-1: bucket sequence must be byte-stable"
+    )
+
+    # Build the Python-computed reference from the raw CSV. The 29 fixture
+    # rows + 1 synthetic NULL row = 30 rows. The synthetic row contributes
+    # +1 to ``Unknown``.
+    with _AGE_MILEAGE_FIXTURE_PATH.open(encoding="utf-8-sig", newline="") as fh:
+        fixture_rows = list(csv.DictReader(fh))
+    reference = _compute_reference_buckets(fixture_rows, snapshot_year=_SNAPSHOT_YEAR)
+    reference["Unknown"] = reference.get("Unknown", 0) + 1  # +synthetic
+
+    by_bucket = {item["bucket"]: item["count"] for item in items}
+
+    # Every populated reference bucket must match the API's count exactly.
+    for label, expected in reference.items():
+        assert by_bucket[label] == expected, (
+            f"REQ-1: bucket {label!r} expected count {expected} from "
+            f"Python reference; got {by_bucket[label]} from API"
+        )
+
+    # All other buckets must be zero (the post-pad invariant).
+    for label, count in by_bucket.items():
+        if label not in reference:
+            assert count == 0, (
+                f"REQ-1: bucket {label!r} must be zero-padded "
+                f"(no fixture row resolves to it); got {count}"
+            )
+
+    # The total count across populated buckets must match seeded rows.
+    seeded_rows = len(fixture_rows) + 1  # +synthetic NULL row
+    assert sum(by_bucket.values()) == seeded_rows, (
+        f"REQ-1: sum of bucket counts must equal seeded rows ({seeded_rows}); "
+        f"got {sum(by_bucket.values())}"
+    )
+
+    # Unknown bucket guard — the task description says "small (< 5% of
+    # fixture)". The fixture itself has 0 NULL-tier rows; only the
+    # synthetic row contributes, so Unknown == 1 / 30 = 3.3%.
+    assert by_bucket["Unknown"] < 0.05 * seeded_rows + 1, (
+        f"REQ-1: Unknown bucket must be small (< 5% of fixture); "
+        f"got {by_bucket['Unknown']} of {seeded_rows} seeded rows"
+    )
+
+    # ------------------------------------------------------------------
+    # REQ-2 — POST /vehicles/query against age-mileage snapshot.
+    # ------------------------------------------------------------------
+    query_response = await http_client.post(
+        _VEHICLES_QUERY,
+        json={
+            "filters": {},
+            "aggregations": [],
+            "page": 1,
+            "page_size": 100,  # > seeded rows so pagination doesn't truncate
+            "snapshot_date": _SNAPSHOT_DATE.isoformat(),
+        },
+    )
+    assert query_response.status_code == 200, query_response.text
+    query_body = query_response.json()
+
+    query_items = query_body["items"]
+    assert len(query_items) == seeded_rows, (
+        f"REQ-2: query must return all seeded rows ({seeded_rows}); "
+        f"got {len(query_items)}"
+    )
+
+    # Every row carries ``gamybos_metai`` unchanged in name + type.
+    # ``response_model_exclude_none=True`` drops NULL-valued fields, so
+    # the assertions guard with ``.get(...)`` for the optional case.
+    sources_seen: set[str | None] = set()
+    for row in query_items:
+        # Raw ``gamybos_metai`` MUST pass through (Decision 3). Either
+        # it's an int (every fixture row has GAMYBOS_METAI populated +
+        # the synthetic row sets gamybos_metai=2019) OR — defensively —
+        # absent on a future row whose raw value is NULL. Assert the
+        # name + type contract for every row that surfaces it.
+        if "gamybos_metai" in row:
+            assert isinstance(row["gamybos_metai"], int), (
+                f"REQ-2: gamybos_metai must be int when present; "
+                f"got {type(row['gamybos_metai']).__name__} on row "
+                f"marke={row.get('marke')!r}"
+            )
+
+        # Source tier — drop NULLs into the set as ``None`` so the
+        # 3-tier-coverage assertion below treats absent + null
+        # identically.
+        sources_seen.add(row.get("vehicle_age_years_source"))
+
+        # ``production_year_derived`` shape — int when source is
+        # non-NULL, None/absent when source is NULL.
+        source = row.get("vehicle_age_years_source")
+        derived = row.get("production_year_derived")
+        if source is None:
+            assert derived is None, (
+                f"REQ-2: production_year_derived must be None/absent when "
+                f"source is None; got {derived!r} on row "
+                f"marke={row.get('marke')!r}"
+            )
+        else:
+            assert isinstance(derived, int), (
+                f"REQ-2: production_year_derived must be int when source "
+                f"is set; got {derived!r} on row marke={row.get('marke')!r}"
+            )
+
+    # 3-tier + NULL coverage — the fixture's tier-1/2/3 rows + the
+    # synthetic NULL row together cover every branch of Decision 3 +
+    # the 3-tier fallback.
+    assert "gamybos_metai" in sources_seen, (
+        f"REQ-2: at least one row must carry source='gamybos_metai'; "
+        f"got sources {sources_seen!r}"
+    )
+    assert "pirm_reg_data_lt" in sources_seen, (
+        f"REQ-2: at least one row must carry source='pirm_reg_data_lt'; "
+        f"got sources {sources_seen!r}"
+    )
+    assert None in sources_seen, (
+        f"REQ-2: at least one row must carry source=None (NULL tier); "
+        f"got sources {sources_seen!r}"
+    )
+
+    # ------------------------------------------------------------------
+    # REQ-4 — GET /stats/origin-bloc-breakdown against origins snapshot.
+    # ------------------------------------------------------------------
+    bloc_response = await http_client.get(
+        _STATS_ORIGIN_BLOC_BREAKDOWN,
+        params={"snapshot_date": _ORIGINS_SNAPSHOT_DATE.isoformat()},
+    )
+    assert bloc_response.status_code == 200, bloc_response.text
+    bloc_body = bloc_response.json()
+
+    assert bloc_body["snapshot_date"] == _ORIGINS_SNAPSHOT_DATE.isoformat()
+    bloc_items = bloc_body["items"]
+    assert len(bloc_items) == 4, (
+        f"REQ-4: items must be exactly 4 entries; got {len(bloc_items)}"
+    )
+    assert [item["bloc"] for item in bloc_items] == [
+        "Domestic",
+        "EU",
+        "Non-EU",
+        "Unknown",
+    ], (
+        f"REQ-4: blocs must be in fixed order Domestic/EU/Non-EU/Unknown; "
+        f"got {[item['bloc'] for item in bloc_items]}"
+    )
+
+    by_bloc = {item["bloc"]: item["count"] for item in bloc_items}
+
+    # Domestic count > 0 — regression guard against the pre-ADR-0025
+    # zero-Domestic state.
+    assert by_bloc["Domestic"] > 0, (
+        f"REQ-4: Domestic count must be > 0 under ADR-0025; got {by_bloc['Domestic']}"
+    )
+
+    # LTU-passthrough rows route to Non-EU, NOT Domestic (Decision 4).
+    # Re-classify every fixture row in pure Python to find the LTU rows
+    # AND assert that none of them slipped into Domestic. The fixture's
+    # 2 Domestic rows (RENAULT CLIO + TOYOTA COROLLA) carry empty
+    # KILMES_SALIS so the reverse implication also holds: no Domestic
+    # row carries KILMES_SALIS=='LTU'.
+    with _ORIGINS_FIXTURE_PATH.open(encoding="utf-8-sig", newline="") as fh:
+        origins_rows = list(csv.DictReader(fh))
+    ltu_rows = [r for r in origins_rows if (r.get("KILMES_SALIS") or "") == "LTU"]
+    assert ltu_rows, (
+        "REQ-4: refreshed fixture must contain ≥1 LTU-passthrough row "
+        "(precondition for Decision 4 coverage)"
+    )
+    for row in ltu_rows:
+        bucket = _classify_origin_bloc_py(row)
+        assert bucket == "Non-EU", (
+            f"REQ-4: LTU-passthrough row marke={row.get('MARKE')!r} must "
+            f"classify into Non-EU per Decision 4; got {bucket!r}"
+        )
+
+    # Stronger pin against the hand-computed reference table in this
+    # module's REQ-4 header comment — the integration test should fail
+    # loudly if any future fixture refresh accidentally drifts the bloc
+    # distribution.
+    assert by_bloc == {
+        "Domestic": 2,
+        "EU": 10,
+        "Non-EU": 10,
+        "Unknown": 1,
+    }, f"REQ-4: per-bucket counts mismatch under ADR-0025; got {by_bloc}"

@@ -710,28 +710,25 @@ function buildResponseWithItem(item: Record<string, unknown>) {
 
 describe("Fleet Database `/fleet/explore` route — T09 (REQ-3 production-year cell)", () => {
   it("renders bare year (no asterisk) when vehicle_age_years_source === 'gamybos_metai'", async () => {
-    mockUrl(
-      "/api/v1/vehicles/query",
-      {
-        status: 200,
-        body: buildResponseWithItem({
-          marke: "BMW",
-          komercinis_pav: "X5",
-          gamybos_metai: 2018,
-          production_year_derived: 2018,
-          vehicle_age_years_source: "gamybos_metai",
-          kategorija_klase_code: "M1",
-          kategorija_klase_description_en: "Passenger car",
-          fuel_category: "diesel",
-          fuel_category_description_en: "Diesel",
-          rida: 12345,
-          galia: 195,
-          apskritis_code: "VIL",
-          apskritis_description_en: "Vilnius county",
-          dae_statusas_code: "T",
-        }),
-      },
-    )
+    mockUrl("/api/v1/vehicles/query", {
+      status: 200,
+      body: buildResponseWithItem({
+        marke: "BMW",
+        komercinis_pav: "X5",
+        gamybos_metai: 2018,
+        production_year_derived: 2018,
+        vehicle_age_years_source: "gamybos_metai",
+        kategorija_klase_code: "M1",
+        kategorija_klase_description_en: "Passenger car",
+        fuel_category: "diesel",
+        fuel_category_description_en: "Diesel",
+        rida: 12345,
+        galia: 195,
+        apskritis_code: "VIL",
+        apskritis_description_en: "Vilnius county",
+        dae_statusas_code: "T",
+      }),
+    })
 
     const queryClient = freshQueryClient()
     queryClient.setQueryData(["currentUser"], ALICE)
@@ -744,28 +741,25 @@ describe("Fleet Database `/fleet/explore` route — T09 (REQ-3 production-year c
   })
 
   it("renders {year}* (with asterisk) when vehicle_age_years_source !== 'gamybos_metai'", async () => {
-    mockUrl(
-      "/api/v1/vehicles/query",
-      {
-        status: 200,
-        body: buildResponseWithItem({
-          marke: "AUDI",
-          komercinis_pav: "A6",
-          gamybos_metai: null,
-          production_year_derived: 2018,
-          vehicle_age_years_source: "pirm_reg_data",
-          kategorija_klase_code: "M1",
-          kategorija_klase_description_en: "Passenger car",
-          fuel_category: "petrol",
-          fuel_category_description_en: "Petrol",
-          rida: 56789,
-          galia: 140,
-          apskritis_code: "KAU",
-          apskritis_description_en: "Kaunas county",
-          dae_statusas_code: "N",
-        }),
-      },
-    )
+    mockUrl("/api/v1/vehicles/query", {
+      status: 200,
+      body: buildResponseWithItem({
+        marke: "AUDI",
+        komercinis_pav: "A6",
+        gamybos_metai: null,
+        production_year_derived: 2018,
+        vehicle_age_years_source: "pirm_reg_data",
+        kategorija_klase_code: "M1",
+        kategorija_klase_description_en: "Passenger car",
+        fuel_category: "petrol",
+        fuel_category_description_en: "Petrol",
+        rida: 56789,
+        galia: 140,
+        apskritis_code: "KAU",
+        apskritis_description_en: "Kaunas county",
+        dae_statusas_code: "N",
+      }),
+    })
 
     const queryClient = freshQueryClient()
     queryClient.setQueryData(["currentUser"], ALICE)
@@ -777,28 +771,25 @@ describe("Fleet Database `/fleet/explore` route — T09 (REQ-3 production-year c
   })
 
   it("renders an em-dash when production_year_derived is null", async () => {
-    mockUrl(
-      "/api/v1/vehicles/query",
-      {
-        status: 200,
-        body: buildResponseWithItem({
-          marke: "FIAT",
-          komercinis_pav: "Panda",
-          gamybos_metai: null,
-          production_year_derived: null,
-          vehicle_age_years_source: null,
-          kategorija_klase_code: "M1",
-          kategorija_klase_description_en: "Passenger car",
-          fuel_category: "petrol",
-          fuel_category_description_en: "Petrol",
-          rida: null,
-          galia: null,
-          apskritis_code: null,
-          apskritis_description_en: null,
-          dae_statusas_code: "T",
-        }),
-      },
-    )
+    mockUrl("/api/v1/vehicles/query", {
+      status: 200,
+      body: buildResponseWithItem({
+        marke: "FIAT",
+        komercinis_pav: "Panda",
+        gamybos_metai: null,
+        production_year_derived: null,
+        vehicle_age_years_source: null,
+        kategorija_klase_code: "M1",
+        kategorija_klase_description_en: "Passenger car",
+        fuel_category: "petrol",
+        fuel_category_description_en: "Petrol",
+        rida: null,
+        galia: null,
+        apskritis_code: null,
+        apskritis_description_en: null,
+        dae_statusas_code: "T",
+      }),
+    })
 
     const queryClient = freshQueryClient()
     queryClient.setQueryData(["currentUser"], ALICE)
@@ -814,28 +805,25 @@ describe("Fleet Database `/fleet/explore` route — T09 (REQ-3 production-year c
   })
 
   it("renders the frozen footer note byte-exact below the table", async () => {
-    mockUrl(
-      "/api/v1/vehicles/query",
-      {
-        status: 200,
-        body: buildResponseWithItem({
-          marke: "BMW",
-          komercinis_pav: "X5",
-          gamybos_metai: 2024,
-          production_year_derived: 2024,
-          vehicle_age_years_source: "gamybos_metai",
-          kategorija_klase_code: "M1",
-          kategorija_klase_description_en: "Passenger car",
-          fuel_category: "diesel",
-          fuel_category_description_en: "Diesel",
-          rida: 12345,
-          galia: 195,
-          apskritis_code: "VIL",
-          apskritis_description_en: "Vilnius county",
-          dae_statusas_code: "T",
-        }),
-      },
-    )
+    mockUrl("/api/v1/vehicles/query", {
+      status: 200,
+      body: buildResponseWithItem({
+        marke: "BMW",
+        komercinis_pav: "X5",
+        gamybos_metai: 2024,
+        production_year_derived: 2024,
+        vehicle_age_years_source: "gamybos_metai",
+        kategorija_klase_code: "M1",
+        kategorija_klase_description_en: "Passenger car",
+        fuel_category: "diesel",
+        fuel_category_description_en: "Diesel",
+        rida: 12345,
+        galia: 195,
+        apskritis_code: "VIL",
+        apskritis_description_en: "Vilnius county",
+        dae_statusas_code: "T",
+      }),
+    })
 
     const queryClient = freshQueryClient()
     queryClient.setQueryData(["currentUser"], ALICE)
