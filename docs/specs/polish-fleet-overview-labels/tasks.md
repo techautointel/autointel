@@ -13,7 +13,7 @@
 
 ## T01 — Scaffold `categoryLabels.ts` + failing pure-function tests (REQ-1 happy path, REQ-2 fallback, REQ-3 table)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `frontend/src/components/FleetOverview/categoryLabels.ts`, `frontend/src/components/FleetOverview/categoryLabels.test.ts`
 - **Depends**: —
 - **Accept**: `cd frontend && npx vitest run src/components/FleetOverview/categoryLabels.test.ts` — all green
@@ -28,7 +28,7 @@
 
 ## T02 — Wire `<CategoryChart>` to use the lookup + add component test (REQ-1 + REQ-2 end-to-end render)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `frontend/src/components/FleetOverview/CategoryChart.tsx`, `frontend/src/components/FleetOverview/CategoryChart.test.tsx`
 - **Depends**: T01
 - **Accept**: `cd frontend && npx vitest run src/components/FleetOverview/CategoryChart.test.tsx` — all green; AND `make check-frontend` from repo root — all green

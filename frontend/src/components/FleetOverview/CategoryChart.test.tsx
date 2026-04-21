@@ -20,11 +20,11 @@
 // are installed in `beforeEach` and removed in `afterEach` so they don't
 // leak across test files.
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { renderWithProviders } from "@/test/renderWithProviders"
 
-import { CategoryChart } from "./CategoryChart"
+import { CategoryChart, CategoryTooltip } from "./CategoryChart"
 import type { CategoryStatItem } from "@/lib/dashboard"
 
 // ---------------------------------------------------------------------------
@@ -137,5 +137,62 @@ describe("CategoryChart — T06", () => {
 
     // Surface still renders; just zero bars.
     expect(container.querySelectorAll(".recharts-bar-rectangle")).toHaveLength(0)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// polish-fleet-overview-labels REQ-1 + REQ-2 — axis tick + tooltip rendering
+// ---------------------------------------------------------------------------
+
+describe("CategoryChart — polish-fleet-overview-labels", () => {
+  it("renders a known code's axis tick as `Code — Label` (REQ-1)", () => {
+    const data: CategoryStatItem[] = [makeItem("M1", 1234)]
+    const { container } = renderWithProviders(<CategoryChart data={data} />)
+
+    const ticks = Array.from(container.querySelectorAll("text"))
+    const expected = "M1 — Passenger car (≤8 seats)"
+    const matched = ticks.find((t) => t.textContent === expected)
+    expect(matched, `expected an SVG <text> with content ${expected}`).toBeTruthy()
+  })
+
+  it("known-code tooltip text byte-equals `Label (Code): n,nnn` (REQ-1)", () => {
+    const { container } = renderWithProviders(
+      <div data-testid="tooltip-host">
+        <CategoryTooltip active payload={[{ payload: { code: "M1", count: 1234 } }]} />
+      </div>,
+    )
+    const host = container.querySelector('[data-testid="tooltip-host"]')
+    expect(host?.textContent).toBe("Passenger car (≤8 seats) (M1): 1,234")
+  })
+
+  it("renders an unknown code's axis tick as the raw code with no em-dash (REQ-2)", () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+
+    const data: CategoryStatItem[] = [makeItem("Z9", 42)]
+    const { container } = renderWithProviders(<CategoryChart data={data} />)
+
+    const ticks = Array.from(container.querySelectorAll("text"))
+    const matched = ticks.find((t) => t.textContent === "Z9")
+    expect(matched, "expected an SVG <text> with content 'Z9'").toBeTruthy()
+    // None of the rendered <text> nodes should carry the em-dash separator.
+    const anyEmDash = ticks.some((t) => (t.textContent ?? "").includes("—"))
+    expect(anyEmDash).toBe(false)
+
+    expect(warnSpy).not.toHaveBeenCalled()
+    expect(errorSpy).not.toHaveBeenCalled()
+
+    warnSpy.mockRestore()
+    errorSpy.mockRestore()
+  })
+
+  it("unknown-code tooltip text byte-equals `Code: count` (REQ-2)", () => {
+    const { container } = renderWithProviders(
+      <div data-testid="tooltip-host">
+        <CategoryTooltip active payload={[{ payload: { code: "Z9", count: 42 } }]} />
+      </div>,
+    )
+    const host = container.querySelector('[data-testid="tooltip-host"]')
+    expect(host?.textContent).toBe("Z9: 42")
   })
 })
