@@ -18,9 +18,20 @@
 // (b). `avg_age` is rendered with one decimal place (toFixed(1)) and
 // likewise tabular.
 
-import { Card, Table } from "@chakra-ui/react"
+import { Card, Table, Text } from "@chakra-ui/react"
 
 import type { StatsHighMileageSegments } from "@/lib/dashboard"
+
+// Byte-frozen card copy — hoisted as module-level consts so the source
+// and the test files (route flow + this component's unit test) can
+// share the same canonical string. Drift trips the test gate. The
+// subtitle separator is the em-dash `—` (U+2014), NOT a hyphen-minus.
+// See the matching `HEADER_PATTERN` precedent at `routes/_layout/age-
+// mileage.tsx`.
+export const HIGH_MILEAGE_SEGMENTS_TITLE =
+  "Most common high-mileage models (RIDA > 200,000 km)"
+export const HIGH_MILEAGE_SEGMENTS_SUBTITLE =
+  "Top 20 (make, model) combinations by count among vehicles with mileage over 200,000 km — useful for parts-trader segment identification."
 
 const numberFormatter = new Intl.NumberFormat("en-US")
 const tabularNum = { fontVariantNumeric: "tabular-nums" } as const
@@ -42,8 +53,15 @@ export function HighMileageSegmentsTable({ data }: HighMileageSegmentsTableProps
     >
       <Card.Header>
         <Card.Title as="h2" fontSize="md" color="ui.text.primary">
-          High-mileage segments (mileage greater than 200,000 km)
+          {HIGH_MILEAGE_SEGMENTS_TITLE}
         </Card.Title>
+        {/*
+          Subtitle uses `ui.text.secondary` per CLAUDE.md hot rule (a) —
+          NOT `ui.text.muted` (which fails AA contrast on body text).
+        */}
+        <Text fontSize="sm" color="ui.text.secondary">
+          {HIGH_MILEAGE_SEGMENTS_SUBTITLE}
+        </Text>
       </Card.Header>
       <Card.Body p={4}>
         <Table.Root size="sm">

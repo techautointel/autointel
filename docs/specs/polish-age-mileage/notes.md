@@ -27,3 +27,10 @@ Implementer + debugger working notes. One section per task.
 - Test asserts Y-axis tick `<text>` content includes the longest LT label (no truncation) and X-axis ticks contain none of the body-type strings. Y-axis category-tick text DOES emit reliably in jsdom for Recharts 3.x (unlike the 33-bucket X-axis case in T02/T03).
 - Insertion order preserved (backend orders top-8 by count desc; no client-side sort added).
 
+### T05 notes
+
+- Hoisted `HIGH_MILEAGE_SEGMENTS_TITLE` + `HIGH_MILEAGE_SEGMENTS_SUBTITLE` as module-level `export const`s so source + test + flow file all share the same canonical bytes. Em-dash `—` (U+2014) preserved verbatim.
+- Title swapped inside the existing `<Card.Title>`. New `<Text fontSize="sm" color="ui.text.secondary">` added inside `<Card.Header>` directly after the title — `ui.text.secondary` per CLAUDE.md hot rule (a), NOT `ui.text.muted` (fails AA contrast).
+- Three new unit-test cases: (i) constants byte-match, (ii) title rendered, (iii) subtitle rendered against the spec's regex. The integration flow file's REQ-4/REQ-5 assertions (added in T01) also now pass.
+- Table body, columns, and number formatting untouched — REQ-4/REQ-5 are header-only.
+

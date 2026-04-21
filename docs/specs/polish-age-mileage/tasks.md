@@ -70,7 +70,7 @@
 
 ## T05 — HighMileageSegmentsTable: byte-exact title + subtitle (REQ-4 + REQ-5)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/components/AgeMileage/HighMileageSegmentsTable.tsx`
   - `frontend/src/components/AgeMileage/HighMileageSegmentsTable.test.tsx`
