@@ -43,7 +43,7 @@
 
 ## T03 — FirstLtRegYearChart: rotate X-axis ticks -45° (REQ-2)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/components/AgeMileage/FirstLtRegYearChart.tsx`
   - `frontend/src/components/AgeMileage/FirstLtRegYearChart.test.tsx`

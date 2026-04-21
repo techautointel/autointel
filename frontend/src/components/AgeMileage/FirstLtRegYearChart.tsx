@@ -48,10 +48,17 @@ export function FirstLtRegYearChart({ data }: FirstLtRegYearChartProps) {
         </Card.Title>
       </Card.Header>
       <Card.Body p={4}>
-        <ResponsiveContainer width="100%" height={300}>
-          <BarChart data={chartData} margin={{ top: 8, right: 16, left: 0, bottom: 0 }}>
+        <ResponsiveContainer width="100%" height={360}>
+          <BarChart data={chartData} margin={{ top: 8, right: 16, left: 0, bottom: 8 }}>
             <CartesianGrid horizontal vertical={false} stroke={BORDER_STROKE} />
-            <XAxis dataKey="name" interval={0} />
+            <XAxis
+              dataKey="name"
+              interval={0}
+              angle={-45}
+              textAnchor="end"
+              height={60}
+              tick={{ fontSize: 12 }}
+            />
             <YAxis tickFormatter={formatTick} />
             <Tooltip />
             <Bar dataKey="value" fill={PRIMARY_FILL} isAnimationActive={false} />

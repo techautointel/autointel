@@ -15,3 +15,8 @@ Implementer + debugger working notes. One section per task.
 - jsdom + Recharts 3.8.1 surprise: with 33 ticks at -45° the default Recharts tick renderer SKIPS the per-tick `<text>` emission (it computes the rotated labels would overlap on a polyfilled 400×300 canvas). Tick groups + `<line>` elements DO render reliably. CategoryChart's solution is a custom `tick={CategoryTick}` renderer; that's overkill for this rotation-only fix.
 - TDD-resilient assertion: query the per-tick `<line>` elements and assert their `angle="-45"` + `text-anchor="end"` SVG attributes (these mirror the XAxis props directly), plus `height="60"` on the axis line. 33 `recharts-cartesian-axis-tick` groups proves `interval={0}` is wired. This is the same surface the design-reviewer's puppeteer screenshot exercises in real Chromium where labels DO render.
 
+### T03 notes
+
+- Mirror of T02 against the sibling `FirstLtRegYearChart.tsx`/`.test.tsx`. Same `<XAxis>` props (`angle={-45}`, `textAnchor="end"`, `interval={0}`, `height={60}`, `tick={{ fontSize: 12 }}`), same container-height bump (300 → 360), same margin tweak (bottom 0 → 8). Two charts now read as a matched pair.
+- Per design.md note: "do NOT factor a shared helper — Recharts axis props inline at call sites are the established pattern across the project". Honored.
+
