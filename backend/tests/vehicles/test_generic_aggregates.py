@@ -690,3 +690,289 @@ class TestTimeSeries:
             # is a key in every row.
             assert "Benzinas" in row
             assert "Dyzelinas" in row
+
+
+# ---------------------------------------------------------------------------
+# distribution — T06 (ai-chat-generic-tools REQ-4)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_distribution(populated_session: AsyncSession) -> None:
+    """REQ-4 happy-path acceptance — ``buckets_of="mileage_range"`` returns
+    one dict per mileage bucket with ``bucket`` + ``count`` keys.
+
+    Top-level alias of
+    :meth:`TestDistribution.test_distribution_mileage_range_returns_six_buckets`
+    so the accept-check command in ``tasks.md`` can target this test
+    directly via ``::test_distribution``.
+    """
+    from app.modules.vehicles.generic_aggregates import distribution
+
+    rows = await distribution(
+        populated_session,
+        _SNAPSHOT_DATE,
+        buckets_of="mileage_range",
+        group_by=None,
+        predicates=[],
+    )
+    # Six fixed mileage buckets (no include_zero_mileage prepend).
+    assert len(rows) == 6
+    labels = [row["bucket"] for row in rows]
+    assert labels == [
+        "0-50k",
+        "50-100k",
+        "100-150k",
+        "150-200k",
+        "200-300k",
+        "300k+",
+    ]
+    # Sum across all buckets must equal total fixture rows (15) — every row
+    # has a non-NULL ``rida`` value in the fixture.
+    total = sum(int(row["count"]) for row in rows)
+    assert total == 15
+
+
+@pytest.mark.asyncio
+class TestDistribution:
+    """``distribution(session, snapshot_date, buckets_of, group_by,
+    predicates, *, include_zero_mileage=False) -> list[dict]``."""
+
+    async def test_distribution_mileage_range_returns_six_buckets(
+        self, populated_session: AsyncSession
+    ) -> None:
+        """``buckets_of="mileage_range"`` (default ``include_zero_mileage=False``)
+        emits 6 fixed buckets in ascending order; counts match fixture totals.
+        """
+        from app.modules.vehicles.generic_aggregates import distribution
+
+        rows = await distribution(
+            populated_session,
+            _SNAPSHOT_DATE,
+            buckets_of="mileage_range",
+            group_by=None,
+            predicates=[],
+        )
+        # Convert to dict for easier per-bucket assertions.
+        by_label = {row["bucket"]: int(row["count"]) for row in rows}
+        # Fixture distribution (every row, no Nuasmeninta filter applied here):
+        # CASE boundaries are exclusive on the upper edge: ``[a, b)``.
+        #   0-50k     [0, 50k):     5 (TOYOTA COROLLA, TOYOTA PRIUS,
+        #                              TESLA M3, TESLA MY, NISSAN LEAF)
+        #   50-100k   [50k, 100k):  3 (BMW 320 80k, AUDI A4 95k, VOLVO XC60 90k)
+        #   100-150k  [100k, 150k): 1 (BMW X5 110k)
+        #   150-200k  [150k, 200k): 2 (RENAULT MEGANE 150k, AUDI Q5 160k)
+        #   200-300k  [200k, 300k): 3 (VOLVO V70 210k, MERCEDES SPRINTER 220k,
+        #                              PEUGEOT 406 210k)
+        #   300k+:                  1 (LADA SAMARA 400k)
+        assert by_label == {
+            "0-50k": 5,
+            "50-100k": 3,
+            "100-150k": 1,
+            "150-200k": 2,
+            "200-300k": 3,
+            "300k+": 1,
+        }
+
+    async def test_distribution_mileage_range_excludes_zero_rida_by_default(
+        self, populated_session: AsyncSession
+    ) -> None:
+        """At the helper layer the ``rida > 0`` guard is the caller's
+        responsibility — when the chat-tool body passes the guard predicate
+        (via ``include_zero_mileage=False``), seeded zero-mileage rows must
+        not appear in any bucket. Pin the helper-side invariant: when the
+        caller adds the predicate, the result excludes the zero rows.
+        """
+        import hashlib
+
+        active_status_id = (
+            await populated_session.execute(
+                sa.select(DaeStatusas.id).where(DaeStatusas.code == "T")
+            )
+        ).scalar_one()
+        for i in range(2):
+            populated_session.add(
+                VehicleSnapshot(
+                    snapshot_date=_SNAPSHOT_DATE,
+                    marke=f"NEWCAR{i}",
+                    komercinis_pav=f"M{i}",
+                    gamybos_metai=2025,
+                    rida=0,
+                    dae_statusas_id=active_status_id,
+                    soft_identity_hash=hashlib.sha256(
+                        f"newcar-helper-{i}-soft".encode()
+                    ).digest(),
+                    row_hash=hashlib.sha256(f"newcar-helper-{i}-row".encode()).digest(),
+                )
+            )
+        await populated_session.commit()
+
+        from app.modules.vehicles.generic_aggregates import distribution
+
+        rows = await distribution(
+            populated_session,
+            _SNAPSHOT_DATE,
+            buckets_of="mileage_range",
+            group_by=None,
+            predicates=[VehicleSnapshot.rida > 0],
+        )
+        # Total across buckets must equal 15 (the original fixture rows;
+        # the 2 seeded rida=0 rows are excluded by the predicate).
+        total = sum(int(row["count"]) for row in rows)
+        assert total == 15
+
+    async def test_distribution_age_range_returns_six_buckets(
+        self, populated_session: AsyncSession
+    ) -> None:
+        """``buckets_of="age_range"`` emits 6 buckets ``0-3, 4-6, 7-10,
+        11-15, 16-20, 21+`` in ascending order."""
+        from app.modules.vehicles.generic_aggregates import distribution
+
+        rows = await distribution(
+            populated_session,
+            _SNAPSHOT_DATE,
+            buckets_of="age_range",
+            group_by=None,
+            predicates=[],
+        )
+        labels = [row["bucket"] for row in rows]
+        assert labels == ["0-3", "4-6", "7-10", "11-15", "16-20", "21+"]
+        # Every row should have a count.
+        for row in rows:
+            assert "count" in row
+
+    async def test_distribution_year_range_returns_buckets(
+        self, populated_session: AsyncSession
+    ) -> None:
+        """``buckets_of="year_range"`` emits production-year buckets."""
+        from app.modules.vehicles.generic_aggregates import distribution
+
+        rows = await distribution(
+            populated_session,
+            _SNAPSHOT_DATE,
+            buckets_of="year_range",
+            group_by=None,
+            predicates=[],
+        )
+        labels = [row["bucket"] for row in rows]
+        # Bucket order is ascending; full label set is fixed.
+        assert labels == [
+            "Pre-1990",
+            "1990-1999",
+            "2000-2009",
+            "2010-2014",
+            "2015-2019",
+            "2020+",
+        ]
+
+    async def test_distribution_registration_year_range_returns_buckets(
+        self, populated_session: AsyncSession
+    ) -> None:
+        """``buckets_of="registration_year_range"`` emits registration-year
+        buckets keyed off ``pirm_reg_data_lt``."""
+        from app.modules.vehicles.generic_aggregates import distribution
+
+        rows = await distribution(
+            populated_session,
+            _SNAPSHOT_DATE,
+            buckets_of="registration_year_range",
+            group_by=None,
+            predicates=[],
+        )
+        labels = [row["bucket"] for row in rows]
+        assert labels == [
+            "Pre-1990",
+            "1990-1999",
+            "2000-2009",
+            "2010-2014",
+            "2015-2019",
+            "2020+",
+        ]
+
+    @pytest.mark.parametrize("axis", ["fuel", "marke", "region", "owner_type"])
+    async def test_distribution_categorical_axis_emits_per_value_bucket(
+        self, populated_session: AsyncSession, axis: str
+    ) -> None:
+        """Categorical axes emit one bucket per distinct value with NO
+        bucketing — distinct fuels / marques / regions / owner-types."""
+        from app.modules.vehicles.generic_aggregates import distribution
+
+        rows = await distribution(
+            populated_session,
+            _SNAPSHOT_DATE,
+            buckets_of=axis,
+            group_by=None,
+            predicates=[],
+        )
+        # Every row carries 'bucket' + 'count' keys.
+        for row in rows:
+            assert "bucket" in row
+            assert "count" in row
+
+    async def test_distribution_body_type_axis_emits_per_value_bucket(
+        self, populated_session: AsyncSession
+    ) -> None:
+        """``buckets_of="body_type"`` (categorical) emits one bucket per
+        distinct ``KEB_PAVADINIMAS`` value. Fixture has NULL body types so
+        seed two distinct values manually."""
+        import hashlib
+
+        active_status_id = (
+            await populated_session.execute(
+                sa.select(DaeStatusas.id).where(DaeStatusas.code == "T")
+            )
+        ).scalar_one()
+        for body in ("Sedanas", "Universalas"):
+            populated_session.add(
+                VehicleSnapshot(
+                    snapshot_date=_SNAPSHOT_DATE,
+                    marke=f"BT-{body}",
+                    komercinis_pav="X",
+                    gamybos_metai=2024,
+                    rida=10000,
+                    keb_pavadinimas=body,
+                    dae_statusas_id=active_status_id,
+                    soft_identity_hash=hashlib.sha256(
+                        f"bt-{body}-soft".encode()
+                    ).digest(),
+                    row_hash=hashlib.sha256(f"bt-{body}-row".encode()).digest(),
+                )
+            )
+        await populated_session.commit()
+
+        from app.modules.vehicles.generic_aggregates import distribution
+
+        rows = await distribution(
+            populated_session,
+            _SNAPSHOT_DATE,
+            buckets_of="body_type",
+            group_by=None,
+            predicates=[],
+        )
+        labels = {row["bucket"] for row in rows if row["bucket"] is not None}
+        assert "Sedanas" in labels
+        assert "Universalas" in labels
+
+    async def test_distribution_2d_cross_tab_emits_per_series_columns(
+        self, populated_session: AsyncSession
+    ) -> None:
+        """When ``group_by`` is set, the helper emits a 2-D cross-tab — one
+        column per requested series. Mirrors the ``time_series`` multi-series
+        contract: ``series_keys`` is the LLM-side cap result (top-8 + Other
+        rolled in by the chat tool body)."""
+        from app.modules.vehicles.generic_aggregates import distribution
+
+        rows = await distribution(
+            populated_session,
+            _SNAPSHOT_DATE,
+            buckets_of="mileage_range",
+            group_by="fuel",
+            predicates=[],
+            series_keys=["Benzinas", "Dyzelinas"],
+        )
+        # Every row carries 'bucket' + one column per series_key.
+        assert len(rows) == 6  # six mileage buckets
+        for row in rows:
+            assert "bucket" in row
+            assert "Benzinas" in row
+            assert "Dyzelinas" in row

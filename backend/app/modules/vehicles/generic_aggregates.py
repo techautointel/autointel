@@ -693,11 +693,364 @@ async def time_series(
     return rows
 
 
+# ---------------------------------------------------------------------------
+# distribution — T06 (ai-chat-generic-tools REQ-4)
+# ---------------------------------------------------------------------------
+#
+# Two distinct SQL shapes:
+#
+# (a) Range axes (``mileage_range``, ``age_range``, ``year_range``,
+#     ``registration_year_range``) — the helper emits a CASE-WHEN that
+#     maps the row's value into a fixed bucket label, then groups by the
+#     CASE expression. Bucket boundaries are pinned in the helper module
+#     so the chat-tool body and tests can re-use them.
+#
+# (b) Categorical axes (``fuel``, ``body_type``, ``marke``, ``region``,
+#     ``owner_type``) — distinct values become buckets directly via a
+#     normal GROUP BY (no bucketing applied). For ``fuel`` / ``region``
+#     this means a JOIN to the same lookup tables as ``top_by_metric``.
+#
+# Multi-series mode (``group_by`` set + ``series_keys`` list provided) —
+# mirrors the ``time_series`` 2-D pattern: project one COUNT(*) FILTER
+# column per requested series alongside the bucket axis.
+# ---------------------------------------------------------------------------
+
+# Mileage-range bucket boundaries (REQ-4). Pinned here so the chat tool
+# body can reuse the labels when prepending the ``0 km (new)`` bucket on
+# ``include_zero_mileage=True`` AND so the tests can assert against the
+# exact label sequence.
+_MILEAGE_RANGE_LABELS: tuple[str, ...] = (
+    "0-50k",
+    "50-100k",
+    "100-150k",
+    "150-200k",
+    "200-300k",
+    "300k+",
+)
+_ZERO_MILEAGE_LABEL = "0 km (new)"
+
+# Age-range bucket boundaries (REQ-4).
+_AGE_RANGE_LABELS: tuple[str, ...] = (
+    "0-3",
+    "4-6",
+    "7-10",
+    "11-15",
+    "16-20",
+    "21+",
+)
+
+# Production-year bucket labels (REQ-4 ``year_range``). Mirrors the
+# ``age_range`` boundaries but anchored on absolute production-year ranges
+# so the labels stay stable across snapshots.
+_YEAR_RANGE_LABELS: tuple[str, ...] = (
+    "Pre-1990",
+    "1990-1999",
+    "2000-2009",
+    "2010-2014",
+    "2015-2019",
+    "2020+",
+)
+
+
+def _mileage_range_case() -> Any:
+    """Return the ``CASE WHEN`` expression that maps ``rida`` into one of
+    the fixed mileage buckets in :data:`_MILEAGE_RANGE_LABELS` order.
+
+    NULL ``rida`` and ``rida = 0`` rows are dropped *before* this CASE
+    runs (the chat-tool body adds the ``rida > 0`` predicate when
+    ``include_zero_mileage=False``); when included, the chat-tool body
+    handles them as the prepended ``0 km (new)`` bucket out-of-band so
+    this CASE never sees them.
+    """
+
+    return case(
+        (VehicleSnapshot.rida < 50_000, "0-50k"),
+        (VehicleSnapshot.rida < 100_000, "50-100k"),
+        (VehicleSnapshot.rida < 150_000, "100-150k"),
+        (VehicleSnapshot.rida < 200_000, "150-200k"),
+        (VehicleSnapshot.rida < 300_000, "200-300k"),
+        else_="300k+",
+    )
+
+
+def _age_range_case(snapshot_year: int) -> Any:
+    """Return the ``CASE WHEN`` expression that maps
+    ``snapshot_year - gamybos_metai`` into one of the fixed age buckets in
+    :data:`_AGE_RANGE_LABELS` order.
+
+    NULL ``gamybos_metai`` rows are excluded by the caller (the predicate
+    list adds an ``IS NOT NULL`` guard when this axis is used) so the
+    CASE never sees them.
+    """
+
+    age_expr = snapshot_year - VehicleSnapshot.gamybos_metai
+    return case(
+        (age_expr <= 3, "0-3"),
+        (age_expr <= 6, "4-6"),
+        (age_expr <= 10, "7-10"),
+        (age_expr <= 15, "11-15"),
+        (age_expr <= 20, "16-20"),
+        else_="21+",
+    )
+
+
+def _year_range_case(year_column: Any) -> Any:
+    """Return the ``CASE WHEN`` expression that maps an integer
+    year column into one of the fixed year buckets in
+    :data:`_YEAR_RANGE_LABELS` order.
+
+    Used by both ``year_range`` (production year — ``gamybos_metai``)
+    and ``registration_year_range`` (registration year — extracted via
+    ``EXTRACT(year FROM pirm_reg_data_lt)``). NULL inputs are excluded
+    by the caller.
+    """
+
+    return case(
+        (year_column < 1990, "Pre-1990"),
+        (year_column < 2000, "1990-1999"),
+        (year_column < 2010, "2000-2009"),
+        (year_column < 2015, "2010-2014"),
+        (year_column < 2020, "2015-2019"),
+        else_="2020+",
+    )
+
+
+def _bucket_axis_expression(
+    buckets_of: str,
+    snapshot_date: date,
+) -> tuple[Any, list[Any], list[Any]]:
+    """Return ``(bucket_expr, bucket_label_order, extra_predicates)`` for
+    a ``buckets_of`` axis.
+
+    ``bucket_expr`` is the SQLAlchemy expression that maps each row to a
+    bucket label (a ``CASE`` for range axes; a direct column reference for
+    categorical axes). ``bucket_label_order`` is the deterministic label
+    sequence the helper pads / orders rows by — empty list for categorical
+    axes (Postgres groups them naturally; the chat-tool body sorts by
+    count desc afterwards). ``extra_predicates`` are NULL-safety guards
+    (e.g. ``gamybos_metai IS NOT NULL`` for age / year ranges).
+    """
+
+    snapshot_year = snapshot_date.year
+    if buckets_of == "mileage_range":
+        return _mileage_range_case(), list(_MILEAGE_RANGE_LABELS), []
+    if buckets_of == "age_range":
+        return (
+            _age_range_case(snapshot_year),
+            list(_AGE_RANGE_LABELS),
+            [VehicleSnapshot.gamybos_metai.is_not(None)],
+        )
+    if buckets_of == "year_range":
+        return (
+            _year_range_case(VehicleSnapshot.gamybos_metai),
+            list(_YEAR_RANGE_LABELS),
+            [VehicleSnapshot.gamybos_metai.is_not(None)],
+        )
+    if buckets_of == "registration_year_range":
+        reg_year_expr = func.extract("year", VehicleSnapshot.pirm_reg_data_lt)
+        return (
+            _year_range_case(reg_year_expr),
+            list(_YEAR_RANGE_LABELS),
+            [VehicleSnapshot.pirm_reg_data_lt.is_not(None)],
+        )
+    # ----- Categorical axes -------------------------------------------------
+    if buckets_of == "marke":
+        return VehicleSnapshot.marke, [], []
+    if buckets_of == "body_type":
+        return VehicleSnapshot.keb_pavadinimas, [], []
+    if buckets_of == "fuel":
+        # Mirrors top_by_metric's join pattern — wrap in a sentinel tuple so
+        # the caller can append the join.
+        return VehicleSnapshot.degalai_id, [], []
+    if buckets_of == "region":
+        return VehicleSnapshot.apskritis_id, [], []
+    if buckets_of == "owner_type":
+        return VehicleSnapshot.vald_tipas_id, [], []
+    msg = f"unsupported buckets_of axis: {buckets_of!r}"
+    raise ValueError(msg)
+
+
+def _series_column_for_distribution(
+    group_by: str,
+) -> tuple[Any, list[Any]]:
+    """Return ``(series_column, extra_join_specs)`` for the ``group_by``
+    axis used in a 2-D distribution cross-tab. Mirrors
+    :func:`_series_column_expression` from the time_series side."""
+
+    if group_by == "marke":
+        return VehicleSnapshot.marke, []
+    if group_by == "body_type":
+        return VehicleSnapshot.keb_pavadinimas, []
+    if group_by == "owner_type":
+        return VehicleSnapshot.vald_tipas_id, []
+    if group_by == "fuel":
+        fuel_alias = aliased(Degalai)
+        return (
+            fuel_alias.code,
+            [(fuel_alias, fuel_alias.id == VehicleSnapshot.degalai_id)],
+        )
+    if group_by == "region":
+        county_alias = aliased(Apskritis)
+        return (
+            county_alias.code,
+            [(county_alias, county_alias.id == VehicleSnapshot.apskritis_id)],
+        )
+    msg = f"unsupported distribution group_by axis: {group_by!r}"
+    raise ValueError(msg)
+
+
+async def distribution(
+    session: AsyncSession,
+    snapshot_date: date,
+    *,
+    buckets_of: str,
+    group_by: str | None,
+    predicates: list[ColumnElement[bool]],
+    series_keys: list[str] | None = None,
+    include_zero_mileage: bool = False,  # noqa: ARG001 — accepted for parity; chat-tool body owns the prepend logic
+) -> list[dict[str, Any]]:
+    """Return per-bucket distribution rows for ``snapshot_date``
+    (``ai-chat-generic-tools`` REQ-4).
+
+    Single-series mode (``group_by is None``): each row is
+    ``{"bucket": "<label>", "count": int}``. Range axes (``mileage_range``,
+    ``age_range``, ``year_range``, ``registration_year_range``) emit rows
+    in the deterministic bucket-label order with zero-count buckets
+    preserved. Categorical axes (``fuel``, ``body_type``, ``marke``,
+    ``region``, ``owner_type``) emit one row per distinct value sorted
+    by count desc.
+
+    Multi-series mode (``group_by`` set + ``series_keys`` provided): each
+    row is ``{"bucket": "<label>", "<series_a>": int, "<series_b>": int,
+    …}``. The caller (the chat tool body) pre-computes the top-N series
+    via a separate "totals over the window" query (``top_by_metric(...,
+    metric="count")``), then asks for those exact series here. This keeps
+    the helper's SQL deterministic + cacheable.
+
+    The ``rida > 0`` guard for ``mileage_range`` is the caller's
+    responsibility — see the chat-tool body in
+    :func:`app.modules.chat.tools.get_distribution`.
+    """
+
+    bucket_expr, bucket_label_order, extra_predicates = _bucket_axis_expression(
+        buckets_of, snapshot_date
+    )
+
+    # Categorical axes that need a JOIN go via the same alias pattern as
+    # ``top_by_metric``. We surface the joined column as the bucket label
+    # so the row dict carries the human-readable code.
+    extra_joins: list[Any] = []
+    if buckets_of == "fuel":
+        fuel_alias = aliased(Degalai)
+        bucket_expr = fuel_alias.code
+        extra_joins.append((fuel_alias, fuel_alias.id == VehicleSnapshot.degalai_id))
+    elif buckets_of == "region":
+        county_alias = aliased(Apskritis)
+        bucket_expr = county_alias.code
+        extra_joins.append(
+            (county_alias, county_alias.id == VehicleSnapshot.apskritis_id)
+        )
+    # ``owner_type`` keeps the FK numeric ID (chat-tool body remaps via
+    # the existing ``ValdTipas`` alias table). v1 keeps this consistent
+    # with the time_series shape (T05 note: v1.1 surfaces the code).
+
+    snapshot_pred = VehicleSnapshot.snapshot_date == snapshot_date
+
+    # Common WHERE clause shared by single-series + multi-series.
+    combined_pred = (
+        sa.and_(*predicates, *extra_predicates)
+        if (predicates or extra_predicates)
+        else sa.true()
+    )
+
+    if group_by is None or not series_keys:
+        # ----- Single series ----------------------------------------------
+        stmt: Select = sa.select(
+            bucket_expr.label("bucket"),
+            func.count().label("count"),
+        ).select_from(VehicleSnapshot)
+        for target, on_clause in extra_joins:
+            stmt = stmt.outerjoin(target, on_clause)
+        stmt = stmt.where(snapshot_pred, combined_pred).group_by(bucket_expr)
+
+        result = await session.execute(stmt)
+        raw: dict[Any, int] = {}
+        for row in result.all():
+            label = row[0]
+            raw[label] = int(row[1] or 0)
+
+        if bucket_label_order:
+            # Range axis — preserve the deterministic label sequence and
+            # backfill zero-count buckets so the chart's x-axis is stable.
+            return [
+                {"bucket": label, "count": raw.get(label, 0)}
+                for label in bucket_label_order
+            ]
+        # Categorical axis — return rows sorted by count desc; the chat
+        # tool body applies the n-cap.
+        rows_out = [{"bucket": label, "count": count} for label, count in raw.items()]
+        rows_out.sort(key=lambda r: int(r["count"]), reverse=True)
+        return rows_out
+
+    # ----- Multi-series mode ----------------------------------------------
+    series_col, series_joins = _series_column_for_distribution(group_by)
+
+    stmt = sa.select(bucket_expr.label("bucket")).select_from(VehicleSnapshot)
+    for target, on_clause in extra_joins:
+        stmt = stmt.outerjoin(target, on_clause)
+    for target, on_clause in series_joins:
+        stmt = stmt.outerjoin(target, on_clause)
+
+    for series_key in series_keys:
+        agg_col = func.count(case((series_col == series_key, 1))).label(series_key)
+        stmt = stmt.add_columns(agg_col)
+
+    stmt = stmt.where(snapshot_pred, combined_pred).group_by(bucket_expr)
+
+    result = await session.execute(stmt)
+    raw_rows: dict[Any, dict[str, int]] = {}
+    for row in result.all():
+        label = row[0]
+        bucket_data: dict[str, int] = {}
+        for idx, series_key in enumerate(series_keys, start=1):
+            value = row[idx]
+            bucket_data[series_key] = int(value or 0)
+        raw_rows[label] = bucket_data
+
+    if bucket_label_order:
+        # Range axis — preserve label order, backfill zero rows.
+        return [
+            {
+                "bucket": label,
+                **{
+                    series_key: raw_rows.get(label, {}).get(series_key, 0)
+                    for series_key in series_keys
+                },
+            }
+            for label in bucket_label_order
+        ]
+
+    # Categorical axis — sort by total across series desc.
+    out: list[dict[str, Any]] = []
+    for label, bucket_data in raw_rows.items():
+        out.append({"bucket": label, **bucket_data})
+    out.sort(
+        key=lambda r: sum(int(r[k]) for k in series_keys),
+        reverse=True,
+    )
+    return out
+
+
 __all__ = [
+    "_AGE_RANGE_LABELS",
+    "_MILEAGE_RANGE_LABELS",
+    "_YEAR_RANGE_LABELS",
+    "_ZERO_MILEAGE_LABEL",
     "_build_import_rate_denominator_stmt",
     "_build_top_by_metric_stmt",
     "_format_bucket_label",
     "count_vehicles",
+    "distribution",
     "import_rate_denominator",
     "time_series",
     "top_by_metric",

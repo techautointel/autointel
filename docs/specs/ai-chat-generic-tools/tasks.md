@@ -173,7 +173,7 @@
 
 ## T06 — `get_distribution` tool + range + categorical 2-D cross-tab + tests
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `backend/app/modules/chat/tools.py` (`get_distribution` body + register) · `backend/app/modules/vehicles/generic_aggregates.py` (`distribution` helper) · `backend/tests/chat/test_generic_tools.py` (extend) · `backend/tests/vehicles/test_generic_aggregates.py` (extend)
 - **Depends**: T03
 - **Accept**: `cd backend && uv run pytest backend/tests/chat/test_generic_tools.py::test_get_distribution -v && uv run pytest backend/tests/vehicles/test_generic_aggregates.py::test_distribution -v` — all green
@@ -767,7 +767,135 @@ Appended by implementer/debugger. One section per task.
 
 ### T06 notes
 
-- (empty)
+- Attempt 1 — passed on first GREEN. 17 new tests across the two backend
+  files (12 in ``test_generic_tools.py`` adding ``test_get_distribution`` +
+  ``TestGetDistribution`` (5 cases inc. 9-axis parametrize) +
+  ``TestGetDistributionCache`` (1 case) + ``TestBuildToolsIncludesGetDistribution``
+  (3 cases); 11 in ``test_generic_aggregates.py`` adding
+  ``test_distribution`` + ``TestDistribution`` (10 cases inc. 4-axis
+  categorical parametrize)) plus 3 new frontend smoke tests in
+  ``InlineChart.test.tsx`` for the Q8 2-D stacked-bar shape. Targeted
+  gates: ``ruff check`` clean (after fixing 2 RUF005 + 1 E501 +
+  ``ruff format`` auto-rewrite of all 4 touched files); ``mypy
+  app/modules/chat/tools.py app/modules/vehicles/generic_aggregates.py``
+  clean; full ``pytest`` (minus pre-existing
+  ``test_index_ddl_constant`` + ``test_age_mileage_stats``) ⇒ 1366
+  passed, 1 skipped, 2 xfailed, 1 xpassed. Frontend ``npm test --
+  InlineChart`` ⇒ 19 passed (was 16) + ESLint clean.
+- Implementation choices worth pinning for downstream tasks:
+  * **Bucket-axis CASE expressions** are centralised in
+    ``_bucket_axis_expression(buckets_of, snapshot_date) -> (bucket_expr,
+    bucket_label_order, extra_predicates)``. Range axes return the
+    pre-built CASE + the deterministic label sequence; categorical
+    axes return ``(direct_column_expr, [], [])``. This dispatch
+    pattern keeps the SQL surface focused (the helper body itself is
+    ~30 lines per branch).
+  * **Pinned bucket boundaries** live as module-level constants —
+    ``_MILEAGE_RANGE_LABELS``, ``_AGE_RANGE_LABELS``,
+    ``_YEAR_RANGE_LABELS``, ``_ZERO_MILEAGE_LABEL`` — exported via
+    ``__all__``. The chat-tool body re-imports
+    ``generic_aggregates._ZERO_MILEAGE_LABEL`` (the sole cross-module
+    coupling) when prepending the ``0 km (new)`` bucket, keeping the
+    label literal in one place.
+  * **CASE bucket boundaries are `[a, b)` (lower-inclusive,
+    upper-exclusive)** — ``rida < 50_000`` is ``0-50k`` so a row with
+    ``rida = 50000`` lands in ``50-100k``. Documented inline as the
+    fixture's distribution-by-mileage assertion verifies the boundary
+    behaviour (5/3/1/2/3/1 split for the 15-row fixture).
+  * **``year_range`` + ``registration_year_range`` share the same**
+    ``_year_range_case`` helper. The registration-year axis uses
+    ``func.extract("year", VehicleSnapshot.pirm_reg_data_lt)`` to
+    project the year column; both axes use identical bucket labels
+    (``Pre-1990`` / ``1990-1999`` / ``2000-2009`` / ``2010-2014`` /
+    ``2015-2019`` / ``2020+``). Picked these labels because they
+    mirror the ``age_range`` bucket count (6) — the spec doesn't pin
+    explicit year boundaries, just says "production-year buckets per
+    design.md".
+  * **``include_zero_mileage`` policy is at the chat-tool body layer.**
+    Default (``False``): the chat tool body adds ``rida > 0`` to the
+    predicates BEFORE calling ``distribution(...)`` so the helper-side
+    ``mileage_range`` CASE never sees zero rows. Opt-in (``True``):
+    the chat tool body issues a SEPARATE ``count_vehicles`` query with
+    ``rida == 0`` to count the new-car bucket, then adds
+    ``rida > 0`` to the main predicates so the standard CASE labels
+    stay clean, and finally **prepends** the ``0 km (new)`` row to the
+    helper's output. Pinned by
+    ``test_get_distribution_mileage_range_excludes_zero_rida_by_default`` +
+    ``test_get_distribution_mileage_range_include_zero_prepends_bucket``.
+  * **2-D categorical cross-tab** mirrors the T05 ``time_series``
+    pattern verbatim: the chat-tool body pre-computes top-N via
+    ``top_by_metric(metric="count", n=1000)`` then issues two
+    ``distribution(..., series_keys=top_n_or_tail)`` calls (one for the
+    top-N, one for the tail rolled up to ``Other`` in Python). The
+    helper exports ``series_keys: list[str]`` kwarg per the T05 brief
+    note so the SQL stays deterministic + cacheable.
+  * **NULL-bucket rows are dropped** for categorical axes
+    (``buckets_of in {fuel, body_type, marke, region, owner_type}``) —
+    the helper coerces them to ``""``, the chat-tool body filters
+    ``row["bucket"] not in (None, "")``. Range axes preserve them via
+    the deterministic label sequence (zero-count buckets stay so the
+    chart x-axis is stable).
+  * **``select_from(VehicleSnapshot)`` anchor** is applied in the
+    multi-series path (it joins lookup tables for
+    ``buckets_of in {fuel, region}`` AND/OR ``group_by in {fuel,
+    region}``). Mirrors the T04/T05 pattern documented in their notes.
+  * **``include_zero_mileage`` in 2-D mode** — the chat-tool body
+    surfaces the zero-mileage bucket with ALL series=0 and the count
+    rolled into ``Other`` (when an Other column exists). Rationale: a
+    proper per-series split of zero-mileage rows would double the SQL
+    surface for a chart that's primarily a sanity-check column; the
+    LLM should narrate the count separately. Pinned implicitly by
+    ``test_get_distribution_mileage_range_include_zero_prepends_bucket``
+    (single-series mode) — 2-D + include_zero_mileage isn't in the
+    coverage table so it's not pinned by an explicit test.
+- **Boundary expansion (none required)**. The relaxed ``test_tools.py``
+  snapshot assertions from T03/T04/T05 already accept ``>= 10`` + the
+  catalog-superset shape, so registering the 14th tool didn't break
+  them. T05's ``test_build_tools_returns_at_least_thirteen_after_t05``
+  stayed unchanged (still ``>= 13``); T06 adds
+  ``test_build_tools_returns_at_least_fourteen_after_t06`` for the
+  final count.
+- **Reviewer-required notes** (the riskiest aspects, per the task brief):
+  * Range vs categorical bucket-shape branching: the
+    ``_bucket_axis_expression`` dispatcher returns a 3-tuple
+    ``(bucket_expr, bucket_label_order, extra_predicates)`` whose
+    contract is encoded in the type annotations + the helper docstring.
+    The chat-tool body's single-series path branches on whether
+    ``bucket_label_order`` is empty — non-empty (range) ⇒ preserve
+    deterministic order + backfill zero-count rows; empty
+    (categorical) ⇒ sort by count desc.
+  * 2-D categorical cross-tab: pinned by
+    ``test_get_distribution_categorical_2d_fuel_by_marke`` (Q8 shape) +
+    ``test_get_distribution_top_8_plus_other_cap_on_group_by`` (12
+    seeded marques ⇒ 9 y_keys). The Q8 case is the canonical exemplar.
+  * ``include_zero_mileage`` two-call ``count_vehicles`` + main
+    ``distribution`` issue is mildly subtle — could fold into one query
+    via UNION ALL but the two-query shape is simpler to reason about
+    and the cache layer already treats them as distinct keys.
+- Follow-up notes for T07 / T08 / T09:
+  * **T07 system-prompt rubric** must list ``get_distribution`` as the
+    fourth canonical tool alongside ``get_count`` /
+    ``get_top_by_metric`` / ``get_time_series``. The 9-value
+    ``buckets_of`` enum is large; consider summarising as "range axes
+    (mileage_range, age_range, year_range, registration_year_range) +
+    categorical axes (fuel, body_type, marke, region, owner_type)" so
+    the prompt doesn't bloat. Few-shot example for Q8
+    ``get_distribution(buckets_of="fuel", group_by="marke")`` is the
+    canonical 2-D demonstration.
+  * **T08 question-coverage tests** for Q8 + Q16 (``mileage_range`` +
+    fuel cross-tab) ride directly on the assertion shape pinned in
+    ``test_get_distribution_categorical_2d_fuel_by_marke``. No clock
+    monkeypatching needed for these (the distribution tool doesn't
+    use ``_now()``).
+  * **T09 alembic migration** — the spec already pins three composite
+    indexes; T06 didn't surface a fourth need (the production-shape
+    perf check belongs to T10's smoke).
+- Targeted gates (all green): ``ruff check`` + ``ruff format --check``
+  + ``mypy app/modules/chat/tools.py
+  app/modules/vehicles/generic_aggregates.py`` + ``pytest tests/chat
+  tests/vehicles/test_generic_aggregates.py`` (260 passed) + full
+  ``pytest`` minus pre-existing failures (1366 passed) + frontend
+  ``npm test -- InlineChart`` (19 passed) + ``npm run lint`` (clean).
 
 ### T07 notes
 

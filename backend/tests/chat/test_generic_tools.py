@@ -1186,3 +1186,361 @@ class TestBuildToolsIncludesGetTimeSeries:
                 assert len(doc.strip()) >= 20
                 return
         pytest.fail("get_top_by_metric tool not in build_tools()")
+
+
+# ---------------------------------------------------------------------------
+# get_distribution — REQ-4 happy path + per-bucket-axis + 2-D cross-tab
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_get_distribution(populated_session: AsyncSession) -> None:
+    """REQ-4 happy-path acceptance —
+    ``get_distribution(buckets_of="mileage_range", group_by="fuel")`` returns
+    6 x-buckets stacked by fuel (top-8 + Other).
+
+    The fixture has 4 distinct fuels (Benzinas, Dyzelinas, Elektra, NULL —
+    counted as Other / dropped); top-8 cap doesn't trigger here so every
+    non-NULL fuel ends up as a series. Pinning the chart type + stacked
+    flag is the load-bearing assertion.
+
+    Top-level alias of
+    :meth:`TestGetDistribution.test_get_distribution_mileage_range_fuel_2d`
+    so the accept-check command in ``tasks.md`` can target this test
+    directly via ``::test_get_distribution``.
+    """
+    from app.modules.chat import tools as tools_module
+    from app.modules.chat.schemas import ChartSpec
+
+    tools_module._reset_generic_tools_cache_for_tests()
+
+    result = await tools_module.get_distribution(
+        _make_ctx(populated_session),
+        snapshot_date=_SNAPSHOT_DATE,
+        buckets_of="mileage_range",
+        group_by="fuel",
+    )
+    assert isinstance(result, ChartSpec)
+    assert result.type == "bar"
+    assert result.stacked is True
+    # Six fixed mileage buckets (no include_zero_mileage prepend).
+    assert len(result.data) == 6
+    bucket_labels = [row[result.x_key] for row in result.data]
+    assert bucket_labels == [
+        "0-50k",
+        "50-100k",
+        "100-150k",
+        "150-200k",
+        "200-300k",
+        "300k+",
+    ]
+
+
+@pytest.mark.asyncio
+class TestGetDistribution:
+    """Per-bucket-axis behaviour + 2-D cross-tab + include_zero_mileage."""
+
+    @pytest.mark.parametrize(
+        "buckets_of",
+        [
+            "mileage_range",
+            "age_range",
+            "year_range",
+            "registration_year_range",
+            "fuel",
+            "body_type",
+            "marke",
+            "region",
+            "owner_type",
+        ],
+    )
+    async def test_get_distribution_each_buckets_of_axis_returns_chart_spec(
+        self,
+        populated_session: AsyncSession,
+        buckets_of: str,
+    ) -> None:
+        """Every ``buckets_of`` enum value (9 cases) returns a well-formed
+        ``ChartSpec`` against the seeded fixture."""
+        from app.modules.chat import tools as tools_module
+        from app.modules.chat.schemas import ChartSpec
+
+        tools_module._reset_generic_tools_cache_for_tests()
+
+        result = await tools_module.get_distribution(
+            _make_ctx(populated_session),
+            snapshot_date=_SNAPSHOT_DATE,
+            buckets_of=buckets_of,  # type: ignore[arg-type]
+        )
+        assert isinstance(result, ChartSpec)
+        assert result.type == "bar"
+        # Single-series mode ⇒ stacked=False, y_keys=["count"].
+        assert result.stacked is False
+        assert result.y_keys == ["count"]
+
+    async def test_get_distribution_mileage_range_excludes_zero_rida_by_default(
+        self,
+        populated_session: AsyncSession,
+    ) -> None:
+        """REQ-7 — when ``buckets_of="mileage_range"`` and
+        ``include_zero_mileage=False`` (default), rows with ``RIDA = 0``
+        are excluded from all buckets."""
+        import hashlib
+
+        import sqlalchemy as sa
+
+        from app.modules.chat import tools as tools_module
+
+        tools_module._reset_generic_tools_cache_for_tests()
+
+        active_status_id = (
+            await populated_session.execute(
+                sa.select(DaeStatusas.id).where(DaeStatusas.code == "T")
+            )
+        ).scalar_one()
+        for i in range(2):
+            populated_session.add(
+                VehicleSnapshot(
+                    snapshot_date=_SNAPSHOT_DATE,
+                    marke=f"NEW{i}",
+                    komercinis_pav=f"M{i}",
+                    gamybos_metai=2025,
+                    rida=0,
+                    dae_statusas_id=active_status_id,
+                    soft_identity_hash=hashlib.sha256(f"new-{i}-soft".encode()).digest(),
+                    row_hash=hashlib.sha256(f"new-{i}-row".encode()).digest(),
+                )
+            )
+        await populated_session.commit()
+
+        result = await tools_module.get_distribution(
+            _make_ctx(populated_session),
+            snapshot_date=_SNAPSHOT_DATE,
+            buckets_of="mileage_range",
+        )
+        # Six fixed buckets in the deterministic order.
+        bucket_labels = [row[result.x_key] for row in result.data]
+        assert bucket_labels == [
+            "0-50k",
+            "50-100k",
+            "100-150k",
+            "150-200k",
+            "200-300k",
+            "300k+",
+        ]
+        # The 2 seeded RIDA=0 rows are excluded — the total across buckets
+        # equals the original 13 active fixture rows (status=active default).
+        total = sum(int(row["count"]) for row in result.data)
+        assert total == 13
+
+    async def test_get_distribution_mileage_range_include_zero_prepends_bucket(
+        self,
+        populated_session: AsyncSession,
+    ) -> None:
+        """REQ-7 / REQ-4 — ``include_zero_mileage=True`` prepends the
+        ``0 km (new)`` bucket and includes RIDA=0 rows in its count."""
+        import hashlib
+
+        import sqlalchemy as sa
+
+        from app.modules.chat import tools as tools_module
+
+        tools_module._reset_generic_tools_cache_for_tests()
+
+        active_status_id = (
+            await populated_session.execute(
+                sa.select(DaeStatusas.id).where(DaeStatusas.code == "T")
+            )
+        ).scalar_one()
+        for i in range(2):
+            populated_session.add(
+                VehicleSnapshot(
+                    snapshot_date=_SNAPSHOT_DATE,
+                    marke=f"NEW2-{i}",
+                    komercinis_pav=f"M{i}",
+                    gamybos_metai=2025,
+                    rida=0,
+                    dae_statusas_id=active_status_id,
+                    soft_identity_hash=hashlib.sha256(f"new2-{i}-soft".encode()).digest(),
+                    row_hash=hashlib.sha256(f"new2-{i}-row".encode()).digest(),
+                )
+            )
+        await populated_session.commit()
+
+        result = await tools_module.get_distribution(
+            _make_ctx(populated_session),
+            snapshot_date=_SNAPSHOT_DATE,
+            buckets_of="mileage_range",
+            include_zero_mileage=True,
+        )
+        bucket_labels = [row[result.x_key] for row in result.data]
+        assert bucket_labels == [
+            "0 km (new)",
+            "0-50k",
+            "50-100k",
+            "100-150k",
+            "150-200k",
+            "200-300k",
+            "300k+",
+        ]
+        by_label = {row[result.x_key]: int(row["count"]) for row in result.data}
+        assert by_label["0 km (new)"] == 2
+
+    async def test_get_distribution_categorical_2d_fuel_by_marke(
+        self,
+        populated_session: AsyncSession,
+    ) -> None:
+        """REQ-4 / Q8 — ``buckets_of="fuel", group_by="marke"`` (the
+        canonical 2-D categorical cross-tab) returns one row per distinct
+        fuel, with one column per top-N marke + ``Other`` if the tail is
+        non-empty."""
+        from app.modules.chat import tools as tools_module
+        from app.modules.chat.schemas import ChartSpec
+
+        tools_module._reset_generic_tools_cache_for_tests()
+
+        result = await tools_module.get_distribution(
+            _make_ctx(populated_session),
+            snapshot_date=_SNAPSHOT_DATE,
+            buckets_of="fuel",
+            group_by="marke",
+        )
+        assert isinstance(result, ChartSpec)
+        assert result.type == "bar"
+        assert result.stacked is True
+        # The fixture has 10 marques. Top-8 + ``Other`` = 9 series total.
+        assert len(result.y_keys) == 9
+        assert "Other" in result.y_keys
+
+    async def test_get_distribution_top_8_plus_other_cap_on_group_by(
+        self,
+        async_db_session: AsyncSession,
+    ) -> None:
+        """REQ-4 / Q5 — when ``group_by`` produces > 8 distinct series,
+        cap at top-8 by total count + roll the tail into a single
+        ``Other`` series.
+
+        Seed 12 distinct marques against the active fleet; assert the
+        resulting ``y_keys`` length is 9 (top-8 + ``Other``)."""
+        import hashlib
+
+        import sqlalchemy as sa
+
+        from app.modules.chat import tools as tools_module
+
+        await _ingest_fixture(async_db_session)
+        tools_module._reset_generic_tools_cache_for_tests()
+
+        active_status_id = (
+            await async_db_session.execute(
+                sa.select(DaeStatusas.id).where(DaeStatusas.code == "T")
+            )
+        ).scalar_one()
+        # Seed 12 distinct made-up marques (rank-weighted counts so the
+        # top-8 selection is deterministic).
+        for rank in range(12):
+            marke = f"BRAND{rank:02d}"
+            count = (12 - rank) if rank < 8 else 1
+            for k in range(count):
+                async_db_session.add(
+                    VehicleSnapshot(
+                        snapshot_date=_SNAPSHOT_DATE,
+                        marke=marke,
+                        komercinis_pav=f"M{k}",
+                        gamybos_metai=2024,
+                        rida=20000,
+                        dae_statusas_id=active_status_id,
+                        keb_pavadinimas="Sedanas",
+                        soft_identity_hash=hashlib.sha256(
+                            f"top8-{rank}-{k}-soft".encode()
+                        ).digest(),
+                        row_hash=hashlib.sha256(f"top8-{rank}-{k}-row".encode()).digest(),
+                    )
+                )
+        await async_db_session.commit()
+
+        result = await tools_module.get_distribution(
+            _make_ctx(async_db_session),
+            snapshot_date=_SNAPSHOT_DATE,
+            buckets_of="body_type",
+            group_by="marke",
+        )
+        # Top-8 + Other = 9 series total.
+        assert len(result.y_keys) == 9
+        assert "Other" in result.y_keys
+
+
+@pytest.mark.asyncio
+class TestGetDistributionCache:
+    """REQ-10 — repeat call with same args skips the SQL helper."""
+
+    async def test_get_distribution_cache_hit_skips_sql_on_second_call(
+        self,
+        populated_session: AsyncSession,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from app.modules.chat import tools as tools_module
+        from app.modules.vehicles import generic_aggregates
+
+        tools_module._reset_generic_tools_cache_for_tests()
+
+        call_count = {"n": 0}
+        original = generic_aggregates.distribution
+
+        async def _spy(*args, **kwargs):  # type: ignore[no-untyped-def]
+            call_count["n"] += 1
+            return await original(*args, **kwargs)
+
+        monkeypatch.setattr(generic_aggregates, "distribution", _spy)
+
+        first = await tools_module.get_distribution(
+            _make_ctx(populated_session),
+            snapshot_date=_SNAPSHOT_DATE,
+            buckets_of="mileage_range",
+        )
+        second = await tools_module.get_distribution(
+            _make_ctx(populated_session),
+            snapshot_date=_SNAPSHOT_DATE,
+            buckets_of="mileage_range",
+        )
+        assert first.data == second.data
+        assert call_count["n"] == 1, (
+            f"expected distribution to be invoked exactly once "
+            f"(cache hit on 2nd call); got {call_count['n']}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Registry — get_distribution is registered alongside the existing 13 tools
+# ---------------------------------------------------------------------------
+
+
+class TestBuildToolsIncludesGetDistribution:
+    """``build_tools()`` returns 14 tools after T06 (final count).
+
+    (10 narrow + ``get_count`` + ``get_top_by_metric`` + ``get_time_series``
+    + ``get_distribution``.)
+    """
+
+    def test_build_tools_returns_at_least_fourteen_after_t06(self) -> None:
+        from app.modules.chat.tools import build_tools
+
+        tools = build_tools()
+        assert len(tools) >= 14, f"expected at least 14 tools, got {len(tools)}"
+
+    def test_get_distribution_is_registered(self) -> None:
+        from app.modules.chat.tools import build_tools
+
+        names = {tool.name for tool in build_tools()}
+        assert "get_distribution" in names
+
+    def test_get_distribution_docstring_at_least_twenty_chars(self) -> None:
+        """LLM-load-bearing — the tool docstring is the model's only signal."""
+        from app.modules.chat.tools import build_tools
+
+        for tool in build_tools():
+            if tool.name == "get_distribution":
+                doc = tool.function.__doc__
+                assert doc is not None
+                assert len(doc.strip()) >= 20
+                return
+        pytest.fail("get_distribution tool not in build_tools()")

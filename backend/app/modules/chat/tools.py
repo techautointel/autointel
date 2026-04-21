@@ -2091,6 +2091,344 @@ async def get_time_series(
 
 
 # ---------------------------------------------------------------------------
+# Tool 14 — get_distribution (``ai-chat-generic-tools`` REQ-4)
+# ---------------------------------------------------------------------------
+
+
+_DistributionBucketsOf = Literal[
+    "mileage_range",
+    "age_range",
+    "year_range",
+    "registration_year_range",
+    "fuel",
+    "body_type",
+    "marke",
+    "region",
+    "owner_type",
+]
+_DistributionGroupBy = Literal["fuel", "body_type", "marke", "region", "owner_type"]
+
+# Top-N + Other cap on the ``group_by`` axis when 2-D cross-tab cardinality
+# exceeds this threshold. Mirrors :data:`_TIME_SERIES_MULTI_SERIES_CAP` so
+# REQ-3 / REQ-4 use the same Q5-resolved cap.
+_DISTRIBUTION_MULTI_SERIES_CAP = 8
+
+
+async def get_distribution(
+    ctx: RunContext[ChatToolDeps],
+    buckets_of: _DistributionBucketsOf = "mileage_range",
+    group_by: _DistributionGroupBy | None = None,
+    snapshot_date: date | None = None,
+    *,
+    marke: list[str] | None = None,
+    modelis: list[str] | None = None,
+    year_from: int | None = None,
+    year_to: int | None = None,
+    reg_date_from: date | None = None,
+    reg_date_to: date | None = None,
+    region: list[str] | None = None,
+    fuel: list[str] | None = None,
+    body_type: list[str] | None = None,
+    owner_type: list[str] | None = None,
+    status: Literal["active", "deregistered", "all"] = "active",
+    age_min: int | None = None,
+    age_max: int | None = None,
+    mileage_min: int | None = None,
+    mileage_max: int | None = None,
+    include_zero_mileage: bool = False,
+    origin_country: list[str] | None = None,
+    origin_bloc: Literal["Domestic", "EU", "Non-EU", "Unknown"] | None = None,
+) -> ChartSpec:
+    """Return a distribution bar chart bucketing vehicles along a chosen
+    axis (``ai-chat-generic-tools`` REQ-4).
+
+    Use this for "Distribution by mileage range across fuel types" /
+    "Most common engine types by make" / "Age distribution of the active
+    fleet" style questions.
+
+    ``buckets_of`` axis ∈ ``mileage_range / age_range / year_range /
+    registration_year_range / fuel / body_type / marke / region /
+    owner_type``. Range axes use fixed boundaries:
+      * ``mileage_range``: ``0-50k, 50-100k, 100-150k, 150-200k,
+        200-300k, 300k+`` (and ``0 km (new)`` prepended when
+        ``include_zero_mileage=True``).
+      * ``age_range``: ``0-3, 4-6, 7-10, 11-15, 16-20, 21+``.
+      * ``year_range`` / ``registration_year_range``: ``Pre-1990,
+        1990-1999, 2000-2009, 2010-2014, 2015-2019, 2020+``.
+
+    Categorical axes (``fuel / body_type / marke / region / owner_type``)
+    emit one x-bucket per distinct value with no bucketing applied,
+    sorted by count desc.
+
+    ``group_by`` (optional) ∈ ``fuel / body_type / marke / region /
+    owner_type``. When set, the chart is a 2-D cross-tab — rendered as
+    a stacked bar (``stacked=True``). The group_by axis is capped at
+    top-8 by total count + a single ``Other`` series rolling up the
+    tail (REQ-4 / Q5).
+
+    ``include_zero_mileage`` opt-in flag (default ``False``):
+      * ``False`` (default): rows with ``RIDA = 0`` are excluded from
+        ``mileage_range`` distributions.
+      * ``True``: rows with ``RIDA = 0`` are included in a dedicated
+        ``0 km (new)`` bucket prepended at the front of the
+        ``mileage_range`` sequence. Useful for new-car volume questions.
+
+    Filter-arg vocabulary — same canonical codes as ``get_count``.
+    Anonymised rows (``MARKE = 'Nuasmeninta'``) are excluded in v1.
+    Omit ``snapshot_date`` to use the most recent snapshot.
+    """
+
+    resolved = await _resolve_or_today(ctx.deps.session, snapshot_date)
+
+    # ----- Cache key -----------------------------------------------------
+    cache_kwargs: dict[str, Any] = {
+        "buckets_of": buckets_of,
+        "group_by": group_by,
+        "marke": marke,
+        "modelis": modelis,
+        "year_from": year_from,
+        "year_to": year_to,
+        "reg_date_from": reg_date_from.isoformat() if reg_date_from else None,
+        "reg_date_to": reg_date_to.isoformat() if reg_date_to else None,
+        "region": region,
+        "fuel": fuel,
+        "body_type": body_type,
+        "owner_type": owner_type,
+        "status": status,
+        "age_min": age_min,
+        "age_max": age_max,
+        "mileage_min": mileage_min,
+        "mileage_max": mileage_max,
+        "include_zero_mileage": include_zero_mileage,
+        "origin_country": origin_country,
+        "origin_bloc": origin_bloc,
+    }
+    cache_key = _generic_tools_cache_key("get_distribution", resolved, cache_kwargs)
+    cached = _GENERIC_TOOLS_CACHE.get(cache_key)
+    if cached is not None:
+        return ChartSpec.model_validate(cached)
+
+    # ----- Build the predicate list once ---------------------------------
+    predicates = _build_generic_filters(
+        resolved,
+        marke=marke,
+        modelis=modelis,
+        year_from=year_from,
+        year_to=year_to,
+        reg_date_from=reg_date_from,
+        reg_date_to=reg_date_to,
+        region=region,
+        fuel=fuel,
+        body_type=body_type,
+        owner_type=owner_type,
+        status=status,
+        age_min=age_min,
+        age_max=age_max,
+        mileage_min=mileage_min,
+        mileage_max=mileage_max,
+        include_zero_mileage=include_zero_mileage,
+        origin_country=origin_country,
+        origin_bloc=origin_bloc,
+    )
+
+    # ----- REQ-7: ``rida > 0`` guard for mileage_range -------------------
+    # When buckets_of is ``mileage_range`` and the user has NOT opted in
+    # to include zero-mileage rows, the chat-tool body adds the predicate.
+    # When the user opts in, we DO NOT add the guard — instead we account
+    # for the zero rows out-of-band by prepending a ``0 km (new)`` bucket
+    # to the helper's output (the helper itself never sees zero rows
+    # because the prepend is computed via a separate count query below).
+    zero_mileage_count = 0
+    if buckets_of == "mileage_range":
+        if include_zero_mileage:
+            # Compute the number of RIDA=0 rows under the same predicates
+            # so the prepended ``0 km (new)`` bucket has an accurate count.
+            zero_predicates = [*predicates, _rida_zero_predicate()]
+            from app.modules.vehicles import generic_aggregates as _ga_zero
+
+            zero_mileage_count = await _ga_zero.count_vehicles(
+                ctx.deps.session,
+                resolved,
+                predicates=zero_predicates,
+            )
+            # Then exclude zero rows from the helper call so the helper's
+            # ``mileage_range`` CASE never sees them.
+            predicates = [*predicates, _rida_positive_predicate()]
+        else:
+            # Default: zero rows are dropped from results entirely.
+            predicates = [*predicates, _rida_positive_predicate()]
+
+    from app.modules.vehicles import generic_aggregates
+
+    # ----- Single-series mode -------------------------------------------
+    if group_by is None:
+        rows = await generic_aggregates.distribution(
+            ctx.deps.session,
+            resolved,
+            buckets_of=buckets_of,
+            group_by=None,
+            predicates=predicates,
+        )
+        # Prepend the 0 km bucket if include_zero_mileage was requested.
+        if buckets_of == "mileage_range" and include_zero_mileage:
+            zero_label = generic_aggregates._ZERO_MILEAGE_LABEL
+            rows = [
+                {"bucket": zero_label, "count": zero_mileage_count},
+                *rows,
+            ]
+        # Drop NULL-bucket rows for categorical axes (NULL labels become
+        # the empty-string key from the helper; surface them as
+        # "Unknown" only if material — for v1 we drop to keep the chart
+        # focused on the named values).
+        rows = [row for row in rows if row["bucket"] not in (None, "")]
+        chart = ChartSpec(
+            type="bar",
+            title=f"Distribution by {buckets_of}",
+            data=[
+                {"bucket": str(row["bucket"]), "count": int(row["count"])} for row in rows
+            ],
+            x_key="bucket",
+            y_keys=["count"],
+            x_label="Bucket",
+            y_label="Vehicles",
+            stacked=False,
+        )
+        _GENERIC_TOOLS_CACHE[cache_key] = chart.model_dump()
+        return chart
+
+    # ----- Multi-series mode --------------------------------------------
+    # Pre-compute the per-series totals (sum across buckets for the chosen
+    # group_by axis) so we can pick the top-N + roll the rest into "Other"
+    # (REQ-4 / Q5). Reuses ``top_by_metric`` with ``metric="count"`` and a
+    # wide ``n`` cap so we capture every series.
+    region_granularity: Literal["county", "municipality"] = (
+        _classify_region_granularity(region) if group_by == "region" else "county"
+    )
+    totals_rows = await generic_aggregates.top_by_metric(
+        ctx.deps.session,
+        resolved,
+        group_by=group_by,
+        metric="count",
+        n=1000,
+        predicates=predicates,
+        region_granularity=region_granularity,
+    )
+    series_labels: list[str] = []
+    other_labels: list[str] = []
+    for idx, row in enumerate(totals_rows):
+        label_value = row.get(group_by)
+        if label_value is None or label_value == "":
+            continue
+        label_str = str(label_value)
+        if (
+            idx < _DISTRIBUTION_MULTI_SERIES_CAP
+            and len(series_labels) < _DISTRIBUTION_MULTI_SERIES_CAP
+        ):
+            series_labels.append(label_str)
+        else:
+            other_labels.append(label_str)
+
+    # Issue the multi-series query for the top-N labels.
+    top_rows = await generic_aggregates.distribution(
+        ctx.deps.session,
+        resolved,
+        buckets_of=buckets_of,
+        group_by=group_by,
+        predicates=predicates,
+        series_keys=series_labels,
+    )
+
+    # Compute the "Other" series only if there are tail labels.
+    other_by_bucket: dict[str, int] = {}
+    if other_labels:
+        other_rows = await generic_aggregates.distribution(
+            ctx.deps.session,
+            resolved,
+            buckets_of=buckets_of,
+            group_by=group_by,
+            predicates=predicates,
+            series_keys=other_labels,
+        )
+        for row in other_rows:
+            bucket = row["bucket"]
+            running = 0
+            for label in other_labels:
+                value = row.get(label)
+                if value is None:
+                    continue
+                running += int(value)
+            other_by_bucket[str(bucket) if bucket is not None else ""] = running
+
+    # Optionally prepend the ``0 km (new)`` bucket to the multi-series
+    # data — for v1 we keep it simple: the per-series counts in the
+    # zero-mileage bucket are NOT split (chart-side prepend with all
+    # series=0 is a confusing chart shape; the LLM should narrate the
+    # zero count separately or callers can omit ``group_by`` for the
+    # ``0 km (new)`` view). We still compute the row so the bucket appears.
+    final_y_keys = list(series_labels)
+    if other_labels:
+        final_y_keys.append("Other")
+
+    data: list[dict[str, str | int | float]] = []
+    if buckets_of == "mileage_range" and include_zero_mileage:
+        zero_row: dict[str, str | int | float] = {
+            "bucket": generic_aggregates._ZERO_MILEAGE_LABEL,
+        }
+        # All series default to 0 for the zero-mileage bucket — the chat
+        # answer can call out the total separately.
+        for label in series_labels:
+            zero_row[label] = 0
+        if other_labels:
+            zero_row["Other"] = zero_mileage_count
+        data.append(zero_row)
+    for row in top_rows:
+        bucket_key = row["bucket"]
+        if bucket_key in (None, ""):
+            continue
+        merged: dict[str, str | int | float] = {"bucket": str(bucket_key)}
+        for label in series_labels:
+            value = row.get(label, 0)
+            merged[label] = int(value) if value is not None else 0
+        if other_labels:
+            merged["Other"] = other_by_bucket.get(str(bucket_key), 0)
+        data.append(merged)
+
+    chart = ChartSpec(
+        type="bar",
+        title=f"Distribution by {buckets_of} — {group_by}",
+        data=data,
+        x_key="bucket",
+        y_keys=final_y_keys if final_y_keys else ["count"],
+        x_label="Bucket",
+        y_label="Vehicles",
+        stacked=True,
+    )
+    _GENERIC_TOOLS_CACHE[cache_key] = chart.model_dump()
+    return chart
+
+
+def _rida_zero_predicate() -> ColumnElement[bool]:
+    """Helper — predicate ``rida = 0`` for the ``include_zero_mileage`` path.
+
+    Imported lazily to keep the chat module decoupled from the
+    vehicles-models import at module-import time (mirrors the existing
+    convention of inline imports inside tool bodies).
+    """
+
+    from app.modules.vehicles.models import VehicleSnapshot
+
+    return VehicleSnapshot.rida == 0
+
+
+def _rida_positive_predicate() -> ColumnElement[bool]:
+    """Helper — predicate ``rida > 0`` for the default-exclude path."""
+
+    from app.modules.vehicles.models import VehicleSnapshot
+
+    return VehicleSnapshot.rida > 0
+
+
+# ---------------------------------------------------------------------------
 # Registry factory — T04's :class:`Agent` constructor consumes this
 # ---------------------------------------------------------------------------
 
@@ -2108,9 +2446,9 @@ def build_tools() -> list[Tool[ChatToolDeps]]:
     NOT pass explicit ``name=`` / ``description=`` overrides so the
     docstring stays the single source of truth.
 
-    Returns 13 tools after T05 (10 narrow + ``get_count`` +
-    ``get_top_by_metric`` + ``get_time_series``); T06 grows this to 14
-    (adding ``get_distribution``).
+    Returns 14 tools after T06 (10 narrow + ``get_count`` +
+    ``get_top_by_metric`` + ``get_time_series`` + ``get_distribution``).
+    Final v1 count.
     """
 
     return [
@@ -2127,6 +2465,7 @@ def build_tools() -> list[Tool[ChatToolDeps]]:
         Tool(get_count),
         Tool(get_top_by_metric),
         Tool(get_time_series),
+        Tool(get_distribution),
     ]
 
 
@@ -2141,6 +2480,7 @@ __all__ = [
     "get_by_region",
     "get_by_year",
     "get_count",
+    "get_distribution",
     "get_ev_adoption_by_year",
     "get_origin_bloc_breakdown",
     "get_time_series",

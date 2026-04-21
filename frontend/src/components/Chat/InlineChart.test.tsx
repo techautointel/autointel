@@ -297,6 +297,51 @@ describe("InlineChart — area", () => {
 // Numeric formatting (>999 thousands separators)
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Bar — 2-D stacked (ai-chat-generic-tools T06: get_distribution(buckets_of=fuel,
+// group_by=marke) — Q8 cross-tab shape)
+// ---------------------------------------------------------------------------
+
+describe("InlineChart — 2-D stacked bar (get_distribution Q8)", () => {
+  // Mirrors the chat-tool body's payload shape for
+  // get_distribution(buckets_of="fuel", group_by="marke") — one column per
+  // top-N marque + an "Other" tail series rolled up by the chat tool body.
+  const stackedBarSpec: ChartSpec = {
+    type: "bar",
+    title: "Distribution by fuel — marke",
+    data: [
+      { bucket: "Benzinas", BMW: 12, AUDI: 8, VW: 6, Other: 4 },
+      { bucket: "Dyzelinas", BMW: 18, AUDI: 14, VW: 9, Other: 7 },
+      { bucket: "Elektra", BMW: 2, AUDI: 1, VW: 0, Other: 5 },
+    ],
+    x_key: "bucket",
+    y_keys: ["BMW", "AUDI", "VW", "Other"],
+    x_label: null,
+    y_label: null,
+    stacked: true,
+  }
+
+  it("renders the stacked bar chart title", () => {
+    const { container } = renderWithProviders(<InlineChart spec={stackedBarSpec} />)
+    expect(container.textContent).toContain("Distribution by fuel — marke")
+  })
+
+  it("renders one Recharts <Bar> series per y_key", () => {
+    const { container } = renderWithProviders(<InlineChart spec={stackedBarSpec} />)
+    // Recharts renders each Bar as a `.recharts-bar` group. Four series →
+    // four `.recharts-bar` groups.
+    const barSeries = container.querySelectorAll(".recharts-bar")
+    expect(barSeries.length).toBe(4)
+  })
+
+  it("emits no 6-digit hex literal anywhere", () => {
+    const { container } = renderWithProviders(<InlineChart spec={stackedBarSpec} />)
+    assertNoHexInColorAttrs(container)
+  })
+})
+
+// ---------------------------------------------------------------------------
+
 describe("InlineChart — numeric formatting", () => {
   it("formats axis-tick / legend numerics with `Intl.NumberFormat('en-US')` separators when >999", () => {
     // Bar chart with a single 5-digit count → Y-axis tick set must include
