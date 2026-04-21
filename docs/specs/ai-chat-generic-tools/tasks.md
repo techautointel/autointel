@@ -139,7 +139,7 @@
 
 ## T05 — `get_time_series` tool + multi-series + clock mocking + tests
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `backend/app/modules/chat/tools.py` (`get_time_series` body + the `_now()` helper + register) · `backend/app/modules/vehicles/generic_aggregates.py` (`time_series` helper) · `backend/tests/chat/test_generic_tools.py` (extend) · `backend/tests/vehicles/test_generic_aggregates.py` (extend)
 - **Depends**: T03 (uses shared filter helper from T02 + cache pattern from T03)
 - **Accept**: `cd backend && uv run pytest backend/tests/chat/test_generic_tools.py::test_get_time_series -v && uv run pytest backend/tests/vehicles/test_generic_aggregates.py::test_time_series -v` — all green
@@ -663,7 +663,107 @@ Appended by implementer/debugger. One section per task.
 
 ### T05 notes
 
-- (empty)
+- Attempt 1 — passed on first GREEN. 19 new tests across the two files
+  (11 in ``test_generic_tools.py`` adding ``test_get_time_series`` +
+  ``TestGetTimeSeries`` (6 cases) + ``TestGetTimeSeriesCache`` (1 case) +
+  ``TestBuildToolsIncludesGetTimeSeries`` (3 cases); 8 in
+  ``test_generic_aggregates.py`` adding ``test_time_series`` +
+  ``TestTimeSeries`` (7 cases)). Targeted gates: ``ruff check`` clean,
+  ``ruff format --check`` clean (after one auto-format pass on all 4
+  touched files), ``mypy app/modules/chat/tools.py
+  app/modules/vehicles/generic_aggregates.py`` clean. Full
+  ``pytest --ignore=test_age_mileage_stats --ignore=test_stream_ingest_perf``
+  ⇒ 1363 passed, 1 skipped, 2 xfailed, 1 xpassed; only the pre-existing
+  ``test_index_ddl_constant`` fails (T02/T03/T04 noted) — out of scope.
+- Implementation choices worth pinning for downstream tasks:
+  * **``_now() -> datetime`` test seam** lives at module-level in
+    ``chat/tools.py`` — one line returning ``datetime.utcnow()``. Tests
+    monkeypatch it via ``monkeypatch.setattr(tools_module, "_now",
+    fake_now)`` so the default-window resolution is deterministic.
+    T07's system-prompt rubric needs to remind the LLM that "last N
+    months" resolves at *tool-call time* on the wall clock; T08's
+    question-coverage tests for Q10/Q11/Q13/Q20 must monkeypatch
+    ``_now`` the same way.
+  * **Default window is ``_now() - 36 months .. _now()``** — implemented
+    via a local ``_subtract_months`` helper (no ``dateutil`` dep —
+    calendar math + day-clamping). Pinned by
+    ``test_get_time_series_default_window_uses_now_helper`` which freezes
+    ``_now`` at 2026-04-29 and asserts ``reg_date_from = 2023-04-29``,
+    ``reg_date_to = 2026-04-29``.
+  * **Multi-series cap-at-top-8 + Other** is implemented in the chat-
+    tool body, NOT the SQL helper. The body issues ``top_by_metric(...,
+    metric="count", n=1000)`` first to compute per-series totals over
+    the window, slices to the top-8, then issues TWO ``time_series``
+    calls via the helper — one with ``series_keys=top_8`` and one with
+    ``series_keys=tail`` (rolled up to "Other" in Python). The helper's
+    ``series_keys`` kwarg accepts an explicit list of series labels and
+    projects one ``COUNT(*) FILTER (WHERE series_col = key)`` per label
+    via SQLAlchemy ``case`` expressions. This keeps the helper-side SQL
+    deterministic + cacheable (the cache key includes the resolved date
+    window via the chat-tool body's cache_key, so repeat calls hit the
+    same key).
+  * **Bucket-label format** is centralised in
+    ``_format_bucket_label(bucket, granularity)`` in
+    ``generic_aggregates.py``: ``year`` ⇒ ``"YYYY"``, ``month`` ⇒
+    ``"YYYY-MM"``, ``quarter`` ⇒ ``"YYYY-QN"`` (computed via
+    ``((bucket.month - 1) // 3) + 1`` since Postgres ``date_trunc(
+    'quarter', ...)`` always pegs the month to 1/4/7/10).
+  * **``select_from(VehicleSnapshot)`` anchor** is applied in both the
+    single-series and multi-series ``time_series`` SQL paths. T04's
+    note flagged this — without it, SQLAlchemy raises
+    ``InvalidRequestError`` when ``group_by="fuel"`` joins the aliased
+    ``Degalai`` lookup.
+  * **``not_null_pred`` on ``pirm_reg_data_lt``** is added to the
+    ``time_series`` WHERE clause. Without it, NULL-reg-date rows would
+    land in a single ``"Unknown"`` bucket via ``_format_bucket_label``;
+    excluding them is consistent with the chart contract (line charts
+    don't make sense without a date axis).
+  * **``test_tools.py`` snapshot tests** stayed unchanged from
+    T03/T04's relaxed ``>= 10`` + catalog-superset assertions — they
+    pass cleanly with 13 tools.
+  * **``TestBuildToolsIncludesGetTopByMetric``** had a strict
+    ``len(tools) == 12`` assertion (added in T04); relaxed to ``>= 12``
+    in T05 inside the same test file (within the T05 boundary).
+    Consistent with the relaxed forms throughout — future generic-tool
+    additions don't break the snapshot.
+- Boundary expansion: none required. All edits stayed inside the
+  declared boundary
+  (``backend/app/modules/chat/tools.py`` +
+  ``backend/app/modules/vehicles/generic_aggregates.py`` +
+  ``backend/tests/chat/test_generic_tools.py`` +
+  ``backend/tests/vehicles/test_generic_aggregates.py``).
+- Follow-up notes for T06 / T07 / T08:
+  * **T06 (``get_distribution``)** can mirror T05's pattern for the 2-D
+    cross-tab when ``buckets_of`` is categorical + ``group_by`` is
+    set: pre-compute top-8 group values via
+    ``top_by_metric(metric="count")``, then issue a multi-column SELECT
+    with one ``COUNT(*) FILTER (...)`` per group_value. The helper-side
+    ``time_series`` already pioneered the ``series_keys: list[str]``
+    kwarg pattern — T06 can copy the shape verbatim.
+  * **T07 system-prompt rubric** needs to spell out: "When the user
+    asks about a relative time window ('last 12 months', 'last 3
+    years', 'recent imports'), compute the ISO ``reg_date_from`` value
+    against today's wall-clock at tool-call time; pass the explicit ISO
+    date. The default 36-month window only applies when both
+    ``reg_date_*`` are omitted." Few-shot example for Q11
+    (``get_time_series``, body_type 3-year split) is the canonical
+    demonstration.
+  * **T08 question-coverage tests** for Q10/Q11/Q13/Q20 must
+    monkeypatch ``app.modules.chat.tools._now`` to a fixed datetime so
+    the LLM's computed ``reg_date_from`` value is deterministic in
+    assertions.
+  * **No frontend-side risk**: the time-series ChartSpec uses
+    ``type="line"`` + ``y_keys`` (multi-series) which the existing
+    ``InlineChart`` already renders (REQ-13 implicitly covered by
+    ``ai-fleet-chat`` REQ-10 line-chart tests). T06's 2-D categorical
+    cross-tab is the first new shape — that test belongs in T06's
+    boundary.
+- Targeted gates (all green): ``ruff check`` + ``ruff format --check``
+  + ``mypy app/modules/chat/tools.py
+  app/modules/vehicles/generic_aggregates.py`` +
+  ``pytest tests/chat tests/vehicles/test_generic_aggregates.py``
+  (230 passed) + full ``pytest`` minus pre-existing failures (1363
+  passed).
 
 ### T06 notes
 

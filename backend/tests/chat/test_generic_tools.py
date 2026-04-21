@@ -758,16 +758,18 @@ class TestGetTopByMetricCache:
 
 
 class TestBuildToolsIncludesGetTopByMetric:
-    """``build_tools()`` returns 12 tools after T04.
+    """``build_tools()`` returns ≥ 12 tools after T04.
 
-    (10 narrow + ``get_count`` + ``get_top_by_metric``.)
+    (10 narrow + ``get_count`` + ``get_top_by_metric``; T05/T06 grow this
+    further. The relaxed ``>= 12`` form mirrors T03's relaxed assertions on
+    the existing ``test_tools.py`` snapshots.)
     """
 
-    def test_build_tools_returns_twelve_after_t04(self) -> None:
+    def test_build_tools_returns_at_least_twelve_after_t04(self) -> None:
         from app.modules.chat.tools import build_tools
 
         tools = build_tools()
-        assert len(tools) == 12, f"expected 12 tools, got {len(tools)}"
+        assert len(tools) >= 12, f"expected at least 12 tools, got {len(tools)}"
 
     def test_get_top_by_metric_is_registered(self) -> None:
         from app.modules.chat.tools import build_tools
@@ -781,6 +783,404 @@ class TestBuildToolsIncludesGetTopByMetric:
 
         for tool in build_tools():
             if tool.name == "get_top_by_metric":
+                doc = tool.function.__doc__
+                assert doc is not None
+                assert len(doc.strip()) >= 20
+                return
+
+
+# ---------------------------------------------------------------------------
+# get_time_series — T05 (ai-chat-generic-tools REQ-3)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_get_time_series(populated_session: AsyncSession) -> None:
+    """REQ-3 happy-path acceptance —
+    ``get_time_series(metric="count", granularity="month",
+    reg_date_from="2026-01-01", reg_date_to="2026-03-31")`` returns 3
+    monthly buckets summing to the seeded Q1 2026 total.
+
+    The fixture's ``pirm_reg_data_lt`` values span 2008..2025 — none in
+    Q1 2026. So the test seeds 5 Q1 2026 rows manually (Jan + Feb +
+    March, mixed marke/fuel) and asserts the chart's monthly buckets
+    sum to 5.
+
+    Top-level alias of
+    :meth:`TestGetTimeSeries.test_get_time_series_q1_2026_three_buckets`
+    so the accept-check command in ``tasks.md`` can target this test
+    directly via ``::test_get_time_series``.
+    """
+    import hashlib
+
+    import sqlalchemy as sa
+
+    from app.modules.chat import tools as tools_module
+    from app.modules.chat.schemas import ChartSpec
+
+    tools_module._reset_generic_tools_cache_for_tests()
+
+    active_status_id = (
+        await populated_session.execute(
+            sa.select(DaeStatusas.id).where(DaeStatusas.code == "T")
+        )
+    ).scalar_one()
+    # Seed 5 active rows in Q1 2026 (2 Jan + 2 Feb + 1 Mar).
+    seed_dates = [
+        date(2026, 1, 5),
+        date(2026, 1, 20),
+        date(2026, 2, 10),
+        date(2026, 2, 25),
+        date(2026, 3, 15),
+    ]
+    populated_session.add_all(
+        [
+            VehicleSnapshot(
+                snapshot_date=_SNAPSHOT_DATE,
+                marke=f"Q1SEED{i}",
+                komercinis_pav=f"Q1MODEL{i}",
+                gamybos_metai=2025,
+                rida=10000,
+                pirm_reg_data_lt=d,
+                dae_statusas_id=active_status_id,
+                soft_identity_hash=hashlib.sha256(f"q1-seed-{i}-soft".encode()).digest(),
+                row_hash=hashlib.sha256(f"q1-seed-{i}-row".encode()).digest(),
+            )
+            for i, d in enumerate(seed_dates)
+        ]
+    )
+    await populated_session.commit()
+
+    result = await tools_module.get_time_series(
+        _make_ctx(populated_session),
+        snapshot_date=_SNAPSHOT_DATE,
+        metric="count",
+        granularity="month",
+        reg_date_from=date(2026, 1, 1),
+        reg_date_to=date(2026, 3, 31),
+    )
+    assert isinstance(result, ChartSpec)
+    assert result.type == "line"
+    # 3 buckets — 2026-01, 2026-02, 2026-03.
+    assert len(result.data) == 3
+    bucket_labels = {row[result.x_key] for row in result.data}
+    assert bucket_labels == {"2026-01", "2026-02", "2026-03"}
+    total = sum(int(row["value"]) for row in result.data)
+    assert total == 5  # 2 Jan + 2 Feb + 1 Mar = 5 seeded rows
+
+
+@pytest.mark.asyncio
+class TestGetTimeSeries:
+    """Per-granularity, per-metric, per-multi-series behaviour."""
+
+    async def test_get_time_series_returns_line_chart(
+        self, populated_session: AsyncSession
+    ) -> None:
+        from app.modules.chat.schemas import ChartSpec
+        from app.modules.chat.tools import get_time_series
+
+        result = await get_time_series(
+            _make_ctx(populated_session),
+            snapshot_date=_SNAPSHOT_DATE,
+            metric="count",
+            granularity="year",
+            reg_date_from=date(2010, 1, 1),
+            reg_date_to=date(2025, 12, 31),
+        )
+        assert isinstance(result, ChartSpec)
+        assert result.type == "line"
+        assert result.x_key == "bucket"
+        assert result.y_keys == ["value"]
+
+    async def test_get_time_series_quarter_granularity_emits_q_labels(
+        self, populated_session: AsyncSession
+    ) -> None:
+        """Quarterly granularity ⇒ ``"YYYY-QN"`` bucket labels."""
+        import re
+
+        from app.modules.chat.tools import get_time_series
+
+        result = await get_time_series(
+            _make_ctx(populated_session),
+            snapshot_date=_SNAPSHOT_DATE,
+            metric="count",
+            granularity="quarter",
+            reg_date_from=date(2020, 1, 1),
+            reg_date_to=date(2025, 12, 31),
+        )
+        for row in result.data:
+            assert re.fullmatch(r"\d{4}-Q[1-4]", row[result.x_key]), (
+                f"bad quarter bucket label: {row[result.x_key]!r}"
+            )
+
+    async def test_get_time_series_year_granularity_emits_year_labels(
+        self, populated_session: AsyncSession
+    ) -> None:
+        """Yearly granularity ⇒ ``"YYYY"`` bucket labels."""
+        import re
+
+        from app.modules.chat.tools import get_time_series
+
+        result = await get_time_series(
+            _make_ctx(populated_session),
+            snapshot_date=_SNAPSHOT_DATE,
+            metric="count",
+            granularity="year",
+            reg_date_from=date(2020, 1, 1),
+            reg_date_to=date(2025, 12, 31),
+        )
+        for row in result.data:
+            assert re.fullmatch(r"\d{4}", row[result.x_key]), (
+                f"bad year bucket label: {row[result.x_key]!r}"
+            )
+
+    async def test_get_time_series_month_granularity_emits_yyyy_mm_labels(
+        self, populated_session: AsyncSession
+    ) -> None:
+        """Monthly granularity ⇒ ``"YYYY-MM"`` bucket labels."""
+        import re
+
+        from app.modules.chat.tools import get_time_series
+
+        result = await get_time_series(
+            _make_ctx(populated_session),
+            snapshot_date=_SNAPSHOT_DATE,
+            metric="count",
+            granularity="month",
+            reg_date_from=date(2024, 1, 1),
+            reg_date_to=date(2025, 12, 31),
+        )
+        for row in result.data:
+            assert re.fullmatch(r"\d{4}-\d{2}", row[result.x_key]), (
+                f"bad month bucket label: {row[result.x_key]!r}"
+            )
+
+    async def test_get_time_series_default_window_uses_now_helper(
+        self,
+        populated_session: AsyncSession,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """REQ-3 / Q6 — when both ``reg_date_*`` are None, the default
+        window resolves to ``_now() - 36 months .. _now()``. Pin via the
+        ``_now`` seam: monkeypatch to a fixed datetime + spy on
+        ``_build_generic_filters`` to capture the resolved
+        ``reg_date_from`` / ``reg_date_to`` values.
+        """
+        from datetime import datetime
+
+        from app.modules.chat import tools as tools_module
+
+        tools_module._reset_generic_tools_cache_for_tests()
+
+        # Freeze the wall-clock at 2026-04-29 12:00:00 UTC.
+        fixed_now = datetime(2026, 4, 29, 12, 0, 0)
+
+        def _fake_now() -> datetime:
+            return fixed_now
+
+        monkeypatch.setattr(tools_module, "_now", _fake_now)
+
+        captured_kwargs: list[dict] = []
+        original = tools_module._build_generic_filters
+
+        def _spy(*args, **kwargs):  # type: ignore[no-untyped-def]
+            captured_kwargs.append(dict(kwargs))
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(tools_module, "_build_generic_filters", _spy)
+
+        # No reg_date_from / reg_date_to ⇒ default window must apply.
+        await tools_module.get_time_series(
+            _make_ctx(populated_session),
+            snapshot_date=_SNAPSHOT_DATE,
+            metric="count",
+            granularity="month",
+        )
+        assert captured_kwargs, "spy never invoked"
+        kwargs = captured_kwargs[0]
+        # 36 months back from 2026-04-29 = 2023-04-29.
+        assert kwargs.get("reg_date_from") == date(2023, 4, 29), (
+            f"unexpected reg_date_from: {kwargs.get('reg_date_from')!r}"
+        )
+        assert kwargs.get("reg_date_to") == date(2026, 4, 29), (
+            f"unexpected reg_date_to: {kwargs.get('reg_date_to')!r}"
+        )
+
+    async def test_get_time_series_multi_series_caps_at_top_8_plus_other(
+        self,
+        async_db_session: AsyncSession,
+    ) -> None:
+        """REQ-3 / Q5 — when ``group_by`` produces > 8 distinct series,
+        cap at top-8 by total count over the window + roll the tail into a
+        single ``Other`` series.
+
+        Seed 12 distinct fuels (via ``Degalai`` lookup); assert the
+        resulting ChartSpec's ``y_keys`` length is 9 (top-8 + ``Other``).
+
+        Uses the standard ``_ingest_fixture`` path first to seed the
+        lookup tables (``Degalai``, ``DaeStatusas``, ``Apskritis``, …)
+        from the brand-model CSV's data, then layers 12 extra ``Degalai``
+        rows + per-fuel vehicle rows on top.
+        """
+        import hashlib
+
+        import sqlalchemy as sa
+
+        from app.modules.chat import tools as tools_module
+        from app.modules.chat.tools import get_time_series
+
+        await _ingest_fixture(async_db_session)
+        tools_module._reset_generic_tools_cache_for_tests()
+
+        active_status_id = (
+            await async_db_session.execute(
+                sa.select(DaeStatusas.id).where(DaeStatusas.code == "T")
+            )
+        ).scalar_one()
+
+        # Seed 12 distinct ``Degalai`` rows + per-fuel vehicle counts so
+        # the cap-at-8 invariant has a deterministic top-N.
+        from app.modules.vehicles.models import Degalai as DegalaiModel
+
+        fuel_codes = [f"FUEL{i:02d}" for i in range(12)]
+        for code in fuel_codes:
+            async_db_session.add(DegalaiModel(code=code, description_lt=code))
+        await async_db_session.flush()
+
+        fuel_id_by_code = {
+            row[0]: row[1]
+            for row in (
+                await async_db_session.execute(
+                    sa.select(DegalaiModel.code, DegalaiModel.id).where(
+                        DegalaiModel.code.in_(fuel_codes)
+                    )
+                )
+            ).all()
+        }
+        # Top-8 fuels each get (12 - rank) vehicles. Tail-4 each get 1.
+        # Total counts: FUEL00=12, FUEL01=11, ..., FUEL07=5,
+        #               FUEL08..FUEL11=1.
+        for rank, code in enumerate(fuel_codes):
+            count = (12 - rank) if rank < 8 else 1
+            for k in range(count):
+                async_db_session.add(
+                    VehicleSnapshot(
+                        snapshot_date=_SNAPSHOT_DATE,
+                        marke=f"BRAND-{rank}-{k}",
+                        komercinis_pav="X",
+                        gamybos_metai=2025,
+                        rida=10000,
+                        pirm_reg_data_lt=date(2025, 6, 15),
+                        dae_statusas_id=active_status_id,
+                        degalai_id=fuel_id_by_code[code],
+                        soft_identity_hash=hashlib.sha256(
+                            f"t05-fuel-{code}-{k}-soft".encode()
+                        ).digest(),
+                        row_hash=hashlib.sha256(
+                            f"t05-fuel-{code}-{k}-row".encode()
+                        ).digest(),
+                    )
+                )
+        await async_db_session.commit()
+
+        # Restrict the date window to 2025 so only the seeded rows are in
+        # scope (the existing fixture has a few 2025 rows but only 1 with
+        # PIRM_REG_DATA_LT in 2025 — TESLA MODELY 2025-06-20 with NULL fuel,
+        # which would land in the "" / NULL bucket; we ignore for the
+        # cap-test invariant since the tail behaviour is the same).
+        result = await get_time_series(
+            _make_ctx(async_db_session),
+            snapshot_date=_SNAPSHOT_DATE,
+            metric="count",
+            granularity="year",
+            group_by="fuel",
+            reg_date_from=date(2025, 1, 1),
+            reg_date_to=date(2025, 12, 31),
+        )
+        # Top-8 + "Other" = 9 series total.
+        assert len(result.y_keys) == 9, (
+            f"expected 9 y_keys (top-8 + Other), got {len(result.y_keys)}: "
+            f"{result.y_keys}"
+        )
+        assert "Other" in result.y_keys
+
+
+@pytest.mark.asyncio
+class TestGetTimeSeriesCache:
+    """REQ-10 — repeat call with same args skips the SQL helper."""
+
+    async def test_get_time_series_cache_hit_skips_sql_on_second_call(
+        self,
+        populated_session: AsyncSession,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from app.modules.chat import tools as tools_module
+        from app.modules.vehicles import generic_aggregates
+
+        tools_module._reset_generic_tools_cache_for_tests()
+
+        call_count = {"n": 0}
+        original = generic_aggregates.time_series
+
+        async def _spy(*args, **kwargs):  # type: ignore[no-untyped-def]
+            call_count["n"] += 1
+            return await original(*args, **kwargs)
+
+        monkeypatch.setattr(generic_aggregates, "time_series", _spy)
+
+        first = await tools_module.get_time_series(
+            _make_ctx(populated_session),
+            snapshot_date=_SNAPSHOT_DATE,
+            metric="count",
+            granularity="year",
+            reg_date_from=date(2020, 1, 1),
+            reg_date_to=date(2025, 12, 31),
+        )
+        second = await tools_module.get_time_series(
+            _make_ctx(populated_session),
+            snapshot_date=_SNAPSHOT_DATE,
+            metric="count",
+            granularity="year",
+            reg_date_from=date(2020, 1, 1),
+            reg_date_to=date(2025, 12, 31),
+        )
+        assert first.data == second.data
+        assert call_count["n"] == 1, (
+            f"expected time_series to be invoked exactly once "
+            f"(cache hit on 2nd call); got {call_count['n']}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Registry — get_time_series is registered alongside the existing 12 tools
+# ---------------------------------------------------------------------------
+
+
+class TestBuildToolsIncludesGetTimeSeries:
+    """``build_tools()`` returns ≥ 13 tools after T05.
+
+    (10 narrow + ``get_count`` + ``get_top_by_metric`` + ``get_time_series``;
+    T06 grows this to 14.)
+    """
+
+    def test_build_tools_returns_at_least_thirteen_after_t05(self) -> None:
+        from app.modules.chat.tools import build_tools
+
+        tools = build_tools()
+        assert len(tools) >= 13, f"expected at least 13 tools, got {len(tools)}"
+
+    def test_get_time_series_is_registered(self) -> None:
+        from app.modules.chat.tools import build_tools
+
+        names = {tool.name for tool in build_tools()}
+        assert "get_time_series" in names
+
+    def test_get_time_series_docstring_at_least_twenty_chars(self) -> None:
+        """LLM-load-bearing — the tool docstring is the model's only signal."""
+        from app.modules.chat.tools import build_tools
+
+        for tool in build_tools():
+            if tool.name == "get_time_series":
                 doc = tool.function.__doc__
                 assert doc is not None
                 assert len(doc.strip()) >= 20

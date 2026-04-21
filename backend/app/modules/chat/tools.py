@@ -55,7 +55,7 @@ Public API:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 import sqlalchemy as sa
@@ -1275,6 +1275,22 @@ async def get_by_origin(
 # ---------------------------------------------------------------------------
 
 
+def _now() -> datetime:
+    """Return the current wall-clock datetime (UTC).
+
+    Single seam for the wall-clock-relative-window semantics in
+    ``get_time_series`` (and any future tool that needs "today" as its
+    reference). Tests monkeypatch this helper so relative-window
+    computations are deterministic regardless of when the test runs
+    (REQ-3 / Q6 resolution).
+
+    Production code MUST call ``_now()`` instead of ``datetime.utcnow()``
+    directly so the test seam stays usable.
+    """
+
+    return datetime.utcnow()
+
+
 _GENERIC_TOOLS_CACHE: dict[str, Any] = {}
 
 
@@ -1753,6 +1769,328 @@ async def get_top_by_metric(
 
 
 # ---------------------------------------------------------------------------
+# Tool 13 — get_time_series (``ai-chat-generic-tools`` REQ-3)
+# ---------------------------------------------------------------------------
+
+# Granularity → approx-month-multiplier used to compute the default 36-month
+# back window via ``_now() - relativedelta(months=36)``. We avoid pulling in
+# ``dateutil`` and approximate via 30-day buckets — close enough for the
+# wall-clock-relative semantics (the LLM is steered to compute exact ISO
+# dates whenever precision matters via the system-prompt rubric).
+_DEFAULT_TIME_SERIES_WINDOW_MONTHS = 36
+
+_TimeSeriesMetric = Literal["count", "avg_mileage", "avg_age"]
+_TimeSeriesGranularity = Literal["month", "quarter", "year"]
+_TimeSeriesGroupBy = Literal["fuel", "body_type", "marke", "region", "owner_type"]
+
+_TIME_SERIES_MULTI_SERIES_CAP = 8
+
+
+def _subtract_months(d: date, months: int) -> date:
+    """Subtract ``months`` from ``d`` calendar-aware (no dateutil).
+
+    Mirrors ``relativedelta(months=...)`` semantics: clamps the day-of-
+    month if the target month has fewer days (e.g. 2026-03-31 - 1 month
+    becomes 2026-02-28).
+    """
+
+    year = d.year
+    month = d.month - months
+    while month <= 0:
+        month += 12
+        year -= 1
+    while month > 12:
+        month -= 12
+        year += 1
+    # Clamp the day if necessary.
+    import calendar
+
+    last_day = calendar.monthrange(year, month)[1]
+    day = min(d.day, last_day)
+    return date(year, month, day)
+
+
+async def get_time_series(
+    ctx: RunContext[ChatToolDeps],
+    metric: _TimeSeriesMetric = "count",
+    granularity: _TimeSeriesGranularity = "month",
+    group_by: _TimeSeriesGroupBy | None = None,
+    snapshot_date: date | None = None,
+    *,
+    marke: list[str] | None = None,
+    modelis: list[str] | None = None,
+    year_from: int | None = None,
+    year_to: int | None = None,
+    reg_date_from: date | None = None,
+    reg_date_to: date | None = None,
+    region: list[str] | None = None,
+    fuel: list[str] | None = None,
+    body_type: list[str] | None = None,
+    owner_type: list[str] | None = None,
+    status: Literal["active", "deregistered", "all"] = "active",
+    age_min: int | None = None,
+    age_max: int | None = None,
+    mileage_min: int | None = None,
+    mileage_max: int | None = None,
+    include_zero_mileage: bool = False,
+    origin_country: list[str] | None = None,
+    origin_bloc: Literal["Domestic", "EU", "Non-EU", "Unknown"] | None = None,
+) -> ChartSpec:
+    """Return a registration-date time-series line chart
+    (``ai-chat-generic-tools`` REQ-3).
+
+    Use this for "How many new vehicles in Q1 2026" / "Body types growing
+    fastest in last 3 years" / "Fuel dominant in last 2 years" style
+    questions.
+
+    Buckets vehicles by their first-LT-registration date
+    (``PIRM_REG_DATA_LT``). ``granularity`` chooses the bucket size:
+      * ``month`` (default) ⇒ ``"YYYY-MM"`` labels.
+      * ``quarter`` ⇒ ``"YYYY-QN"`` labels.
+      * ``year`` ⇒ ``"YYYY"`` labels.
+
+    ``metric`` ∈ ``count / avg_mileage / avg_age``.
+
+    ``group_by`` (optional) ∈ ``fuel / body_type / marke / region /
+    owner_type``. When set, the chart is multi-series (one line per
+    distinct value) — capped at top-8 by total count over the window
+    plus a single ``Other`` series rolling up the tail.
+
+    Date-window semantics:
+      * Pass explicit ``reg_date_from`` / ``reg_date_to`` for an exact
+        window (e.g. ``2026-01-01`` / ``2026-03-31`` for "Q1 2026").
+      * For relative windows like "last 12 months" / "last 3 years",
+        compute the ISO date against today's wall clock at tool-call
+        time and pass it as ``reg_date_from``.
+      * When BOTH ``reg_date_from`` and ``reg_date_to`` are omitted,
+        the default window is the **last 36 months** relative to
+        today's wall clock.
+
+    Filter-arg vocabulary — same canonical codes as ``get_count``.
+    Anonymised rows (``MARKE = 'Nuasmeninta'``) are excluded in v1.
+    Omit ``snapshot_date`` to use the most recent snapshot.
+    """
+
+    resolved = await _resolve_or_today(ctx.deps.session, snapshot_date)
+
+    # ----- Default window resolution (REQ-3 / Q6) ------------------------
+    # When BOTH reg_date_from and reg_date_to are missing, the window
+    # defaults to the last 36 months relative to wall-clock today.
+    effective_reg_date_from = reg_date_from
+    effective_reg_date_to = reg_date_to
+    if reg_date_from is None and reg_date_to is None:
+        now = _now()
+        today = now.date()
+        effective_reg_date_to = today
+        effective_reg_date_from = _subtract_months(
+            today, _DEFAULT_TIME_SERIES_WINDOW_MONTHS
+        )
+
+    # ----- Cache key ------------------------------------------------------
+    cache_kwargs: dict[str, Any] = {
+        "metric": metric,
+        "granularity": granularity,
+        "group_by": group_by,
+        "marke": marke,
+        "modelis": modelis,
+        "year_from": year_from,
+        "year_to": year_to,
+        "reg_date_from": (
+            effective_reg_date_from.isoformat() if effective_reg_date_from else None
+        ),
+        "reg_date_to": (
+            effective_reg_date_to.isoformat() if effective_reg_date_to else None
+        ),
+        "region": region,
+        "fuel": fuel,
+        "body_type": body_type,
+        "owner_type": owner_type,
+        "status": status,
+        "age_min": age_min,
+        "age_max": age_max,
+        "mileage_min": mileage_min,
+        "mileage_max": mileage_max,
+        "include_zero_mileage": include_zero_mileage,
+        "origin_country": origin_country,
+        "origin_bloc": origin_bloc,
+    }
+    cache_key = _generic_tools_cache_key("get_time_series", resolved, cache_kwargs)
+    cached = _GENERIC_TOOLS_CACHE.get(cache_key)
+    if cached is not None:
+        return ChartSpec.model_validate(cached)
+
+    # ----- Region granularity auto-detect (Q3) ---------------------------
+    region_granularity: Literal["county", "municipality"] = (
+        _classify_region_granularity(region) if group_by == "region" else "county"
+    )
+
+    # ----- Build the predicate list once ---------------------------------
+    predicates = _build_generic_filters(
+        resolved,
+        marke=marke,
+        modelis=modelis,
+        year_from=year_from,
+        year_to=year_to,
+        reg_date_from=effective_reg_date_from,
+        reg_date_to=effective_reg_date_to,
+        region=region,
+        fuel=fuel,
+        body_type=body_type,
+        owner_type=owner_type,
+        status=status,
+        age_min=age_min,
+        age_max=age_max,
+        mileage_min=mileage_min,
+        mileage_max=mileage_max,
+        include_zero_mileage=include_zero_mileage,
+        origin_country=origin_country,
+        origin_bloc=origin_bloc,
+    )
+
+    from app.modules.vehicles import generic_aggregates
+
+    if group_by is None:
+        # ----- Single-series mode -----------------------------------------
+        rows = await generic_aggregates.time_series(
+            ctx.deps.session,
+            resolved,
+            metric=metric,
+            granularity=granularity,
+            group_by=None,
+            predicates=predicates,
+            region_granularity=region_granularity,
+        )
+        chart = ChartSpec(
+            type="line",
+            title=f"{metric} by {granularity}",
+            data=[{"bucket": row["bucket"], "value": row["value"]} for row in rows],
+            x_key="bucket",
+            y_keys=["value"],
+            x_label="Bucket",
+            y_label=_METRIC_Y_LABELS.get(metric, metric),
+            stacked=False,
+        )
+        _GENERIC_TOOLS_CACHE[cache_key] = chart.model_dump()
+        return chart
+
+    # ----- Multi-series mode ----------------------------------------------
+    # Pre-compute the per-series totals over the window so we can pick the
+    # top-N + roll the rest into "Other" (REQ-3 / Q5). Reuses the existing
+    # ``top_by_metric`` helper with ``metric="count"`` and a wide n cap so
+    # we capture every series (fuel / body_type / marke / region /
+    # owner_type cardinalities are bounded — fewer than 1000 each).
+    totals_rows = await generic_aggregates.top_by_metric(
+        ctx.deps.session,
+        resolved,
+        group_by=group_by,
+        metric="count",
+        n=1000,
+        predicates=predicates,
+        region_granularity=region_granularity,
+    )
+    # Each row is ``{<group_key>: label, "value": count}`` — pull the labels
+    # ordered by total count desc.
+    series_labels: list[str] = []
+    other_labels: list[str] = []
+    for idx, row in enumerate(totals_rows):
+        # The helper labels the group column with the axis name (or "year"
+        # for the year axis — but year isn't a time_series group_by); for
+        # other axes it's the axis name itself.
+        label_value = row.get(group_by)
+        # Skip NULL series labels (None / empty string) — they collapse to
+        # an unattributed bucket which we can't usefully name on the chart.
+        if label_value is None or label_value == "":
+            continue
+        label_str = str(label_value)
+        if (
+            idx < _TIME_SERIES_MULTI_SERIES_CAP
+            and len(series_labels) < _TIME_SERIES_MULTI_SERIES_CAP
+        ):
+            series_labels.append(label_str)
+        else:
+            other_labels.append(label_str)
+
+    # Issue the multi-series query for the explicit top-N labels.
+    top_rows = await generic_aggregates.time_series(
+        ctx.deps.session,
+        resolved,
+        metric=metric,
+        granularity=granularity,
+        group_by=group_by,
+        predicates=predicates,
+        region_granularity=region_granularity,
+        series_keys=series_labels,
+    )
+
+    # Compute the "Other" series only if there are tail labels.
+    other_by_bucket: dict[str, Any] = {}
+    if other_labels:
+        # ``time_series`` only takes one batch of series_keys; for the
+        # "Other" rollup we re-issue with the tail labels and sum across
+        # them per bucket.
+        other_rows = await generic_aggregates.time_series(
+            ctx.deps.session,
+            resolved,
+            metric=metric,
+            granularity=granularity,
+            group_by=group_by,
+            predicates=predicates,
+            region_granularity=region_granularity,
+            series_keys=other_labels,
+        )
+        for row in other_rows:
+            bucket = row["bucket"]
+            running = 0.0
+            count = 0
+            for label in other_labels:
+                value = row.get(label)
+                if value is None:
+                    continue
+                if metric == "count":
+                    running += float(value)
+                else:
+                    running += float(value)
+                    count += 1
+            if metric == "count":
+                other_by_bucket[bucket] = int(running)
+            else:
+                # For avg metrics, take the simple mean of per-series
+                # averages weighted equally — close enough as a "rest of
+                # the tail" rollup; precision-sensitive callers should
+                # narrow their group_by to fewer values.
+                other_by_bucket[bucket] = running / count if count else 0.0
+
+    # Merge top-rows + Other into the final ChartSpec data.
+    final_y_keys = list(series_labels)
+    if other_labels:
+        final_y_keys.append("Other")
+
+    data: list[dict[str, str | int | float]] = []
+    for row in top_rows:
+        merged: dict[str, str | int | float] = {"bucket": row["bucket"]}
+        for label in series_labels:
+            value = row.get(label, 0)
+            merged[label] = value if value is not None else 0
+        if other_labels:
+            merged["Other"] = other_by_bucket.get(row["bucket"], 0)
+        data.append(merged)
+
+    # Build the chart.
+    chart = ChartSpec(
+        type="line",
+        title=f"{metric} by {granularity} — {group_by}",
+        data=data,
+        x_key="bucket",
+        y_keys=final_y_keys if final_y_keys else ["value"],
+        x_label="Bucket",
+        y_label=_METRIC_Y_LABELS.get(metric, metric),
+        stacked=False,
+    )
+    _GENERIC_TOOLS_CACHE[cache_key] = chart.model_dump()
+    return chart
+
+
+# ---------------------------------------------------------------------------
 # Registry factory — T04's :class:`Agent` constructor consumes this
 # ---------------------------------------------------------------------------
 
@@ -1770,9 +2108,9 @@ def build_tools() -> list[Tool[ChatToolDeps]]:
     NOT pass explicit ``name=`` / ``description=`` overrides so the
     docstring stays the single source of truth.
 
-    Returns 12 tools after T04 (10 narrow + ``get_count`` +
-    ``get_top_by_metric``); T05/T06 grow this to 14 (adding
-    ``get_time_series``, ``get_distribution``).
+    Returns 13 tools after T05 (10 narrow + ``get_count`` +
+    ``get_top_by_metric`` + ``get_time_series``); T06 grows this to 14
+    (adding ``get_distribution``).
     """
 
     return [
@@ -1788,6 +2126,7 @@ def build_tools() -> list[Tool[ChatToolDeps]]:
         Tool(get_by_origin),
         Tool(get_count),
         Tool(get_top_by_metric),
+        Tool(get_time_series),
     ]
 
 
@@ -1804,6 +2143,7 @@ __all__ = [
     "get_count",
     "get_ev_adoption_by_year",
     "get_origin_bloc_breakdown",
+    "get_time_series",
     "get_top_brands",
     "get_top_by_metric",
     "get_top_models",

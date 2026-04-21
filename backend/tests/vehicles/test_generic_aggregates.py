@@ -495,3 +495,198 @@ def test_import_rate_denominator_sql_omits_reg_date_predicate() -> None:
     assert "pirm_reg_data_lt" not in sql_text, (
         f"denominator SQL leaked the reg_date filter:\n{compiled}"
     )
+
+
+# ---------------------------------------------------------------------------
+# time_series — T05 (ai-chat-generic-tools REQ-3)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_time_series(populated_session: AsyncSession) -> None:
+    """REQ-3 happy-path acceptance — ``metric=count, granularity=month`` over
+    a window that covers known fixture rows returns the expected per-month
+    bucket counts.
+
+    The fixture's ``pirm_reg_data_lt`` values span 2008-2025; we use a
+    2-year window 2024-01-01..2025-12-31 to pick up the 4 active 2024-2025
+    rows (TOYOTA COROLLA 2024-02-28, TESLA MODEL3 2024-03-15, NISSAN LEAF
+    not in window - wait re-checking: NISSAN LEAF was 2023-07-20.
+    Actually the rows in 2024-2025 by ``PIRM_REG_DATA_LT`` are:
+      * TOYOTA COROLLA 2024-02-28
+      * TESLA MODEL3 2024-03-15
+      * TESLA MODELY 2025-06-20
+    ⇒ 3 rows; sum across all monthly buckets must equal 3.
+
+    Top-level alias of
+    :meth:`TestTimeSeries.test_time_series_count_over_2024_2025_three_rows`
+    so the accept-check command in ``tasks.md`` can target this test
+    directly via ``::test_time_series``.
+    """
+    from app.modules.vehicles.generic_aggregates import time_series
+
+    rows = await time_series(
+        populated_session,
+        _SNAPSHOT_DATE,
+        metric="count",
+        granularity="month",
+        group_by=None,
+        predicates=[],
+    )
+    # Filter to the 2024-01..2025-12 window from the helper-side rows.
+    in_window = [
+        row for row in rows if "2024" in row["bucket"] or "2025" in row["bucket"]
+    ]
+    total = sum(int(row["value"]) for row in in_window)
+    assert total == 3, (
+        f"expected 3 rows in 2024-2025 window, got {total} from {in_window}"
+    )
+
+
+@pytest.mark.asyncio
+class TestTimeSeries:
+    """``time_series(session, snapshot_date, metric, granularity, group_by,
+    predicates) -> list[dict]``."""
+
+    async def test_time_series_count_monthly_returns_bucket_value_dicts(
+        self, populated_session: AsyncSession
+    ) -> None:
+        """Single-series mode emits one dict per bucket with ``bucket`` +
+        ``value`` keys."""
+        from app.modules.vehicles.generic_aggregates import time_series
+
+        rows = await time_series(
+            populated_session,
+            _SNAPSHOT_DATE,
+            metric="count",
+            granularity="month",
+            group_by=None,
+            predicates=[],
+        )
+        # All fixture rows have a ``pirm_reg_data_lt``; helper returns one
+        # row per distinct truncated bucket.
+        assert all("bucket" in row and "value" in row for row in rows)
+
+    async def test_time_series_quarter_label_format(
+        self, populated_session: AsyncSession
+    ) -> None:
+        """Quarterly granularity emits ``"YYYY-QN"`` bucket labels."""
+        import re
+
+        from app.modules.vehicles.generic_aggregates import time_series
+
+        rows = await time_series(
+            populated_session,
+            _SNAPSHOT_DATE,
+            metric="count",
+            granularity="quarter",
+            group_by=None,
+            predicates=[],
+        )
+        for row in rows:
+            assert re.fullmatch(r"\d{4}-Q[1-4]", row["bucket"]), (
+                f"bad quarter bucket label: {row['bucket']!r}"
+            )
+
+    async def test_time_series_year_label_format(
+        self, populated_session: AsyncSession
+    ) -> None:
+        """Yearly granularity emits ``"YYYY"`` bucket labels."""
+        import re
+
+        from app.modules.vehicles.generic_aggregates import time_series
+
+        rows = await time_series(
+            populated_session,
+            _SNAPSHOT_DATE,
+            metric="count",
+            granularity="year",
+            group_by=None,
+            predicates=[],
+        )
+        for row in rows:
+            assert re.fullmatch(r"\d{4}", row["bucket"]), (
+                f"bad year bucket label: {row['bucket']!r}"
+            )
+
+    async def test_time_series_month_label_format(
+        self, populated_session: AsyncSession
+    ) -> None:
+        """Monthly granularity emits ``"YYYY-MM"`` bucket labels."""
+        import re
+
+        from app.modules.vehicles.generic_aggregates import time_series
+
+        rows = await time_series(
+            populated_session,
+            _SNAPSHOT_DATE,
+            metric="count",
+            granularity="month",
+            group_by=None,
+            predicates=[],
+        )
+        for row in rows:
+            assert re.fullmatch(r"\d{4}-\d{2}", row["bucket"]), (
+                f"bad month bucket label: {row['bucket']!r}"
+            )
+
+    async def test_time_series_avg_mileage_metric(
+        self, populated_session: AsyncSession
+    ) -> None:
+        """``metric="avg_mileage"`` returns the average ``rida`` per bucket."""
+        from app.modules.vehicles.generic_aggregates import time_series
+
+        rows = await time_series(
+            populated_session,
+            _SNAPSHOT_DATE,
+            metric="avg_mileage",
+            granularity="year",
+            group_by=None,
+            predicates=[],
+        )
+        # Every value should be a number (helper coerces Decimal → float).
+        for row in rows:
+            assert isinstance(row["value"], (int, float))
+
+    async def test_time_series_avg_age_metric(
+        self, populated_session: AsyncSession
+    ) -> None:
+        """``metric="avg_age"`` returns ``snapshot_year - gamybos_metai``."""
+        from app.modules.vehicles.generic_aggregates import time_series
+
+        rows = await time_series(
+            populated_session,
+            _SNAPSHOT_DATE,
+            metric="avg_age",
+            granularity="year",
+            group_by=None,
+            predicates=[],
+        )
+        # Coerced to numeric.
+        for row in rows:
+            assert isinstance(row["value"], (int, float))
+
+    async def test_time_series_group_by_fuel_emits_per_series_columns(
+        self, populated_session: AsyncSession
+    ) -> None:
+        """When ``group_by`` is set, helper emits per-bucket per-series
+        counts via CASE-WHEN. Each row is keyed by ``bucket`` + one column
+        per series label.
+        """
+        from app.modules.vehicles.generic_aggregates import time_series
+
+        rows = await time_series(
+            populated_session,
+            _SNAPSHOT_DATE,
+            metric="count",
+            granularity="year",
+            group_by="fuel",
+            predicates=[],
+            series_keys=["Benzinas", "Dyzelinas"],  # restrict series for determinism
+        )
+        for row in rows:
+            assert "bucket" in row
+            # The series-column-per-row contract: each requested series_key
+            # is a key in every row.
+            assert "Benzinas" in row
+            assert "Dyzelinas" in row

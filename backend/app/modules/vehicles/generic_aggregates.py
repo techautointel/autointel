@@ -449,10 +449,256 @@ async def import_rate_denominator(
     return out
 
 
+# ---------------------------------------------------------------------------
+# time_series — T05 (ai-chat-generic-tools REQ-3)
+# ---------------------------------------------------------------------------
+#
+# Single-series mode (``group_by=None``):
+#     SELECT date_trunc(<gran>, pirm_reg_data_lt) AS bucket, <agg>
+#     FROM   vehicle_snapshots
+#     WHERE  snapshot_date = :snap AND <predicates>
+#     GROUP  BY bucket
+#     ORDER  BY bucket;
+#
+# Multi-series mode (``group_by`` set; cap pinned to top-N + Other in the
+# chat-tool body):
+#     SELECT date_trunc(<gran>, pirm_reg_data_lt) AS bucket,
+#            COUNT(*) FILTER (WHERE <series_key>) AS <series_label_1>,
+#            COUNT(*) FILTER (WHERE <series_key>) AS <series_label_2>,
+#            …
+#     FROM   vehicle_snapshots
+#     WHERE  snapshot_date = :snap AND <predicates> AND
+#            <series_label> IN (:s1, :s2, …)
+#     GROUP  BY bucket
+#     ORDER  BY bucket;
+#
+# Bucket label format is applied in the helper so the caller's
+# ChartSpec is byte-identical with what the LLM-visible docstring
+# advertises:
+#   * ``month`` ⇒ ``"YYYY-MM"``
+#   * ``quarter`` ⇒ ``"YYYY-QN"``
+#   * ``year`` ⇒ ``"YYYY"``
+# ---------------------------------------------------------------------------
+
+
+_TIME_SERIES_GROUP_BY = Literal["fuel", "body_type", "marke", "region", "owner_type"]
+
+
+def _format_bucket_label(bucket: Any, granularity: str) -> str:
+    """Format the ``date_trunc(...)``-derived bucket as the LLM-visible
+    label (REQ-3 design.md ChartSpec mapping).
+
+    ``bucket`` is a ``datetime`` / ``date`` (Postgres returns the truncated
+    timestamp); ``granularity`` is one of ``month`` / ``quarter`` / ``year``.
+    """
+
+    if bucket is None:
+        return "Unknown"
+    # Postgres date_trunc returns a timestamp (or date for date inputs).
+    # Either way, year + month attributes are available.
+    year = bucket.year
+    if granularity == "year":
+        return f"{year}"
+    if granularity == "quarter":
+        # Postgres ``date_trunc('quarter', ...)`` always pegs the month to
+        # 1, 4, 7, or 10 — convert to Q1..Q4.
+        quarter = ((bucket.month - 1) // 3) + 1
+        return f"{year}-Q{quarter}"
+    # month
+    return f"{year}-{bucket.month:02d}"
+
+
+def _time_series_value_expression(metric: str, snapshot_year: int) -> Any:
+    """Return the per-bucket aggregate SQL expression for ``time_series``.
+
+    Subset of ``_metric_value_expression`` — only ``count``, ``avg_mileage``,
+    ``avg_age`` are valid for time series (REQ-3 acceptance).
+    """
+
+    if metric == "count":
+        return func.count().label("value")
+    if metric == "avg_mileage":
+        return func.avg(VehicleSnapshot.rida).label("value")
+    if metric == "avg_age":
+        age_float_expr = sa.cast(snapshot_year - VehicleSnapshot.gamybos_metai, sa.Float)
+        return func.avg(age_float_expr).label("value")
+    msg = f"unsupported metric for time_series: {metric!r}"
+    raise ValueError(msg)
+
+
+def _series_column_expression(
+    group_by: str,
+    *,
+    region_granularity: _REGION_GRANULARITY = "county",
+) -> tuple[Any, list[Any]]:
+    """Return ``(series_column_expr, extra_join_specs)`` for the
+    ``group_by`` axis used to split a multi-series time series. Mirrors
+    :func:`_group_by_column` but always returns a column expression
+    suitable for the per-bucket per-series ``CASE WHEN``.
+    """
+
+    if group_by == "marke":
+        return VehicleSnapshot.marke, []
+    if group_by == "body_type":
+        return VehicleSnapshot.keb_pavadinimas, []
+    if group_by == "owner_type":
+        # We expose owner_type as the FK alias; the chat tool body maps
+        # the resulting ID back to a label via the lookup. For tests +
+        # multi-series we surface the underlying FK code by joining
+        # vald_tipas — but that's a v1.1 refinement. v1: surface the FK
+        # numeric ID as-is (the chart series labels become "1", "2", …).
+        return VehicleSnapshot.vald_tipas_id, []
+    if group_by == "fuel":
+        fuel_alias = aliased(Degalai)
+        return (
+            fuel_alias.code,
+            [(fuel_alias, fuel_alias.id == VehicleSnapshot.degalai_id)],
+        )
+    if group_by == "region":
+        if region_granularity == "municipality":
+            return VehicleSnapshot.savivaldybe, []
+        county_alias = aliased(Apskritis)
+        return (
+            county_alias.code,
+            [(county_alias, county_alias.id == VehicleSnapshot.apskritis_id)],
+        )
+    msg = f"unsupported time_series group_by axis: {group_by!r}"
+    raise ValueError(msg)
+
+
+async def time_series(
+    session: AsyncSession,
+    snapshot_date: date,
+    *,
+    metric: str,
+    granularity: str,
+    group_by: str | None,
+    predicates: list[ColumnElement[bool]],
+    region_granularity: _REGION_GRANULARITY = "county",
+    series_keys: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Return a list of per-bucket dicts for the time-series chart
+    (``ai-chat-generic-tools`` REQ-3).
+
+    Single-series mode (``group_by is None``): each row is
+    ``{"bucket": "<label>", "value": int | float}``.
+
+    Multi-series mode (``group_by`` set + ``series_keys`` provided): each
+    row is ``{"bucket": "<label>", "<series_a>": <count>,
+    "<series_b>": <count>, …}``. The caller (the chat tool body)
+    pre-computes the top-N series via a separate "totals over the window"
+    query, then asks for those exact series here. Keeping the cap-at-top-N
+    selection at the tool-body layer means the helper's SQL stays
+    deterministic + load-bearing for cache-key purposes.
+
+    ``granularity`` ∈ ``month / quarter / year`` — drives both
+    ``date_trunc(...)`` and the bucket label format.
+
+    ``metric`` ∈ ``count / avg_mileage / avg_age``.
+
+    Helpers append the snapshot-scope predicate implicitly; callers
+    pass only their own filter predicates.
+    """
+
+    snapshot_year = snapshot_date.year
+    bucket_expr = func.date_trunc(granularity, VehicleSnapshot.pirm_reg_data_lt)
+    snapshot_pred = VehicleSnapshot.snapshot_date == snapshot_date
+    not_null_pred = VehicleSnapshot.pirm_reg_data_lt.is_not(None)
+
+    if group_by is None or not series_keys:
+        # ----- Single series ----------------------------------------------
+        value_expr = _time_series_value_expression(metric, snapshot_year)
+        stmt: Select = (
+            sa.select(bucket_expr.label("bucket"), value_expr)
+            .select_from(VehicleSnapshot)
+            .where(
+                snapshot_pred,
+                not_null_pred,
+                sa.and_(*predicates) if predicates else sa.true(),
+            )
+            .group_by(bucket_expr)
+            .order_by(bucket_expr)
+        )
+        result = await session.execute(stmt)
+        rows: list[dict[str, Any]] = []
+        for row in result.all():
+            label = _format_bucket_label(row[0], granularity)
+            value = row[1]
+            if value is None:
+                normalized: int | float = 0
+            elif isinstance(value, (int, float)):
+                normalized = float(value) if isinstance(value, float) else value
+            else:
+                normalized = float(value)
+            rows.append({"bucket": label, "value": normalized})
+        return rows
+
+    # ----- Multi-series mode ----------------------------------------------
+    # We project one COUNT(*) FILTER (WHERE series_col = key) column per
+    # requested series. ``avg_mileage`` / ``avg_age`` in multi-series
+    # mode emit the AVG of the matching rows per series.
+    series_col, joins = _series_column_expression(
+        group_by, region_granularity=region_granularity
+    )
+
+    stmt = sa.select(bucket_expr.label("bucket")).select_from(VehicleSnapshot)
+    for target, on_clause in joins:
+        stmt = stmt.outerjoin(target, on_clause)
+
+    # Add one aggregate column per series_key.
+    series_cols: list[Any] = []
+    for series_key in series_keys:
+        if metric == "count":
+            agg_col = func.count(case((series_col == series_key, 1))).label(series_key)
+        elif metric == "avg_mileage":
+            agg_col = func.avg(
+                case((series_col == series_key, VehicleSnapshot.rida))
+            ).label(series_key)
+        elif metric == "avg_age":
+            age_float_expr = sa.cast(
+                snapshot_year - VehicleSnapshot.gamybos_metai, sa.Float
+            )
+            agg_col = func.avg(case((series_col == series_key, age_float_expr))).label(
+                series_key
+            )
+        else:
+            msg = f"unsupported metric for time_series: {metric!r}"
+            raise ValueError(msg)
+        series_cols.append(agg_col)
+        stmt = stmt.add_columns(agg_col)
+
+    stmt = (
+        stmt.where(
+            snapshot_pred,
+            not_null_pred,
+            sa.and_(*predicates) if predicates else sa.true(),
+        )
+        .group_by(bucket_expr)
+        .order_by(bucket_expr)
+    )
+
+    result = await session.execute(stmt)
+    rows = []
+    for row in result.all():
+        out: dict[str, Any] = {"bucket": _format_bucket_label(row[0], granularity)}
+        for idx, series_key in enumerate(series_keys, start=1):
+            value = row[idx]
+            if value is None:
+                out[series_key] = 0
+            elif isinstance(value, (int, float)):
+                out[series_key] = float(value) if isinstance(value, float) else value
+            else:
+                out[series_key] = float(value)
+        rows.append(out)
+    return rows
+
+
 __all__ = [
     "_build_import_rate_denominator_stmt",
     "_build_top_by_metric_stmt",
+    "_format_bucket_label",
     "count_vehicles",
     "import_rate_denominator",
+    "time_series",
     "top_by_metric",
 ]
