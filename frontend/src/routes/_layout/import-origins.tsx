@@ -225,28 +225,28 @@ export function ImportOriginsPage() {
     }> = [
       {
         bloc: "Domestic",
-        icon: <FiHome size={56} aria-hidden />,
+        icon: <FiHome size={40} aria-hidden />,
         gradient:
           "linear-gradient(to right, var(--chakra-colors-blue-100) 0%, var(--chakra-colors-blue-50) 35%, var(--chakra-colors-ui-surface) 75%)",
         accent: "ui.primary",
       },
       {
         bloc: "EU",
-        icon: <FiGlobe size={56} aria-hidden />,
+        icon: <FiGlobe size={40} aria-hidden />,
         gradient:
           "linear-gradient(to right, var(--chakra-colors-cyan-100) 0%, var(--chakra-colors-cyan-50) 35%, var(--chakra-colors-ui-surface) 75%)",
         accent: "ui.primary",
       },
       {
         bloc: "Non-EU",
-        icon: <FiNavigation size={56} aria-hidden />,
+        icon: <FiNavigation size={40} aria-hidden />,
         gradient:
           "linear-gradient(to right, var(--chakra-colors-orange-100) 0%, var(--chakra-colors-orange-50) 35%, var(--chakra-colors-ui-surface) 75%)",
         accent: "ui.warning",
       },
       {
         bloc: "Unknown",
-        icon: <FiHelpCircle size={56} aria-hidden />,
+        icon: <FiHelpCircle size={40} aria-hidden />,
         gradient:
           "linear-gradient(to right, var(--chakra-colors-gray-100) 0%, var(--chakra-colors-gray-50) 35%, var(--chakra-colors-ui-surface) 75%)",
         accent: "ui.text.muted",

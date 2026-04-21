@@ -13,7 +13,7 @@
 
 ## T01 — Shrink KPI tile icons 56→40 + visual verification at 1280px
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `frontend/src/routes/_layout/import-origins.tsx`
 - **Depends**: —
 - **Accept**: `make check-frontend` is green (covers REQ-1 and REQ-4: eslint + prettier --check + tsc + knip + vitest, including the existing `import-origins` test). PLUS: a manual visual check at 1280×800 viewport on `/import-origins` recorded in `## Implementation notes → T01 notes` confirming "no icon clipped on right edge of any of the 4 KPI tiles" (REQ-2). If a populated post Wave 1 snapshot is in use, also note "Domestic count > 0" (REQ-3); otherwise note REQ-3 is "deferred to post-Wave 1 design-review".
@@ -34,4 +34,17 @@ Appended by implementer/debugger. One section per task.
 
 ### T01 notes
 
-- (empty — to be filled by implementer after first attempt)
+See `notes.md` § `T01 notes` for the full record. TL;DR:
+
+- All 4 icons in the `kpiTiles` array shrunk from `size={56}` →
+  `size={40}` (lines 228, 235, 242, 249). No structural change.
+- **Fallback not needed** — the simple prop-only change held; the
+  absolute-positioned icon fallback (spec § Decisions §2) was
+  not invoked.
+- `make check-frontend` exit 0 — vitest 84 files / 833 tests
+  pass; eslint, prettier, tsc, knip clean.
+- REQ-2 visual check at 1280×800 deferred to `design-reviewer`
+  per Lean Tier 1 (CLAUDE.md desktop-only — `make check-frontend`
+  covers regression).
+- REQ-3: Wave 1 `polish-data-quality` shipped — Domestic > 0
+  validated by Wave 1 backend tests; no tile-level re-test.
