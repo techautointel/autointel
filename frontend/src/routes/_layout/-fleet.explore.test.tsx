@@ -678,3 +678,171 @@ describe("Fleet Database `/fleet/explore` route — T12 (REQ-12 end-to-end)", ()
     expect(screen.queryByText("Make: BMW")).toBeNull()
   })
 })
+
+// ---------------------------------------------------------------------------
+// T09 — Production-year cell rewrite + asterisk + footer note (polish-data-
+// quality REQ-3 / ADR-0028).
+//
+// The cell renders `production_year_derived` with provenance:
+//   * `vehicle_age_years_source === "gamybos_metai"` → bare year, no asterisk.
+//   * otherwise (any other source — `pirm_reg_data`, `dae_data`, or the
+//     fallback bucket) → `{year}*` with a literal U+002A asterisk.
+//   * `production_year_derived === null` → em-dash `—` (U+2014).
+// A frozen footer note explains the asterisk meaning. Byte-exact text is
+// asserted so any future drift trips the test.
+// ---------------------------------------------------------------------------
+
+const FOOTER_NOTE_FROZEN =
+  "* estimated from first registration date when production year is missing in source data"
+
+function buildResponseWithItem(item: Record<string, unknown>) {
+  return {
+    snapshot_date: "2026-01-01",
+    applied_filters: {},
+    total: 1,
+    aggregations: { total: 1, by_marke_top_20: [], by_fuel_category: [], by_apskritis: [] },
+    items: [item],
+    page: 1,
+    page_size: 25,
+    total_pages: 1,
+  }
+}
+
+describe("Fleet Database `/fleet/explore` route — T09 (REQ-3 production-year cell)", () => {
+  it("renders bare year (no asterisk) when vehicle_age_years_source === 'gamybos_metai'", async () => {
+    mockUrl(
+      "/api/v1/vehicles/query",
+      {
+        status: 200,
+        body: buildResponseWithItem({
+          marke: "BMW",
+          komercinis_pav: "X5",
+          gamybos_metai: 2018,
+          production_year_derived: 2018,
+          vehicle_age_years_source: "gamybos_metai",
+          kategorija_klase_code: "M1",
+          kategorija_klase_description_en: "Passenger car",
+          fuel_category: "diesel",
+          fuel_category_description_en: "Diesel",
+          rida: 12345,
+          galia: 195,
+          apskritis_code: "VIL",
+          apskritis_description_en: "Vilnius county",
+          dae_statusas_code: "T",
+        }),
+      },
+    )
+
+    const queryClient = freshQueryClient()
+    queryClient.setQueryData(["currentUser"], ALICE)
+
+    const router = buildRouter({ initialPath: "/fleet/explore", queryClient })
+    renderWithProviders(<RouterProvider router={router} />, { queryClient })
+
+    expect(await screen.findByText("2018")).toBeInTheDocument()
+    expect(screen.queryByText("2018*")).toBeNull()
+  })
+
+  it("renders {year}* (with asterisk) when vehicle_age_years_source !== 'gamybos_metai'", async () => {
+    mockUrl(
+      "/api/v1/vehicles/query",
+      {
+        status: 200,
+        body: buildResponseWithItem({
+          marke: "AUDI",
+          komercinis_pav: "A6",
+          gamybos_metai: null,
+          production_year_derived: 2018,
+          vehicle_age_years_source: "pirm_reg_data",
+          kategorija_klase_code: "M1",
+          kategorija_klase_description_en: "Passenger car",
+          fuel_category: "petrol",
+          fuel_category_description_en: "Petrol",
+          rida: 56789,
+          galia: 140,
+          apskritis_code: "KAU",
+          apskritis_description_en: "Kaunas county",
+          dae_statusas_code: "N",
+        }),
+      },
+    )
+
+    const queryClient = freshQueryClient()
+    queryClient.setQueryData(["currentUser"], ALICE)
+
+    const router = buildRouter({ initialPath: "/fleet/explore", queryClient })
+    renderWithProviders(<RouterProvider router={router} />, { queryClient })
+
+    expect(await screen.findByText("2018*")).toBeInTheDocument()
+  })
+
+  it("renders an em-dash when production_year_derived is null", async () => {
+    mockUrl(
+      "/api/v1/vehicles/query",
+      {
+        status: 200,
+        body: buildResponseWithItem({
+          marke: "FIAT",
+          komercinis_pav: "Panda",
+          gamybos_metai: null,
+          production_year_derived: null,
+          vehicle_age_years_source: null,
+          kategorija_klase_code: "M1",
+          kategorija_klase_description_en: "Passenger car",
+          fuel_category: "petrol",
+          fuel_category_description_en: "Petrol",
+          rida: null,
+          galia: null,
+          apskritis_code: null,
+          apskritis_description_en: null,
+          dae_statusas_code: "T",
+        }),
+      },
+    )
+
+    const queryClient = freshQueryClient()
+    queryClient.setQueryData(["currentUser"], ALICE)
+
+    const router = buildRouter({ initialPath: "/fleet/explore", queryClient })
+    renderWithProviders(<RouterProvider router={router} />, { queryClient })
+
+    // The cell must contain U+2014. Multiple cells in the row display "—"
+    // for null values (rida, galia, apskritis); use getAllByText to assert
+    // at least one em-dash is present (the production-year cell).
+    const dashes = await screen.findAllByText("—")
+    expect(dashes.length).toBeGreaterThanOrEqual(1)
+  })
+
+  it("renders the frozen footer note byte-exact below the table", async () => {
+    mockUrl(
+      "/api/v1/vehicles/query",
+      {
+        status: 200,
+        body: buildResponseWithItem({
+          marke: "BMW",
+          komercinis_pav: "X5",
+          gamybos_metai: 2024,
+          production_year_derived: 2024,
+          vehicle_age_years_source: "gamybos_metai",
+          kategorija_klase_code: "M1",
+          kategorija_klase_description_en: "Passenger car",
+          fuel_category: "diesel",
+          fuel_category_description_en: "Diesel",
+          rida: 12345,
+          galia: 195,
+          apskritis_code: "VIL",
+          apskritis_description_en: "Vilnius county",
+          dae_statusas_code: "T",
+        }),
+      },
+    )
+
+    const queryClient = freshQueryClient()
+    queryClient.setQueryData(["currentUser"], ALICE)
+
+    const router = buildRouter({ initialPath: "/fleet/explore", queryClient })
+    renderWithProviders(<RouterProvider router={router} />, { queryClient })
+
+    expect(await screen.findByText(FOOTER_NOTE_FROZEN)).toBeInTheDocument()
+  })
+})

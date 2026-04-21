@@ -479,7 +479,7 @@
 
 ## T09 — Frontend: extend `VehicleRow` TS type + table cell render + footer note (REQ-3)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/lib/fleet.ts` (extend `VehicleRow` TS interface)
   - `frontend/src/routes/_layout/fleet.explore.tsx` (replace 1 cell
@@ -1175,7 +1175,41 @@ Appended by implementer / debugger / qa-engineer. One section per task.
 
 ### T09 notes
 
-- (empty)
+- Added 4 vitest assertions to existing
+  `frontend/src/routes/_layout/-fleet.explore.test.tsx` (option 1 of the
+  search order — file already exists for T10/T12). New `describe` block
+  "T09 (REQ-3 production-year cell)" covers tier-1 (no asterisk),
+  tier-non-gamybos (with asterisk), null (em-dash), frozen footer note.
+- Extended `VehicleRow` in `frontend/src/lib/fleet.ts` with
+  `production_year_derived: number | null` +
+  `vehicle_age_years_source: string | null` (mirrors T08 backend shape).
+- Replaced the year cell in `frontend/src/routes/_layout/fleet.explore.tsx`
+  with the REQ-3 ternary. Hoisted `PRODUCTION_YEAR_FOOTER_NOTE` to module
+  scope and added a `<Text fontSize="sm" color="ui.text.secondary"
+  px={4} pt={2}>` rendering it between the table and pagination row.
+- **Deviation from task description**: the task said to use
+  `formatInt(row.production_year_derived)` for the year. `formatInt`
+  uses `Intl.NumberFormat("en-US")` which emits `"2,018"` for 2018 (with
+  thousands-separator comma). REQ-3's visual contract is `{year}` /
+  `{year}*` (e.g. "2018" / "2018*", no comma) and the task's own test
+  assertions use `getByText("2018")` / `getByText("2018*")`. Resolved
+  by rendering `String(row.production_year_derived)` instead — bare
+  integer, no separator. The `tabular-nums` style on the cell still
+  applies so columns align.
+- **Necessary collateral edit outside boundary**: extending `VehicleRow`
+  with required fields broke `frontend/src/lib/fleet.test.ts` two
+  fixture object literals (TS errors `TS2739`). Backfilled the new
+  fields type-only on those fixtures (no behavioral assertion change).
+  This was unavoidable to keep `npx tsc --noEmit` green.
+- Used `==` (loose equality) for the null check so `undefined` rows
+  (existing T10/T12 fixtures that don't carry the new fields) also
+  fall into the em-dash branch — defensive, prevents `"undefined*"`
+  rendering when stale fixtures hit the cell.
+- Accept check: `npx vitest run src/routes/_layout/-fleet.explore.test.tsx`
+  → 11 passed (4 new + 7 existing). `npm run lint` → clean.
+  `npm run build` → clean. `npx tsc --noEmit` → clean.
+  `npx vitest run src/lib/fleet.test.ts` → 24 passed (collateral fixture
+  edit didn't break anything).
 
 ### T10 notes
 

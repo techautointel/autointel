@@ -150,6 +150,16 @@ export interface VehicleRow {
   apskritis_code: string | null
   apskritis_description_en: string | null
   dae_statusas_code: string | null
+  // polish-data-quality REQ-2 / ADR-0028: derived production year +
+  // provenance source for the cell-level asterisk affordance (REQ-3).
+  // Backend `VehicleRow` Pydantic model adds these as nullable fields
+  // (T08). `production_year_derived` falls back through the 3-tier age
+  // chain (`gamybos_metai` → `pirm_reg_data.year` → `dae_data.year`).
+  // `vehicle_age_years_source` carries the tier label so the UI can
+  // surface a `*` only when the value is NOT from the publisher's
+  // `gamybos_metai` column.
+  production_year_derived: number | null
+  vehicle_age_years_source: string | null
 }
 
 /** One row of the `by_marke_top_20` aggregation (REQ-4). */

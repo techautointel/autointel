@@ -66,6 +66,10 @@ const SAMPLE_RESPONSE: VehiclesQueryResponse = {
       apskritis_code: "VIL",
       apskritis_description_en: "Vilnius",
       dae_statusas_code: "T",
+      // polish-data-quality T08/T09 — new derived columns. Type-level
+      // backfill only (no behavioral assertion in this file).
+      production_year_derived: 2024,
+      vehicle_age_years_source: "gamybos_metai",
     },
   ],
   page: 1,
@@ -383,6 +387,8 @@ describe("public type surface", () => {
       apskritis_code: "VIL",
       apskritis_description_en: "Vilnius",
       dae_statusas_code: "T",
+      production_year_derived: 2024,
+      vehicle_age_years_source: "gamybos_metai",
     }
     const marke: MarkeAggregateRow = { marke: "BMW", count: 7 }
     const fuel: FuelAggregateRow = {

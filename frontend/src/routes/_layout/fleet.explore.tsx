@@ -107,6 +107,14 @@ const ERROR_COPY = "Failed to load fleet data."
 // REQ-10 default sort.
 const DEFAULT_SORT = "-gamybos_metai"
 
+// polish-data-quality REQ-3 / ADR-0028: byte-exact frozen footer note
+// hoisted to module scope so a future drift trips the integration test in
+// one shot (T09 vitest assertion 4). Asterisk is the literal `*`
+// (Unicode U+002A); the cell-side asterisk uses the same character, never
+// a glyph variant.
+const PRODUCTION_YEAR_FOOTER_NOTE =
+  "* estimated from first registration date when production year is missing in source data"
+
 // REQ-3 / REQ-4: the 4 named aggregations the page always requests.
 // Pinned at module scope so the queryKey + body shapes stay stable
 // across renders (the array identity feeds react-query's deep-equal
@@ -292,7 +300,22 @@ export function FleetExplorePage() {
                           color="ui.text.primary"
                           style={{ fontVariantNumeric: "tabular-nums" }}
                         >
-                          {formatInt(row.gamybos_metai)}
+                          {/* polish-data-quality REQ-3 / ADR-0028:
+                              render `production_year_derived` with
+                              provenance — bare year when source is the
+                              publisher's `gamybos_metai` column, `{year}*`
+                              for any derived tier, em-dash when null.
+                              Years are rendered as plain integers (no
+                              thousands separator) — `formatInt` would
+                              emit "2,018" for 2018, which contradicts the
+                              REQ-3 visual contract `{year}` (e.g. "2018").
+                              The numeric `tabular-nums` style above still
+                              applies so cell widths align across rows. */}
+                          {row.production_year_derived == null
+                            ? "—"
+                            : row.vehicle_age_years_source === "gamybos_metai"
+                              ? String(row.production_year_derived)
+                              : `${String(row.production_year_derived)}*`}
                         </Table.Cell>
                         <Table.Cell color="ui.text.primary">
                           {row.kategorija_klase_description_en ?? row.kategorija_klase_code ?? "—"}
@@ -322,6 +345,15 @@ export function FleetExplorePage() {
                     ))}
                   </Table.Body>
                 </Table.Root>
+
+                {/* polish-data-quality REQ-3: footer note explaining the
+                    asterisk on derived production years. Sits between the
+                    table and pagination so it reads as a caption for the
+                    column above it. Frozen string at module scope — any
+                    drift trips the T09 vitest assertion. */}
+                <Text fontSize="sm" color="ui.text.secondary" px={4} pt={2}>
+                  {PRODUCTION_YEAR_FOOTER_NOTE}
+                </Text>
 
                 {/* Pagination */}
                 <HStack
