@@ -47,11 +47,21 @@ export function BodyTypeChart({ data }: BodyTypeChartProps) {
         </Card.Title>
       </Card.Header>
       <Card.Body p={4}>
-        <ResponsiveContainer width="100%" height={300}>
-          <BarChart data={chartData} margin={{ top: 8, right: 16, left: 0, bottom: 0 }}>
-            <CartesianGrid horizontal vertical={false} stroke={BORDER_STROKE} />
-            <XAxis dataKey="name" interval={0} />
-            <YAxis tickFormatter={formatTick} />
+        <ResponsiveContainer width="100%" height={360}>
+          <BarChart
+            data={chartData}
+            layout="vertical"
+            margin={{ top: 8, right: 16, left: 0, bottom: 8 }}
+          >
+            <CartesianGrid horizontal={false} vertical stroke={BORDER_STROKE} />
+            <XAxis type="number" tickFormatter={formatTick} />
+            <YAxis
+              type="category"
+              dataKey="name"
+              width={160}
+              interval={0}
+              tick={{ fontSize: 12 }}
+            />
             <Tooltip />
             <Bar dataKey="value" fill={PRIMARY_FILL} isAnimationActive={false} />
           </BarChart>

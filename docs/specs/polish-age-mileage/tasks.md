@@ -56,7 +56,7 @@
 
 ## T04 — BodyTypeChart: switch to horizontal bar layout (REQ-3)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/components/AgeMileage/BodyTypeChart.tsx`
   - `frontend/src/components/AgeMileage/BodyTypeChart.test.tsx`

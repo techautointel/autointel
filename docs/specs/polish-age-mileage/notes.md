@@ -20,3 +20,10 @@ Implementer + debugger working notes. One section per task.
 - Mirror of T02 against the sibling `FirstLtRegYearChart.tsx`/`.test.tsx`. Same `<XAxis>` props (`angle={-45}`, `textAnchor="end"`, `interval={0}`, `height={60}`, `tick={{ fontSize: 12 }}`), same container-height bump (300 → 360), same margin tweak (bottom 0 → 8). Two charts now read as a matched pair.
 - Per design.md note: "do NOT factor a shared helper — Recharts axis props inline at call sites are the established pattern across the project". Honored.
 
+### T04 notes
+
+- Switched `<BarChart>` to `layout="vertical"` (Recharts terminology — "vertical" layout = horizontal bars). Moved `dataKey="name"` from `<XAxis>` to `<YAxis>` and the numeric `tickFormatter` from `<YAxis>` to `<XAxis type="number">`. `<YAxis type="category" dataKey="name" width={160}>` accommodates the longest realistic Lithuanian body-type label ("Lengvasis automobilis" — 21 chars at 12px ≈ 150px width plus padding).
+- `CartesianGrid` flipped: `horizontal={false} vertical`. Container `height` bumped 300 → 360 to give 8–10 horizontal bars vertical breathing room. `margin.bottom` 0 → 8 (consistency with T02/T03).
+- Test asserts Y-axis tick `<text>` content includes the longest LT label (no truncation) and X-axis ticks contain none of the body-type strings. Y-axis category-tick text DOES emit reliably in jsdom for Recharts 3.x (unlike the 33-bucket X-axis case in T02/T03).
+- Insertion order preserved (backend orders top-8 by count desc; no client-side sort added).
+

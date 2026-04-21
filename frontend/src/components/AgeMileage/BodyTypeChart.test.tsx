@@ -103,4 +103,61 @@ describe("BodyTypeChart — T12", () => {
 
     expect(container.querySelector("[data-testid='body-type-chart']")).not.toBeNull()
   })
+
+  // ---- polish-age-mileage T04 (REQ-3) ----
+  it("renders as a horizontal bar chart: body-type labels on Y axis, numeric counts on X axis", () => {
+    // Fixture includes the longest realistic Lithuanian body-type label
+    // ("Lengvasis automobilis") so the Y-axis `width` must accommodate it
+    // without truncation.
+    const fixture: StatsByBodyType = {
+      snapshot_date: "2026-01-01",
+      items: [
+        { bucket: "Lengvasis automobilis", count: 100 },
+        { bucket: "Universalas", count: 80 },
+        { bucket: "Krosoveris", count: 50 },
+      ],
+    }
+
+    const { container } = renderWithProviders(<BodyTypeChart data={fixture} />)
+
+    // The category axis becomes the Y axis (Recharts' "vertical" layout).
+    // jsdom + Recharts emits its tick `<text>` elements reliably for
+    // category axes (unlike the X-axis 33-bucket case in
+    // ProductionYearChart). Each tick `<text>` is a
+    // `recharts-cartesian-axis-tick-value`. Filter to Y-axis ticks via
+    // `orientation="left"`.
+    const yAxisTicks = Array.from(
+      container.querySelectorAll<SVGTextElement>(
+        ".recharts-cartesian-axis-tick-value[orientation='left']",
+      ),
+    )
+    const yTickTexts = yAxisTicks.map((t) =>
+      Array.from(t.querySelectorAll("tspan"))
+        .map((s) => s.textContent ?? "")
+        .join(" "),
+    )
+    // Y axis carries the body-type category labels — the longest LT label
+    // is fully present (no truncation ellipsis).
+    expect(yTickTexts).toContain("Lengvasis automobilis")
+    expect(yTickTexts).toContain("Universalas")
+    expect(yTickTexts).toContain("Krosoveris")
+
+    // The X axis carries numeric value ticks — none of its tick text
+    // nodes contain the body-type label strings.
+    const xAxisTicks = Array.from(
+      container.querySelectorAll<SVGTextElement>(
+        ".recharts-cartesian-axis-tick-value[orientation='bottom']",
+      ),
+    )
+    const xTickTexts = xAxisTicks.map((t) =>
+      Array.from(t.querySelectorAll("tspan"))
+        .map((s) => s.textContent ?? "")
+        .join(" "),
+    )
+    for (const xt of xTickTexts) {
+      expect(xt).not.toContain("Lengvasis")
+      expect(xt).not.toContain("Universalas")
+      expect(xt).not.toContain("Krosoveris")
+    }
+  })
 })
