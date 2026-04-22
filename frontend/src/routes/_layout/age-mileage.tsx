@@ -28,15 +28,7 @@
 // is the gate for the whole tree; refetching it would race with the stats
 // refetch.
 
-import {
-  Button,
-  Container,
-  Heading,
-  HStack,
-  Spinner,
-  Text,
-  VStack,
-} from "@chakra-ui/react"
+import { Button, Container, Heading, HStack, Spinner, Text, VStack } from "@chakra-ui/react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { createFileRoute } from "@tanstack/react-router"
 

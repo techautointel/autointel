@@ -34,3 +34,9 @@ Implementer + debugger working notes. One section per task.
 - Three new unit-test cases: (i) constants byte-match, (ii) title rendered, (iii) subtitle rendered against the spec's regex. The integration flow file's REQ-4/REQ-5 assertions (added in T01) also now pass.
 - Table body, columns, and number formatting untouched — REQ-4/REQ-5 are header-only.
 
+### T06 notes
+
+- Coverage already added during T01 inside the same happy-path `it(...)` block (so the SimpleGrid-absence + REQ-7 vertical-order assertions live in the post-success branch alongside the new REQ-4/REQ-5 title + subtitle assertions). Confirmed: 4 T06-required end-to-end checks present — REQ-4 title, REQ-5 subtitle (regex with em-dash), SimpleGrid-absence (T01 assertion still holds), 7-widget vertical order via `compareDocumentPosition`.
+- Empty-path branch in the second `it(...)` block (pointer-404) is untouched, as mandated.
+- Ran `make check-frontend` from repo root: exit 0 — eslint clean, prettier clean (after auto-formatting 3 modified files: `HighMileageSegmentsTable.{tsx,test.tsx}` + `age-mileage.tsx`), tsc clean, knip clean, vitest 85/85 passed.
+

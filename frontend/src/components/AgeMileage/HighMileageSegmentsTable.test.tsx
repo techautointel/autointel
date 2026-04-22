@@ -48,9 +48,7 @@ describe("HighMileageSegmentsTable — T12", () => {
   it("hoists the byte-exact title + subtitle constants to module level", () => {
     // The hoist guarantees byte-parity between source and the route-flow
     // assertions (which match the literal strings) — drift trips the test.
-    expect(HIGH_MILEAGE_SEGMENTS_TITLE).toBe(
-      "Most common high-mileage models (RIDA > 200,000 km)",
-    )
+    expect(HIGH_MILEAGE_SEGMENTS_TITLE).toBe("Most common high-mileage models (RIDA > 200,000 km)")
     expect(HIGH_MILEAGE_SEGMENTS_SUBTITLE).toBe(
       "Top 20 (make, model) combinations by count among vehicles with mileage over 200,000 km — useful for parts-trader segment identification.",
     )

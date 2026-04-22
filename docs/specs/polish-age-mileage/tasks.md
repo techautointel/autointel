@@ -86,7 +86,7 @@
 
 ## T06 — Integration flow test: layout + title + subtitle end-to-end (REQ-7)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/routes/_layout/-age-mileage-flow.test.tsx`
 - **Depends**: T01, T02, T03, T04, T05

@@ -28,8 +28,7 @@ import type { StatsHighMileageSegments } from "@/lib/dashboard"
 // subtitle separator is the em-dash `—` (U+2014), NOT a hyphen-minus.
 // See the matching `HEADER_PATTERN` precedent at `routes/_layout/age-
 // mileage.tsx`.
-export const HIGH_MILEAGE_SEGMENTS_TITLE =
-  "Most common high-mileage models (RIDA > 200,000 km)"
+export const HIGH_MILEAGE_SEGMENTS_TITLE = "Most common high-mileage models (RIDA > 200,000 km)"
 export const HIGH_MILEAGE_SEGMENTS_SUBTITLE =
   "Top 20 (make, model) combinations by count among vehicles with mileage over 200,000 km — useful for parts-trader segment identification."
 
