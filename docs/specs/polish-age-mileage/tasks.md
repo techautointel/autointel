@@ -102,7 +102,7 @@
 
 ## T07 — REQ-6 verification (post-Wave-1 Unknown bucket sanity-check)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `docs/specs/polish-age-mileage/notes.md` (notes-only; no code edits)
 - **Depends**: T01, T02, T03, T04, T05, T06, AND Wave 1 `polish-data-quality` ✅

@@ -40,3 +40,14 @@ Implementer + debugger working notes. One section per task.
 - Empty-path branch in the second `it(...)` block (pointer-404) is untouched, as mandated.
 - Ran `make check-frontend` from repo root: exit 0 — eslint clean, prettier clean (after auto-formatting 3 modified files: `HighMileageSegmentsTable.{tsx,test.tsx}` + `age-mileage.tsx`), tsc clean, knip clean, vitest 85/85 passed.
 
+### T07 notes
+
+- Wave 1 `polish-data-quality` is shipped (10/10 ✅) so REQ-6 verification is unblocked. Hit `GET /api/v1/vehicles/stats/by-production-year` against the local dev backend (running via `make backend-dev`, snapshot_date `2026-04-28`) after authenticating via `POST /api/v1/auth/login` with the seed admin.
+- **Numbers** (2026-04-28 snapshot, 2,333,665 total rows, 33 buckets):
+  - Unknown count: **9,189**
+  - Total: **2,333,665**
+  - Unknown percentage: **0.39%** (well below the ≤~3% threshold per spec § REQ-6)
+  - Largest bucket: 2007 at 133,544 rows; `Unknown` is ~14.5× smaller than the largest year bucket — NOT the tallest bar AND well outside an order of magnitude from the largest year bucket per the spec's manual-verification bullet.
+- ProductionYearChart code path untouched per REQ-6 acceptance bullet 1 (response shape stable across Wave 1; no chart-component change required).
+- Visual confirmation deferred to the design-reviewer post-merge — they screenshot `/age-mileage` as part of `/loop` step 7.5. The 0.39% number locks in the success criterion either way.
+
