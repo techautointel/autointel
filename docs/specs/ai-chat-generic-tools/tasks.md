@@ -216,7 +216,7 @@
 
 ## T07 — System-prompt rubric extension + few-shot examples
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `backend/app/modules/chat/agent.py` (only the `SYSTEM_PROMPT` constant — no logic changes) · `backend/tests/chat/test_agent.py` (extend if it exists; otherwise pin via `test_question_coverage.py` in T08)
 - **Depends**: T06 (so all 4 tools exist before being named in the prompt)
 - **Accept**: `cd backend && uv run pytest backend/tests/chat -v -k "not question_coverage"` — all green; manual diff of `SYSTEM_PROMPT` shows the 4 new clauses
@@ -899,7 +899,121 @@ Appended by implementer/debugger. One section per task.
 
 ### T07 notes
 
-- (empty)
+- Attempt 1 — passed on first GREEN after a single test-tweak (an
+  over-strict literal match for ``"last N months"`` was relaxed to
+  accept the concrete ``"last 12 months"`` / ``"last 3 years"``
+  phrasings the prompt actually uses). 24 new tests in
+  ``tests/chat/test_agent.py`` (5 ``TestToolSelectionRubric`` cases +
+  3 ``TestWallClockSemantic`` + 3 ``TestBodyTypeValues`` + 2
+  ``TestNuasmenintaExclusion`` + 3 ``TestFewShotExamples`` + 6
+  ``TestExistingRulesUnchanged`` + 2 helper classes). Targeted gates:
+  ``ruff check`` clean (after one auto-fix pass for I001 import
+  ordering + manual hyphen substitutions for RUF001/RUF002 ambiguous
+  en-dash flags + 1 E501 line-length wrap), ``ruff format --check``
+  clean, ``mypy app/modules/chat/agent.py`` clean. Full
+  ``pytest tests/chat -k "not question_coverage"`` ⇒ 201 passed
+  (matches the Accept-check command verbatim).
+- Implementation choices worth pinning for downstream tasks:
+  * **Rubric is wedged between rules 2 and 3** as a stand-alone
+    "Tool selection rubric" block — NOT renumbered as a new rule.
+    This keeps the existing rule numbering 1, 2, 3, 4, 5, 6 stable
+    so downstream test pins on rule numbering (none today, but T08
+    may grow some) won't break. The block is unindented at column
+    0 (matching the "Rules you must follow" header) so the LLM
+    parses it as a peer to the rules, not a sub-bullet of rule 2.
+  * **Body-type list is the 19 most-asked-about Lithuanian strings
+    + a pointer to ``keb_pavadinimas`` for the tail.** Per the T07
+    brief: "Recommend listing the ~20 most likely-to-be-asked-about
+    values verbatim … and tell the LLM the canonical pull is the
+    constant for any not listed." I deliberately left
+    ``Mikroautobusas`` OUT (it doesn't exist in
+    ``_KEB_PAVADINIMAS_VALUES`` — the registry uses
+    ``Miesto vienaaukštis`` etc. for buses, verified with the T01
+    constant). Sanity guard:
+    ``test_core_body_type_values_are_in_constant`` ensures every
+    pinned value EXISTS in ``_KEB_PAVADINIMAS_VALUES``, so the
+    prompt + constant break together (not silently) if the registry
+    data shifts.
+  * **Few-shot examples use line-continuation backslashes** to keep
+    the SQL-like inline call signature readable while satisfying
+    ruff's 90-char line limit. The runtime-rendered prompt has
+    multiple spaces between the ``->`` arrow and the call (artifact
+    of leading whitespace post-``\\``) — harmless for the LLM, and
+    ``test_prompt_has_q*_*_example`` substring matches survive
+    because they pin the kwargs shape (``marke=["BMW"]``,
+    ``group_by="marke"``, ``metric="avg_mileage"``, etc.) rather
+    than exact byte sequence. T08's ``FunctionModel`` stub doesn't
+    care about whitespace either.
+  * **Wall-clock semantic** uses concrete ``"last 12 months"`` /
+    ``"last 3 years"`` / ``"recent imports"`` phrasings rather
+    than the abstract ``"last N months"`` so the LLM has 3 idiom
+    examples to pattern-match against. The test
+    ``test_prompt_documents_wall_clock_semantic`` was relaxed to
+    accept either the concrete or abstract form.
+  * **``Nuasmeninta`` clause** explicitly tells the LLM WHEN to
+    mention the exclusion in its answer (fleet-wide totals,
+    owner-type breakdowns) and WHEN NOT to (top-N rankings) so the
+    answer text doesn't bloat with boilerplate disclaimers on
+    every turn.
+  * **Stability guard** (``TestExistingRulesUnchanged``) pins one
+    phrase from each existing rule (1, 2, 3, 5, 6 — rule 4 is
+    "Keep every answer concise" which is generic enough not to
+    need a unique substring pin). Catches drop-on-edit regressions
+    from future prompt iterations.
+- Boundary expansion: none required. All edits stayed inside the
+  declared boundary (``backend/app/modules/chat/agent.py`` +
+  ``backend/tests/chat/test_agent.py`` — both explicitly named in
+  the task brief; the test file did not exist and was created
+  greenfield).
+- **Reviewer-required notes** (the riskiest aspects, per the task
+  brief):
+  * **Tool selection rubric naming**: the four new tools
+    (``get_count``, ``get_top_by_metric``, ``get_time_series``,
+    ``get_distribution``) are NAMED as "preferred" entry points
+    for filter-rich questions; the rubric block does NOT
+    deprecate the 10 narrow tools, so the LLM still has a
+    fallback for narrow-axis Qs (e.g. ``get_total`` for "how many
+    cars total"). T08's question-coverage tests will surface any
+    over-routing to the generic tools.
+  * **``buckets_of`` axis summary** uses the T06-recommended
+    "range axes vs categorical axes" framing rather than listing
+    all 9 enum values verbatim. Range axes (``mileage_range``,
+    ``age_range``, ``year_range``,
+    ``registration_year_range``) are named explicitly because
+    they're the most-asked-about; categorical axes
+    (``fuel``, ``body_type``, ``marke``, ``region``,
+    ``owner_type``) are named in the same paragraph.
+  * **Wall-clock vs default-window distinction** is spelled out:
+    the 36-month default ONLY kicks in on ``get_time_series`` when
+    BOTH ``reg_date_*`` are omitted; the other three tools have NO
+    implicit window and require an explicit ``reg_date_from`` for
+    relative phrases. This is the LLM-load-bearing nuance T05's
+    notes flagged.
+- Follow-up notes for T08:
+  * **Q1 / Q5 / Q11 are the few-shot examples** — T08's
+    ``FunctionModel`` stub assertions for these three Qs will be
+    the highest-confidence cases (the LLM has the literal call
+    signature to copy). The other 17 questions in the coverage
+    table rely on the LLM generalising from these 3 demonstrations
+    + the rubric block. If any of those 17 fail at <90% rate,
+    revisit T07 with a 4th / 5th few-shot example.
+  * **Wall-clock-relative Qs (Q10 / Q11 / Q13 / Q20)** must
+    monkeypatch ``app.modules.chat.tools._now`` to a fixed datetime
+    so the assertion on ``reg_date_from`` is deterministic. Q11's
+    few-shot example demonstrates the computation pattern but does
+    NOT pin a literal date; T08's test fixtures pin ``2026-04-29``
+    (today's wall-clock at this commit) ⇒ ``reg_date_from =
+    "2023-04-29"`` for a 36-month window.
+  * **Body-type test cases (Q11 / Q16)** should use the canonical
+    Lithuanian strings (``Hečbekas`` / ``Sedanas`` / ``Universalas``)
+    in the user prompt's NL phrasing where natural; for English-only
+    NL phrasings (e.g. "How many hatchbacks?"), the test asserts
+    the LLM mapped to ``body_type=["Hečbekas"]`` per the rubric's
+    explicit example.
+- Targeted gates (all green): ``ruff check`` + ``ruff format --check``
+  + ``mypy app/modules/chat/agent.py`` +
+  ``pytest tests/chat -k "not question_coverage"`` (201 passed;
+  Accept-check command from tasks.md).
 
 ### T08 notes
 

@@ -17,10 +17,11 @@ Design constraints (locked by ADR-0024):
 * **Model** — ``gemini-2.5-pro`` (T01 notes: ``gemini-1.5-pro`` is no
   longer available in ``europe-west4``; verified via live curl smoke
   test on 2026-04-28).
-* **Tools** — the 10 wrappers from :func:`tools.build_tools`. Pydantic
-  AI infers the LLM-visible schema from each function's signature +
-  docstring; we do NOT pass overrides so the docstring stays the
-  single source of truth.
+* **Tools** — the 14 wrappers from :func:`tools.build_tools` (10
+  narrow tools + 4 generic tools added by ``ai-chat-generic-tools``).
+  Pydantic AI infers the LLM-visible schema from each function's
+  signature + docstring; we do NOT pass overrides so the docstring
+  stays the single source of truth.
 * **Deps** — :class:`tools.ChatToolDeps` (carries the request
   ``AsyncSession``). T04's route constructs one per request and threads
   it through ``agent.iter(..., deps=deps)``.
@@ -103,6 +104,78 @@ Rules you must follow on every turn:
      (e.g. `BMW`, `AUDI`, `VOLKSWAGEN`).
    - `year_from` / `year_to`: production-year integers, inclusive.
 
+Tool selection rubric — for filter-rich questions (any question \
+mentioning multiple axes or a metric beyond `count`), prefer the \
+four generic tools over the ten narrow ones:
+
+   - `get_count` — single integer; use when the user asks "how many"
+     about a slice of the fleet ("How many BMWs in Kaunas?",
+     "How many diesel cars in Vilnius?").
+   - `get_top_by_metric` — top-N ranking; pick a `group_by` axis
+     (one of `marke`, `modelis`, `body_type`, `fuel`, `region`,
+     `owner_type`, `origin_country`) plus a `metric`
+     (`count`, `avg_mileage`, `avg_age`, `pct_active`,
+     `avg_mileage_per_year`, `import_rate`, `pct_high_mileage`).
+   - `get_time_series` — line chart over time; pick `granularity`
+     (`month` / `quarter` / `year`) and optionally a `group_by` axis
+     for multi-series.
+   - `get_distribution` — bar / stacked-bar histogram. The
+     `buckets_of` axis splits into either **range axes**
+     (`mileage_range`, `age_range`, `year_range`,
+     `registration_year_range` — fixed boundaries) or **categorical
+     axes** (`fuel`, `body_type`, `marke`, `region`, `owner_type` —
+     one bucket per distinct value). Add `group_by` for a 2-D
+     stacked cross-tab.
+
+   These four tools share one filter vocabulary — every axis from
+   rule 2 plus `body_type`, `age_min`, `age_max`, `mileage_min`,
+   `mileage_max`, `include_zero_mileage`, `origin_country`,
+   `origin_bloc`, `reg_date_from`, `reg_date_to`, `status`. Pass
+   the filters as kwargs; do NOT ask the user to repeat them.
+
+   Wall-clock relative windows: phrases like "last 12 months",
+   "last 3 years", or "recent imports" resolve to today's wall-clock
+   at tool-call time. Compute the ISO-date `reg_date_from` value
+   yourself (today minus N months / years) and pass it explicitly
+   to `get_time_series` / `get_distribution` / `get_top_by_metric` /
+   `get_count`. The default 36-month window only kicks in when both
+   `reg_date_from` and `reg_date_to` are omitted on
+   `get_time_series`; the other three tools have no implicit date
+   window and require an explicit `reg_date_from` for relative
+   phrases.
+
+   Body-type values for the `body_type` filter use the canonical
+   Lithuanian `keb_pavadinimas` strings exactly as they live in the
+   registry. The most-asked-about set is: `Sedanas`, `Universalas`,
+   `Hečbekas`, `Daugiatikslis`, `Kupė`, `Kabrioletas`, `Limuzinas`,
+   `Furgonas`, `Kombinuotas furgonas`, `Sunkvežimis`, `Autocisterna`,
+   `Bortinis`, `Savivartis`, `Šaldytuvas`, `Puspriekabė`,
+   `Priekabos vilkikas`, `Motociklas`, `Triratis atviras`,
+   `Keturratis atviras`, `Miesto vienaaukštis` (use this for
+   city-bus questions). For values outside this set (87
+   canonical strings exist in `keb_pavadinimas`), use the exact DB
+   spelling; do NOT invent English equivalents and do NOT translate
+   ("hatchback" must be passed as `Hečbekas`, not "Hatchback").
+
+   Anonymized rows (`Nuasmeninta`) are excluded from all generic
+   tool results by default. Mention this exclusion in the answer
+   when material to the question — e.g. when reporting fleet-wide
+   totals, owner-type breakdowns, or any slice where anonymization
+   matters for accuracy. Do not mention it when the exclusion has
+   no bearing (e.g. a top-N brands ranking).
+
+   Few-shot examples:
+
+   - "How many BMW vehicles in Kaunas?" -> \
+     `get_count(marke=["BMW"], region=["KAU"])`.
+   - "Top 5 makes of cars 5-10 years old by average mileage" -> \
+     `get_top_by_metric(group_by="marke", metric="avg_mileage", \
+n=5, age_min=5, age_max=10)`.
+   - "Body types growing fastest in the last 3 years" -> compute \
+     `reg_date_from = today - 36 months`, then \
+     `get_time_series(metric="count", granularity="year", \
+group_by="body_type", reg_date_from="<computed ISO date>")`.
+
 3. When a tool returns chart-shaped data (a `ChartSpec`), the chart \
    is rendered automatically inline in the chat. Do NOT re-describe \
    the chart's full data in prose. A one-sentence summary that \
@@ -144,7 +217,8 @@ def build_agent() -> Agent[ChatToolDeps, str]:
       default).
     * deps_type — :class:`ChatToolDeps` so tools receive the request
       ``AsyncSession`` via ``ctx.deps``.
-    * tools — the 10 wrappers from :func:`tools.build_tools`.
+    * tools — the 14 wrappers from :func:`tools.build_tools`
+      (10 narrow + 4 generic per ``ai-chat-generic-tools``).
     * system_prompt — :data:`SYSTEM_PROMPT`.
 
     Subsequent calls return the same instance (cheap; agents are
