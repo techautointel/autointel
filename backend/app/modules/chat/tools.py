@@ -982,10 +982,14 @@ async def get_by_year(
     """Return registrations bucketed by production year as a bar chart,
     optionally narrowed by brand / model / region / fuel / owner type.
 
-    Use this for "Registrations by production year" / "Age distribution
-    of BMWs" / "How old are the cars in Kaunas?" style questions. The
-    chart has a fixed 31-bucket layout: 30 individual recent years plus
-    a ``>30 yrs`` catch-all.
+    Use this ONLY for "show me the production-year distribution" style
+    questions where a 31-bucket bar chart is the desired output. For
+    "how many X" → use ``get_count`` instead (returns a single integer,
+    not a chart). For "top N by metric" → use ``get_top_by_metric``.
+    For registration-date time series → use ``get_time_series``.
+
+    The chart has a fixed 31-bucket layout: 30 individual recent years
+    plus a ``>30 yrs`` catch-all.
 
     Filter-arg vocabulary — same canonical codes as ``get_top_brands``
     (synonyms accepted; normaliser maps to canonical). Region accepts

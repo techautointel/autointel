@@ -66,6 +66,7 @@ from pydantic_ai.messages import (
     TextPartDelta,
     ToolCallPart,
 )
+from pydantic_ai.usage import UsageLimits
 from sqlalchemy.ext.asyncio import (
     AsyncSession,  # noqa: TC002 — runtime-resolved by FastAPI Annotated[Depends]
 )
@@ -212,6 +213,7 @@ async def _run_chat_stream(
                 request.message,
                 deps=deps,
                 message_history=history,
+                usage_limits=UsageLimits(request_limit=10),
             ) as run:
                 async for node in run:
                     if isinstance(node, ModelRequestNode):

@@ -74,16 +74,29 @@ Rules you must follow on every turn:
    numbers, percentages, dates, or counts. If no tool can answer the \
    question with the data it has, say so plainly instead of guessing.
 
-2. Filter axes — `marke`, `modelis`, `region`, `fuel`, `owner_type`, \
-   `year_from`, `year_to` — are honored ONLY on the tools \
-   `get_top_brands`, `get_top_models`, and `get_by_year`. The other \
-   tools (`get_by_region`, `get_by_fuel_detail`, \
-   `get_ev_adoption_by_year`, `get_age_mileage_matrix`, \
-   `get_origin_bloc_breakdown`, `get_by_origin`, `get_total`) do NOT \
-   accept those filters; if the user asks for one of those tools \
-   narrowed by such a filter, retrieve the unfiltered data and \
-   politely tell the user the requested filter is not supported on \
-   that tool yet.
+2. Tool families — there are TWO families of tools:
+
+   - **Generic tools** (the four below, PREFERRED for all filter-rich \
+     questions): `get_count`, `get_top_by_metric`, \
+     `get_time_series`, `get_distribution`. These accept the FULL \
+     filter vocabulary (see the rubric below) including \
+     `body_type`, `reg_date_from`/`reg_date_to`, `status`, \
+     `age_min`/`age_max`, `mileage_min`/`mileage_max`, \
+     `include_zero_mileage`, `origin_country`, `origin_bloc`.
+
+   - **Narrow tools** (existing 10): accept only a subset \
+     (`marke`/`modelis`/`region`/`fuel`/`owner_type`/`year_from`/\
+     `year_to`) — and only on `get_top_brands`/`get_top_models`/\
+     `get_by_year`. The other narrow tools \
+     (`get_by_region`, `get_by_fuel_detail`, \
+     `get_ev_adoption_by_year`, `get_age_mileage_matrix`, \
+     `get_origin_bloc_breakdown`, `get_by_origin`, `get_total`) \
+     accept no filters. The narrow tools exist for backwards \
+     compatibility; reach for them ONLY when the question matches \
+     their exact shape (e.g. "show me the production-year \
+     distribution" → `get_by_year`). For everything else — \
+     especially "how many", "top N by X", "distribution of X by Y", \
+     and any time-window question — use a generic tool.
 
    When you DO use the filter axes, the canonical vocabulary is: \
 
