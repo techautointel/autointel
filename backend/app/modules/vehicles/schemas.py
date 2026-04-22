@@ -948,6 +948,15 @@ class VehicleRow(BaseModel):
     dae_statusas_code: str | None
     production_year_derived: int | None
     vehicle_age_years_source: str | None
+    # polish-fleet-database REQ-4: 3 additional fields the row table
+    # surfaces. ``rida`` + ``fuel_category`` are already declared above
+    # (v1 row projection); ``production_year_derived`` +
+    # ``vehicle_age_years_source`` come from Wave 1 (polish-data-quality
+    # ADR-0028). The 3 new keys this spec adds are direct ``VehicleSnapshot``
+    # text/integer columns; null values are permitted on every one.
+    kilmes_salis: str | None
+    keb_pavadinimas: str | None
+    vehicle_age_years: int | None
 
 
 class VehiclesQueryRequest(BaseModel):

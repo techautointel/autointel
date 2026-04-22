@@ -70,6 +70,10 @@ const SAMPLE_RESPONSE: VehiclesQueryResponse = {
       // backfill only (no behavioral assertion in this file).
       production_year_derived: 2024,
       vehicle_age_years_source: "gamybos_metai",
+      // polish-fleet-database REQ-4 — 3 new row-projection fields.
+      kilmes_salis: "DEU",
+      keb_pavadinimas: "Sedan",
+      vehicle_age_years: 2,
     },
   ],
   page: 1,
@@ -389,6 +393,10 @@ describe("public type surface", () => {
       dae_statusas_code: "T",
       production_year_derived: 2024,
       vehicle_age_years_source: "gamybos_metai",
+      // polish-fleet-database REQ-4 — 3 new row-projection fields.
+      kilmes_salis: "DEU",
+      keb_pavadinimas: "Sedan",
+      vehicle_age_years: 2,
     }
     const marke: MarkeAggregateRow = { marke: "BMW", count: 7 }
     const fuel: FuelAggregateRow = {

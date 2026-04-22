@@ -91,6 +91,11 @@ export interface FleetSearchParams {
   // range dimensions — ISO date
   pirm_reg_data_lt_min?: string
   pirm_reg_data_lt_max?: string
+
+  // polish-fleet-database REQ-8: free-text search axis. Pass-through
+  // string (no CSV / range parsing); whitespace-only decodes to
+  // `undefined` (no `q` predicate emitted by the backend).
+  q?: string
 }
 
 // ---------------------------------------------------------------------------
@@ -136,6 +141,9 @@ const ALL_URL_KEYS: ReadonlySet<string> = new Set<string>([
   ...CONTAINS_DIMENSIONS,
   ...NUMERIC_RANGE_DIMENSIONS.flatMap((d) => [`${d}_min`, `${d}_max`]),
   ...DATE_RANGE_DIMENSIONS.flatMap((d) => [`${d}_min`, `${d}_max`]),
+  // polish-fleet-database REQ-8: free-text search axis carries through
+  // verbatim (no CSV / range parsing).
+  "q",
 ])
 
 // ---------------------------------------------------------------------------
@@ -268,6 +276,15 @@ export function searchParamsToFilterSpec(search: FleetSearchParams): FilterSpec 
     }
   }
 
+  // polish-fleet-database REQ-8: free-text search. Pass-through string;
+  // whitespace-only decodes to "no filter" so the backend's empty-q
+  // normalisation (REQ-2) and the URL state stay aligned (typing then
+  // erasing leaves an empty string, which should not emit ``q`` in the
+  // request body).
+  if (search.q !== undefined && search.q.trim() !== "") {
+    spec.q = search.q
+  }
+
   return spec as FilterSpec
 }
 
@@ -330,6 +347,15 @@ export function filterSpecToSearchParams(spec: FilterSpec): FleetSearchParams {
     if (filter === undefined) continue
     if (filter.gte !== undefined) out[`${dim}_min`] = String(filter.gte)
     if (filter.lte !== undefined) out[`${dim}_max`] = String(filter.lte)
+  }
+
+  // polish-fleet-database REQ-8: free-text search axis. Pass-through
+  // string so the URL key matches the backend's `FilterSpec.q`.
+  // Whitespace-only is treated as "no filter" by
+  // ``searchParamsToFilterSpec``, so we don't bother emitting it here
+  // — only non-empty values land in the URL.
+  if (spec.q !== undefined && spec.q.trim() !== "") {
+    out.q = spec.q
   }
 
   return out as FleetSearchParams

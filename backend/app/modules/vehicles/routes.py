@@ -1095,7 +1095,21 @@ from app.modules.vehicles.services import (  # noqa: E402
 @router.post(
     "/query",
     response_model=VehiclesQueryResponse,
-    response_model_exclude_none=True,
+    # ``response_model_exclude_unset=True`` drops fields that were never
+    # explicitly set on the Pydantic model (vs. ``exclude_none`` which
+    # drops every NULL-valued field — including legitimately-NULL row
+    # columns like ``kilmes_salis``). Unrequested ``FleetAggregates``
+    # entries (the orchestrator skips them in
+    # :data:`AGGREGATION_REGISTRY` when not in the caller's
+    # ``aggregations`` list) stay absent from the wire JSON because
+    # ``FleetAggregates`` validates them as their declared default
+    # (``None``) — never set, never serialised. Row keys
+    # (``VehicleRow``) ARE explicitly set per row via the dict
+    # construction below, so every key — including legitimately-NULL
+    # ones like ``kilmes_salis`` — survives the cut. Polish-fleet-
+    # database REQ-4 acceptance: missing keys are not permitted on the
+    # row projection.
+    response_model_exclude_unset=True,
 )
 async def vehicles_query(
     request: VehiclesQueryRequest,
@@ -1205,6 +1219,11 @@ async def vehicles_query(
                 else None
             ),
             "vehicle_age_years_source": row.vehicle_age_years_source,
+            # polish-fleet-database REQ-4 — 3 additional row fields the
+            # rebuilt 8-column table consumes (Origin / Body / Age).
+            "kilmes_salis": row.kilmes_salis,
+            "keb_pavadinimas": row.keb_pavadinimas,
+            "vehicle_age_years": row.vehicle_age_years,
         }
         for row in result["items"]
     ]

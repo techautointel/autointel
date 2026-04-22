@@ -123,6 +123,13 @@ export interface FilterSpec {
   rida?: RangeFilter
   galia?: RangeFilter
   pirm_reg_data_lt?: RangeFilter
+
+  // polish-fleet-database REQ-1 / REQ-2 / REQ-5: free-text search axis.
+  // Case-insensitive substring match against MARKE OR KOMERCINIS_PAV;
+  // empty string / whitespace-only is normalised to "no predicate" by
+  // the backend; ``%``, ``_``, ``\`` are escaped to literals server-
+  // side so they do NOT act as ILIKE wildcards.
+  q?: string
 }
 
 /**
@@ -160,6 +167,13 @@ export interface VehicleRow {
   // `gamybos_metai` column.
   production_year_derived: number | null
   vehicle_age_years_source: string | null
+  // polish-fleet-database REQ-4: 3 NEW row-projection fields the
+  // rebuilt 8-column table consumes (Origin / Body / Age). Direct
+  // ``vehicle_snapshots`` columns (no extra joins backend-side); null
+  // values permitted on every one — the table cell renders an em-dash.
+  kilmes_salis: string | null
+  keb_pavadinimas: string | null
+  vehicle_age_years: number | null
 }
 
 /** One row of the `by_marke_top_20` aggregation (REQ-4). */

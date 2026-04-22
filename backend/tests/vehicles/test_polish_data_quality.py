@@ -1445,19 +1445,23 @@ async def test_polish_data_quality_end_to_end(
     )
 
     # Every row carries ``gamybos_metai`` unchanged in name + type.
-    # ``response_model_exclude_none=True`` drops NULL-valued fields, so
-    # the assertions guard with ``.get(...)`` for the optional case.
+    # ``polish-fleet-database`` flipped the route to
+    # ``response_model_exclude_unset=True`` (NOT ``exclude_none``) so
+    # legitimately-NULL row columns are PRESENT with a ``null`` value
+    # — REQ-4 of that spec mandates key presence on every row. The
+    # type guard here therefore branches on the value, not key
+    # presence.
     sources_seen: set[str | None] = set()
     for row in query_items:
-        # Raw ``gamybos_metai`` MUST pass through (Decision 3). Either
-        # it's an int (every fixture row has GAMYBOS_METAI populated +
-        # the synthetic row sets gamybos_metai=2019) OR — defensively —
-        # absent on a future row whose raw value is NULL. Assert the
-        # name + type contract for every row that surfaces it.
-        if "gamybos_metai" in row:
-            assert isinstance(row["gamybos_metai"], int), (
+        # Raw ``gamybos_metai`` MUST pass through (Decision 3). The
+        # key is always present under the new exclude-unset rule;
+        # values may be ``None`` (e.g. the LADA fixture row whose
+        # publisher value is missing) or an integer.
+        gamybos = row["gamybos_metai"]
+        if gamybos is not None:
+            assert isinstance(gamybos, int), (
                 f"REQ-2: gamybos_metai must be int when present; "
-                f"got {type(row['gamybos_metai']).__name__} on row "
+                f"got {type(gamybos).__name__} on row "
                 f"marke={row.get('marke')!r}"
             )
 

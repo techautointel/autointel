@@ -97,7 +97,12 @@ const RANGE_DEFAULTS: Partial<Record<keyof FilterSpec, RangeDefaults>> = {
 // consistency.
 // ---------------------------------------------------------------------------
 
-const HUMAN_LABEL: Record<keyof FilterSpec, string> = {
+// Note: ``q`` (polish-fleet-database REQ-8) is intentionally excluded
+// from CHIP_ORDER and HUMAN_LABEL — the search-axis surface is the
+// dedicated `<SearchBar>` component, not a chip. The map intentionally
+// omits ``q`` and uses ``Partial<…>`` so a ``q``-only ``FilterSpec`` is
+// still type-safe.
+const HUMAN_LABEL: Partial<Record<keyof FilterSpec, string>> = {
   marke: "Make",
   komercinis_pav: "Model",
   kategorija_klase_code: "Category",
@@ -171,11 +176,15 @@ function formatNumericBound(dim: keyof FilterSpec, value: number): string {
 // should be suppressed (e.g. range at full bounds, empty `in` array).
 // ---------------------------------------------------------------------------
 
-function formatChipLabel(
-  dim: keyof FilterSpec,
-  filter: NonNullable<FilterSpec[keyof FilterSpec]>,
-): string | null {
-  const label = HUMAN_LABEL[dim]
+// Filter shape excluding the free-text ``q`` axis (which is rendered by
+// ``<SearchBar>``, not as a chip). Every chip-eligible dimension carries
+// a structured operator object — the ``string`` arm of
+// ``FilterSpec[keyof FilterSpec]`` belongs to ``q`` and is unreachable
+// here because ``CHIP_ORDER`` skips it.
+type ChipFilterValue = NonNullable<Exclude<FilterSpec[keyof FilterSpec], string | undefined>>
+
+function formatChipLabel(dim: keyof FilterSpec, filter: ChipFilterValue): string | null {
+  const label = HUMAN_LABEL[dim] ?? String(dim)
 
   // `in` operator: comma-separated value list.
   if ("in" in filter) {
@@ -257,6 +266,12 @@ export function ActiveFilterChips(props: ActiveFilterChipsProps) {
   for (const dim of CHIP_ORDER) {
     const filter = spec[dim]
     if (filter === undefined) continue
+    // Defensive narrowing: ``q`` (string-typed) is never in
+    // ``CHIP_ORDER``, but the compiler can't prove that against
+    // ``spec[dim]`` whose union includes ``string``. Skip the string
+    // case explicitly so the chip formatter only sees structured
+    // operator objects.
+    if (typeof filter === "string") continue
     const text = formatChipLabel(dim, filter)
     if (text === null) continue
     chips.push({ dim, text })
@@ -288,7 +303,7 @@ export function ActiveFilterChips(props: ActiveFilterChipsProps) {
                 {text}
               </Tag.Label>
               <Tag.CloseTrigger
-                aria-label={`Remove filter ${HUMAN_LABEL[dim]}`}
+                aria-label={`Remove filter ${HUMAN_LABEL[dim] ?? dim}`}
                 color="ui.text.primary"
                 onClick={() => onRemove(dim)}
               />

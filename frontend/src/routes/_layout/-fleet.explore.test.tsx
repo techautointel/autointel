@@ -360,22 +360,19 @@ describe("Fleet Database `/fleet/explore` route — T10 (REQ-6 + REQ-10)", () =>
     expect(await screen.findByText("Make: BMW, AUDI")).toBeInTheDocument()
     expect(await screen.findByText("Year: 2020+")).toBeInTheDocument()
 
-    // ---- aggregate panel renders with the mocked total ------------------
-    // The Total card formats 42 → "42" via Intl.NumberFormat("en-US").
-    const aggregatePanel = await screen.findByTestId("aggregate-panel")
-    expect(aggregatePanel).toBeInTheDocument()
-    const totalCard = await screen.findByTestId("agg-total")
-    expect(within(totalCard).getByText("42")).toBeInTheDocument()
+    // ---- summary line renders with the mocked total --------------------
+    // polish-fleet-database REQ-7 / REQ-11: the v1 <AggregatePanel> was
+    // deleted; the route now surfaces a byte-exact summary line above
+    // the table. Total=42, items.length=2 (the 2 fixture rows below).
+    const summary = await screen.findByTestId("fleet-summary")
+    expect(summary).toHaveTextContent("Showing 2 of 42 matching vehicles")
 
     // ---- table renders the mocked rows ----------------------------------
-    // Default v1 column set per REQ-10. The two fixture rows show MARKE +
-    // KOMERCINIS_PAV cells.
+    // polish-fleet-database REQ-6: 8-column set (Make · Model · Year ·
+    // Mileage · Body · Age · Fuel · Origin). The two fixture rows show
+    // their model names in the Model column.
     expect(await screen.findByText("X5")).toBeInTheDocument()
     expect(await screen.findByText("A6")).toBeInTheDocument()
-
-    // DAE_STATUSAS rendered as Active / Deregistered (REQ-10).
-    expect(screen.getByText("Active")).toBeInTheDocument()
-    expect(screen.getByText("Deregistered")).toBeInTheDocument()
 
     // ---- the POST body carries the hydrated FilterSpec ------------------
     await waitFor(() => {
@@ -590,12 +587,12 @@ describe("Fleet Database `/fleet/explore` route — T12 (REQ-12 end-to-end)", ()
     // chips only appear when ≥1 dimension is active).
     expect(screen.queryByText(/^Make:/)).toBeNull()
 
-    // 2. The aggregate panel + table render from the mocked response
-    //    even on empty filters (the panel is fed by the response's
-    //    `aggregations.total`, not by the request).
-    expect(await screen.findByTestId("aggregate-panel")).toBeInTheDocument()
-    const totalCard = await screen.findByTestId("agg-total")
-    expect(within(totalCard).getByText("42")).toBeInTheDocument()
+    // 2. The summary line + table render from the mocked response even
+    //    on empty filters. polish-fleet-database REQ-7 / REQ-11: the v1
+    //    <AggregatePanel> is gone; the summary `Showing N of M matching
+    //    vehicles` is the canonical surface for the response total.
+    const summary = await screen.findByTestId("fleet-summary")
+    expect(summary).toHaveTextContent("Showing 2 of 42 matching vehicles")
     // DataTable renders the mocked rows.
     expect(await screen.findByText("X5")).toBeInTheDocument()
     expect(await screen.findByText("A6")).toBeInTheDocument()
@@ -639,8 +636,12 @@ describe("Fleet Database `/fleet/explore` route — T12 (REQ-12 end-to-end)", ()
     const makeChips = await screen.findAllByText("Make: BMW")
     expect(makeChips.length).toBeGreaterThanOrEqual(1)
 
-    // 8. AggregatePanel still rendered with the mocked total.
-    expect(within(await screen.findByTestId("agg-total")).getByText("42")).toBeInTheDocument()
+    // 8. polish-fleet-database REQ-7 / REQ-11: summary line replaces
+    //    the v1 <AggregatePanel>; the total comes from the response
+    //    envelope, not a chart.
+    expect(await screen.findByTestId("fleet-summary")).toHaveTextContent(
+      "Showing 2 of 42 matching vehicles",
+    )
 
     // 9. DataTable still rendered with the mocked rows.
     expect(screen.getByText("X5")).toBeInTheDocument()

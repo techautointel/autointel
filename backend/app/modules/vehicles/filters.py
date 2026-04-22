@@ -206,6 +206,16 @@ class FilterSpec(BaseModel):
     galia: RangeFilter | None = None
     pirm_reg_data_lt: RangeFilter | None = None
 
+    # Free-text search axis (polish-fleet-database REQ-1, REQ-2, REQ-5).
+    # Case-insensitive substring match against ``MARKE`` OR
+    # ``KOMERCINIS_PAV`` (two-column OR), AND-composed with the 14
+    # dimension predicates above. Empty string and whitespace-only
+    # collapse to "unset" inside :func:`build_where_clause` (no extra
+    # ILIKE predicate emitted). Special characters ``%``, ``_``, ``\``
+    # are escaped to literals via :func:`_escape_ilike_literal` so they
+    # are NOT treated as ILIKE wildcards.
+    q: str | None = None
+
 
 # ---------------------------------------------------------------------------
 # Module-level constants — single source of truth for the 14 dimensions
@@ -257,6 +267,33 @@ OPERATOR_REGISTRY: dict[str, frozenset[str]] = {
     "galia": frozenset({"gte", "lte"}),
     "pirm_reg_data_lt": frozenset({"gte", "lte"}),
 }
+
+
+# ---------------------------------------------------------------------------
+# ILIKE literal escaping helper (polish-fleet-database REQ-5)
+# ---------------------------------------------------------------------------
+
+
+def _escape_ilike_literal(value: str) -> str:
+    """Escape Postgres ILIKE wildcard metacharacters to literals.
+
+    The three metacharacters Postgres' ``ILIKE`` recognises are ``%``
+    (zero-or-more chars), ``_`` (any single char), and the escape
+    character itself (``\\`` by default). We backslash-escape each so a
+    user-supplied search term containing ``%`` or ``_`` matches the
+    literal character — NOT every row (the failure mode of a naive
+    ``column.ilike(f"%{q}%")``).
+
+    The order matters: backslash MUST be replaced first so subsequent
+    backslashes inserted to escape ``%`` / ``_`` aren't doubled-up. The
+    SQL emission then uses ``column.ilike(pattern, escape="\\")`` so
+    Postgres interprets ``\\%`` and ``\\_`` as literals.
+
+    Empty string passes through unchanged (the SQL layer drops the
+    predicate entirely for empty / whitespace-only ``q`` per REQ-2).
+    """
+
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 # ---------------------------------------------------------------------------
@@ -464,6 +501,22 @@ def build_where_clause(spec: FilterSpec) -> ColumnElement[bool]:
             #                       partitioned across the two dicts above.
             msg = f"dimension {dim_name!r} has no SQL mapping"
             raise KeyError(msg)
+
+    # polish-fleet-database REQ-1, REQ-2, REQ-5: free-text search axis.
+    # Two-column OR over ``MARKE`` + ``KOMERCINIS_PAV``, case-insensitive
+    # via ILIKE, special characters escaped to literals. Empty string /
+    # whitespace-only collapses to "unset" (REQ-2): no predicate emitted,
+    # so a request with ``q=""`` returns the same row set as one without
+    # ``q``. The escape character is the explicit ``\\`` that mirrors
+    # what :func:`_escape_ilike_literal` inserts.
+    if spec.q is not None:
+        stripped = spec.q.strip()
+        if stripped:
+            pattern = f"%{_escape_ilike_literal(stripped)}%"
+            predicates.append(
+                VehicleSnapshot.marke.ilike(pattern, escape="\\")
+                | VehicleSnapshot.komercinis_pav.ilike(pattern, escape="\\")
+            )
 
     if not predicates:
         return sa.true()
@@ -684,5 +737,6 @@ __all__ = [
     "InFilter",
     "RangeFilter",
     "_apply_brand_model_filters",
+    "_escape_ilike_literal",
     "build_where_clause",
 ]

@@ -366,6 +366,14 @@ def _build_row_page_query(
             # tooltip on the production-year cell.
             VehicleSnapshot.vehicle_age_years.label("vehicle_age_years"),
             VehicleSnapshot.vehicle_age_years_source.label("vehicle_age_years_source"),
+            # polish-fleet-database REQ-4: 3 additional direct columns
+            # for the rebuilt 8-column row table (Origin / Body / Age).
+            # ``vehicle_age_years`` is already projected above as the
+            # input for the derived production-year computation; the
+            # frontend cell consumes it directly without a separate
+            # column.
+            VehicleSnapshot.kilmes_salis.label("kilmes_salis"),
+            VehicleSnapshot.keb_pavadinimas.label("keb_pavadinimas"),
         )
         .select_from(VehicleSnapshot)
         .outerjoin(Apskritis, VehicleSnapshot.apskritis_id == Apskritis.id)
