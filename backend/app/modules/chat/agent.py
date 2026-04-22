@@ -49,6 +49,8 @@ call in CI).
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from pydantic_ai import Agent
 from pydantic_ai.models.google import GoogleModel
 from pydantic_ai.providers.google import GoogleProvider
@@ -262,6 +264,24 @@ def build_agent() -> Agent[ChatToolDeps, str]:
         tools=build_tools(),
         system_prompt=SYSTEM_PROMPT,
     )
+
+    # Dynamic prompt — re-evaluated every turn. Gemini's training cutoff
+    # predates today's date, so without this it interprets the current
+    # year as "the future" and refuses to answer registration-window
+    # questions ("Top 10 brands in 2026" → "I cannot predict the
+    # future"). The wall-clock semantic in SYSTEM_PROMPT also relies on
+    # the LLM knowing what "today" actually is.
+    @_agent.system_prompt
+    def _today_clause() -> str:
+        today = datetime.now(UTC).date().isoformat()
+        return (
+            f"Today's date is {today} (UTC). When the user references a "
+            f"year, month, or relative window, treat this as the present. "
+            f"Years <= the current year are NOT 'the future' — answer "
+            f"directly using the registry snapshot. Compute relative "
+            f"windows ('last 12 months', 'last 3 years') from this date."
+        )
+
     return _agent
 
 
