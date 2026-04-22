@@ -279,7 +279,7 @@
 
 ## T09 — Surface alembic migration recommendation (HUMAN-GATED — do NOT run)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `backend/alembic/versions/<NNNN>_ai_generic_tools_indexes.py` (new) · `docs/specs/ai-chat-generic-tools/notes.md` (extend)
 - **Depends**: T06
 - **Accept**: `ls backend/alembic/versions/ | grep ai_generic_tools_indexes && head -50 backend/alembic/versions/*_ai_generic_tools_indexes.py | grep "CREATE INDEX"` — file exists with three `CREATE INDEX` statements
