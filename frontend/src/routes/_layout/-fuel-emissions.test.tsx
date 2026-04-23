@@ -21,12 +21,41 @@
 // convention used by `-index.test.tsx`).
 
 import { QueryClient } from "@tanstack/react-query"
+import {
+  RouterProvider,
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+} from "@tanstack/react-router"
 import { fireEvent, screen, waitFor } from "@testing-library/react"
+import type { ReactElement } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest"
 
 import { renderWithProviders } from "@/test/renderWithProviders"
 
 import { FuelEmissionsPage } from "./fuel-emissions"
+
+// ---------------------------------------------------------------------------
+// Router shim — wraps a child node in a minimal memory router so the
+// production component (which now calls `useSearch({strict: false})` +
+// `useNavigate()` for the `?include_unknown=true` toggle wiring) can be
+// rendered in isolation without spinning up the full `_layout` harness.
+// ---------------------------------------------------------------------------
+
+function withRouter(node: ReactElement): ReactElement {
+  const rootRoute = createRootRoute({ component: () => node })
+  const indexRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/",
+    component: () => node,
+  })
+  const router = createRouter({
+    routeTree: rootRoute.addChildren([indexRoute]),
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  })
+  return <RouterProvider router={router} />
+}
 
 // ---------------------------------------------------------------------------
 // jsdom polyfills for Recharts ResponsiveContainer (charts render inside the
@@ -360,7 +389,7 @@ describe("FuelEmissionsPage (/_layout/fuel-emissions) — T09", () => {
 
     const queryClient = makeClient()
     queryClient.setQueryData(["currentUser"], PRIMED_USER)
-    renderWithProviders(<FuelEmissionsPage />, { queryClient })
+    renderWithProviders(withRouter(<FuelEmissionsPage />), { queryClient })
 
     // Empty-state copy is byte-exact.
     expect(
@@ -379,7 +408,7 @@ describe("FuelEmissionsPage (/_layout/fuel-emissions) — T09", () => {
 
     const queryClient = makeClient()
     queryClient.setQueryData(["currentUser"], PRIMED_USER)
-    renderWithProviders(<FuelEmissionsPage />, { queryClient })
+    renderWithProviders(withRouter(<FuelEmissionsPage />), { queryClient })
 
     expect(await screen.findByLabelText("Loading dashboard data")).toBeInTheDocument()
   })
@@ -417,7 +446,7 @@ describe("FuelEmissionsPage (/_layout/fuel-emissions) — T09", () => {
     queryClient.setQueryData(["currentUser"], PRIMED_USER)
     const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries")
 
-    renderWithProviders(<FuelEmissionsPage />, { queryClient })
+    renderWithProviders(withRouter(<FuelEmissionsPage />), { queryClient })
 
     expect(await screen.findByText("Failed to load dashboard data.")).toBeInTheDocument()
 
@@ -465,7 +494,7 @@ describe("FuelEmissionsPage (/_layout/fuel-emissions) — T09", () => {
 
     const queryClient = makeClient()
     queryClient.setQueryData(["currentUser"], PRIMED_USER)
-    renderWithProviders(<FuelEmissionsPage />, { queryClient })
+    renderWithProviders(withRouter(<FuelEmissionsPage />), { queryClient })
 
     expect(await screen.findByText("Fuel & emissions — data as of 2026-01-01")).toBeInTheDocument()
   })
@@ -478,7 +507,7 @@ describe("FuelEmissionsPage (/_layout/fuel-emissions) — T09", () => {
 
     const queryClient = makeClient()
     queryClient.setQueryData(["currentUser"], PRIMED_USER)
-    renderWithProviders(<FuelEmissionsPage />, { queryClient })
+    renderWithProviders(withRouter(<FuelEmissionsPage />), { queryClient })
 
     await screen.findByText("Fuel & emissions — data as of 2026-01-01")
 
@@ -508,7 +537,7 @@ describe("FuelEmissionsPage (/_layout/fuel-emissions) — T09", () => {
 
     const queryClient = makeClient()
     queryClient.setQueryData(["currentUser"], PRIMED_USER)
-    renderWithProviders(<FuelEmissionsPage />, { queryClient })
+    renderWithProviders(withRouter(<FuelEmissionsPage />), { queryClient })
 
     // Wait for header to know success branch rendered.
     await screen.findByText("Fuel & emissions — data as of 2026-01-01")

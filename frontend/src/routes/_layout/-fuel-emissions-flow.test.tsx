@@ -43,7 +43,7 @@ import {
   createRoute,
   createRouter,
 } from "@tanstack/react-router"
-import { screen, waitFor } from "@testing-library/react"
+import { fireEvent, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest"
 
 import { renderWithProviders } from "@/test/renderWithProviders"
@@ -192,6 +192,7 @@ function buildRouter({
     getParentRoute: () => layout,
     path: "/fuel-emissions",
     component: FuelEmissionsRoute.options.component,
+    validateSearch: FuelEmissionsRoute.options.validateSearch,
   })
 
   const login = createRoute({
@@ -527,5 +528,82 @@ describe("Fuel & Emissions integration flow — T11", () => {
     expect(fetchedUrls.some((u) => u.endsWith("/api/v1/vehicles/stats/by-emission-standard"))).toBe(
       false,
     )
+  })
+
+  // -------------------------------------------------------------------------
+  // polish-fuel-emissions REQ-1 / REQ-2 / REQ-7 — Unknown toggle flow.
+  //
+  // Asserts in one shot:
+  //   * Default mount (no search): toggle visible with byte-exact label
+  //     "Include unknown buckets", unchecked, and FuelDetail's `Unknown`
+  //     bar is NOT rendered.
+  //   * Hard-load with `?include_unknown=true`: toggle starts checked and
+  //     the FuelDetail `Unknown` bar IS rendered (REQ-6 + REQ-7).
+  //   * Click to toggle ON from default: toggle becomes checked and the
+  //     FuelDetail `Unknown` bar appears (proves URL-driven filter wiring
+  //     end-to-end without inspecting `window.location` directly).
+  // -------------------------------------------------------------------------
+  it("hides Unknown FuelDetail bar by default and reveals it after the toggle is turned ON", async () => {
+    mockUrl("/api/v1/vehicles/snapshots/latest", { status: 200, body: SNAPSHOT_PAYLOAD })
+    mockAllStatsHappy()
+
+    const queryClient = freshQueryClient()
+    queryClient.setQueryData(["currentUser"], ALICE)
+
+    const router = buildRouter({ initialPath: "/fuel-emissions", queryClient })
+    renderWithProviders(<RouterProvider router={router} />, { queryClient })
+
+    // Toggle is rendered with the byte-exact label and starts unchecked.
+    const toggle = (await screen.findByLabelText("Include unknown buckets")) as HTMLInputElement
+    expect(toggle.checked).toBe(false)
+
+    // Default state: FuelDetail's `Unknown` row is filtered out — the
+    // chart's bars come from rows with `degalai_description_en` set
+    // (`Diesel`, `Petrol`); the `Unknown` row in `BY_FUEL_DETAIL_PAYLOAD`
+    // has `degalai_description_en: null` and `degalai_code: "Unknown"`,
+    // so excluding it yields exactly 2 bars on the FuelDetail card.
+    await waitFor(() => {
+      const card = screen.getByTestId("chart-fuel-detail")
+      const bars = card.querySelectorAll(".recharts-bar-rectangle")
+      expect(bars.length).toBe(2)
+    })
+
+    // Click the toggle ON. The route navigates to
+    // `/fuel-emissions?include_unknown=true`; the FuelDetail chart now
+    // renders all 3 rows including the `Unknown` bar.
+    fireEvent.click(toggle)
+
+    await waitFor(() => {
+      const card = screen.getByTestId("chart-fuel-detail")
+      const bars = card.querySelectorAll(".recharts-bar-rectangle")
+      expect(bars.length).toBe(3)
+    })
+    expect(toggle.checked).toBe(true)
+  })
+
+  it("starts the toggle checked and renders the Unknown bar on hard-load with ?include_unknown=true", async () => {
+    mockUrl("/api/v1/vehicles/snapshots/latest", { status: 200, body: SNAPSHOT_PAYLOAD })
+    mockAllStatsHappy()
+
+    const queryClient = freshQueryClient()
+    queryClient.setQueryData(["currentUser"], ALICE)
+
+    const router = buildRouter({
+      initialPath: "/fuel-emissions?include_unknown=true",
+      queryClient,
+    })
+    renderWithProviders(<RouterProvider router={router} />, { queryClient })
+
+    const toggle = (await screen.findByLabelText("Include unknown buckets")) as HTMLInputElement
+    await waitFor(() => {
+      expect(toggle.checked).toBe(true)
+    })
+
+    // All 3 FuelDetail rows render (Diesel + Petrol + Unknown).
+    await waitFor(() => {
+      const card = screen.getByTestId("chart-fuel-detail")
+      const bars = card.querySelectorAll(".recharts-bar-rectangle")
+      expect(bars.length).toBe(3)
+    })
   })
 })

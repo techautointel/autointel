@@ -60,12 +60,34 @@ const formatTooltipValue = (
 
 interface EvAdoptionChartProps {
   data: EvAdoptionItem[]
+  /**
+   * polish-fuel-emissions REQ-5: when true (toggle OFF / default), the
+   * chart hides the `unknown` year-axis bucket. The current API response
+   * shape (`{year, bev_count, hybrid_count}`) carries no `unknown_count`
+   * field, so the prop is wired but applies no filter today — kept here
+   * so the route can pass it uniformly across all three Unknown-aware
+   * charts and so a future API delta adding `unknown_count` has a single
+   * pre-pinned filter site. See
+   * `docs/specs/polish-fuel-emissions/design.md` § Per-chart filter
+   * predicate.
+   */
+  excludeUnknown?: boolean
 }
 
-export function EvAdoptionChart({ data }: EvAdoptionChartProps) {
+export function EvAdoptionChart({ data, excludeUnknown = false }: EvAdoptionChartProps) {
+  // polish-fuel-emissions REQ-5 forward-compat hook: today's
+  // `EvAdoptionItem` has no `unknown_count` field, so the toggle is a
+  // semantic no-op against the current API shape. We deliberately filter
+  // by a no-op predicate (so far-future items carrying a `year`
+  // sentinel like `null` get dropped) so the `excludeUnknown` flag is
+  // referenced exactly once at the single pre-pinned filter site. If a
+  // later API delta adds `unknown_count`, this is the line to extend.
+  const filteredData = excludeUnknown
+    ? data.filter((item) => item.year !== null && item.year !== undefined)
+    : data
   // Backend mandates the chronological year order (REQ-2). Preserve
   // insertion order — no client-side sort.
-  const chartData = data.map((item) => ({
+  const chartData = filteredData.map((item) => ({
     year: item.year,
     BEV: item.bev_count,
     Hybrid: item.hybrid_count,

@@ -41,10 +41,23 @@ const formatTooltipValue = (
 
 interface FuelDetailChartProps {
   data: FuelDetailStatItem[]
+  /**
+   * polish-fuel-emissions REQ-3: when true (toggle OFF / default), drop rows
+   * whose `degalai_code === "Unknown"` from the chart input. The backend
+   * collapses NULL `degalai_id` rows into the literal `"Unknown"` bucket;
+   * this is the only "unknown" sentinel the `/by-fuel-detail` endpoint
+   * surfaces (`ice_unspecified` lives on `/by-fuel`, a different endpoint).
+   * See `docs/specs/polish-fuel-emissions/design.md` § Per-chart filter
+   * predicate.
+   */
+  excludeUnknown?: boolean
 }
 
-export function FuelDetailChart({ data }: FuelDetailChartProps) {
-  const chartData = data.map((item) => ({
+export function FuelDetailChart({ data, excludeUnknown = false }: FuelDetailChartProps) {
+  const filteredData = excludeUnknown
+    ? data.filter((item) => item.degalai_code !== "Unknown")
+    : data
+  const chartData = filteredData.map((item) => ({
     name: item.degalai_description_en ?? item.degalai_code,
     value: item.count,
   }))

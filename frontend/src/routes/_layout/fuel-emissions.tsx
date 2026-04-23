@@ -45,8 +45,9 @@ import {
   VStack,
 } from "@chakra-ui/react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { createFileRoute } from "@tanstack/react-router"
+import { createFileRoute, useNavigate, useSearch } from "@tanstack/react-router"
 
+import { UnknownToggle } from "@/components/Common/UnknownToggle"
 import { Co2ByCountyChart } from "@/components/FuelEmissions/Co2ByCountyChart"
 import { Co2DistributionChart } from "@/components/FuelEmissions/Co2DistributionChart"
 import { EmissionStandardChart } from "@/components/FuelEmissions/EmissionStandardChart"
@@ -76,17 +77,66 @@ const EMPTY_STATE_COPY = "No vehicle data has been imported yet. Contact your ad
 const LOADING_ARIA_LABEL = "Loading dashboard data"
 const ERROR_COPY = "Failed to load dashboard data."
 const HEADER_PATTERN = (date: string): string => `Fuel & emissions — data as of ${date}`
+// polish-fuel-emissions REQ-1: byte-exact toggle copy passed into the
+// shared `<UnknownToggle>` `label` prop. Distinct from Brand & Model's
+// "Show anonymized records" — different framing for this dashboard's
+// data-shape sparsity (NULL fuel/Euro buckets, not Nuasmeninta records).
+const UNKNOWN_TOGGLE_LABEL = "Include unknown buckets"
+
+// ---------------------------------------------------------------------------
+// URL search schema (polish-fuel-emissions REQ-2 / REQ-7)
+// ---------------------------------------------------------------------------
+
+/**
+ * Search shape: optional boolean `include_unknown`. Absent / undefined =
+ * default OFF (toggle unchecked, charts hide Unknown buckets). Hand-rolled
+ * narrowing (no runtime dep) — same pattern `brandModelSearchSchema` ships.
+ */
+export interface FuelEmissionsSearch {
+  include_unknown?: boolean
+}
+
+function coerceBoolean(raw: unknown): boolean | undefined {
+  if (raw === undefined || raw === null) return undefined
+  if (typeof raw === "boolean") return raw
+  if (typeof raw === "string") {
+    if (raw === "true" || raw === "1") return true
+    if (raw === "false" || raw === "0") return false
+  }
+  return undefined
+}
+
+export function fuelEmissionsSearchSchema(raw: Record<string, unknown>): FuelEmissionsSearch {
+  const out: FuelEmissionsSearch = {}
+  const includeUnknown = coerceBoolean(raw.include_unknown)
+  // Only persist `true` in the search shape — `false` is the default and
+  // should normalise to "absent" so the URL stays clean per spec
+  // Constraints § URL semantics.
+  if (includeUnknown === true) out.include_unknown = true
+  return out
+}
 
 // ---------------------------------------------------------------------------
 // Route definition
 // ---------------------------------------------------------------------------
 
 export const Route = createFileRoute("/_layout/fuel-emissions")({
+  validateSearch: fuelEmissionsSearchSchema,
   component: FuelEmissionsPage,
 })
 
 export function FuelEmissionsPage() {
   const queryClient = useQueryClient()
+  // `strict: false` — same canonical TanStack Router escape hatch
+  // `useBrandModelFilters` ships. Keeps the existing state-machine tests
+  // (which mount `<FuelEmissionsPage>` without a router harness) green
+  // while the integration flow test exercises the full URL round-trip.
+  const search = useSearch({ strict: false }) as Partial<FuelEmissionsSearch>
+  const navigate = useNavigate()
+  // polish-fuel-emissions REQ-2: derive `excludeUnknown` from the URL.
+  // Toggle ON (`include_unknown=true`) -> excludeUnknown=false (charts
+  // render full data). Toggle OFF / absent -> excludeUnknown=true.
+  const excludeUnknown = !(search.include_unknown ?? false)
 
   // Pointer is the canonical "data exists" check (REQ-9). 404 ->
   // DashboardEmptyError -> empty state without fan-out. 200 -> fan out 7.
@@ -199,6 +249,27 @@ export function FuelEmissionsPage() {
           {HEADER_PATTERN(pointer.snapshot_date)}
         </Heading>
 
+        {/*
+          polish-fuel-emissions REQ-1 / REQ-2: shared `<UnknownToggle>`
+          mounted ABOVE the first chart `Card.Root` in DOM order. URL is
+          source of truth — toggle ON encodes `?include_unknown=true`,
+          toggle OFF strips the param so the URL stays clean on default.
+        */}
+        <UnknownToggle
+          label={UNKNOWN_TOGGLE_LABEL}
+          checked={!excludeUnknown}
+          onChange={(next) => {
+            void navigate({
+              // `as never` matches the test-harness escape hatch the
+              // sibling `useBrandModelFilters` uses — keeps the typed
+              // routeTree.gen pinning happy when the route id isn't
+              // registered in the harness.
+              to: "/fuel-emissions" as never,
+              search: next ? { include_unknown: true } : {},
+            })
+          }}
+        />
+
         <TotalCo2Card data={co2Total} />
 
         <Box>
@@ -214,12 +285,21 @@ export function FuelEmissionsPage() {
             {/* Hero: most data-dense — full width */}
             <Co2DistributionChart data={statsCo2DistributionQuery.data?.items ?? []} />
             <SimpleGrid columns={{ base: 1, lg: 2 }} gap={4}>
-              <FuelDetailChart data={statsByFuelDetailQuery.data?.items ?? []} />
-              <EvAdoptionChart data={statsEvAdoptionQuery.data?.items ?? []} />
+              <FuelDetailChart
+                data={statsByFuelDetailQuery.data?.items ?? []}
+                excludeUnknown={excludeUnknown}
+              />
+              <EvAdoptionChart
+                data={statsEvAdoptionQuery.data?.items ?? []}
+                excludeUnknown={excludeUnknown}
+              />
               <EmissionStandardChart />
               <Co2ByCountyChart data={statsCo2ByCountyQuery.data?.items ?? []} />
             </SimpleGrid>
-            <EuroByFuelChart data={statsEuroByFuelQuery.data?.items ?? []} />
+            <EuroByFuelChart
+              data={statsEuroByFuelQuery.data?.items ?? []}
+              excludeUnknown={excludeUnknown}
+            />
           </VStack>
         </Box>
       </VStack>

@@ -81,6 +81,16 @@ const formatTooltipValue = (
 
 interface EuroByFuelChartProps {
   data: EuroByFuelItem[]
+  /**
+   * polish-fuel-emissions REQ-4: when true (toggle OFF / default), drop
+   * rows whose `emission_standard === "Unknown"` (corresponds to
+   * `tersalu_lygis IS NULL` collapsed server-side) OR
+   * `degalai_code === "Unknown"`. Also drops the `Unknown` Euro layer from
+   * the rendered legend so it reflects what's actually drawn. See
+   * `docs/specs/polish-fuel-emissions/design.md` § Per-chart filter
+   * predicate.
+   */
+  excludeUnknown?: boolean
 }
 
 // Publisher missing-value sentinel for fuel code — surfaces from the
@@ -88,17 +98,31 @@ interface EuroByFuelChartProps {
 // only renders meaningful fuel categories.
 const FUEL_CODE_SENTINELS = new Set(["--", "", "Nuasmeninta"])
 
-export function EuroByFuelChart({ data }: EuroByFuelChartProps) {
+export function EuroByFuelChart({ data, excludeUnknown = false }: EuroByFuelChartProps) {
+  // polish-fuel-emissions REQ-4: drop both Unknown-axis rows when toggle
+  // is OFF (default). NULL `tersalu_lygis` rows surface as
+  // `emission_standard === "Unknown"` post-server-collapse; NULL
+  // `degalai_id` rows surface as `degalai_code === "Unknown"`.
+  const filteredData = excludeUnknown
+    ? data.filter((item) => item.emission_standard !== "Unknown" && item.degalai_code !== "Unknown")
+    : data
+
   // Pivot row-major -> column-major. Use a Map keyed on fuel code to
   // preserve first-seen order (stable across re-renders) and seed every
   // bucket to 0 so empty stacks remain present at the data layer.
   const pivot = new Map<string, Record<string, number | string>>()
-  for (const item of data) {
+  // When excludeUnknown is true, omit the `Unknown` Euro layer from both
+  // the pivot seed AND the rendered Bar/legend layers so the chart
+  // visualises only the buckets that survived the filter.
+  const visibleEuroOrder = excludeUnknown
+    ? EURO_ORDER.filter((euro) => euro !== "Unknown")
+    : EURO_ORDER
+  for (const item of filteredData) {
     if (FUEL_CODE_SENTINELS.has(item.degalai_code)) continue
     let row = pivot.get(item.degalai_code)
     if (!row) {
       row = { name: item.degalai_code }
-      for (const euro of EURO_ORDER) row[euro] = 0
+      for (const euro of visibleEuroOrder) row[euro] = 0
       pivot.set(item.degalai_code, row)
     }
     row[item.emission_standard] = item.count
@@ -147,7 +171,7 @@ export function EuroByFuelChart({ data }: EuroByFuelChartProps) {
               stroke={AXIS_LINE_STROKE}
             />
             <Tooltip formatter={formatTooltipValue} />
-            {EURO_ORDER.map((euro) => (
+            {visibleEuroOrder.map((euro) => (
               <Bar
                 key={euro}
                 dataKey={euro}
@@ -159,7 +183,7 @@ export function EuroByFuelChart({ data }: EuroByFuelChartProps) {
           </BarChart>
         </ResponsiveContainer>
         <Flex gap={3} pt={3} flexWrap="wrap" justify="center" data-testid="euro-by-fuel-legend">
-          {EURO_ORDER.map((euro) => (
+          {visibleEuroOrder.map((euro) => (
             <Flex key={euro} align="center" gap={2}>
               <Box w={3} h={3} borderRadius="sm" bg={STACK_FILLS[euro]} />
               <Text fontSize="xs" color="ui.text.primary">
