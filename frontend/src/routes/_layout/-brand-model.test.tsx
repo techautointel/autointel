@@ -297,6 +297,26 @@ const MODELS_PAYLOAD = {
   items: [{ brand: "BMW", model: "320", count: 3 }],
 }
 
+// polish-brand-model T19: 4 new endpoints mocked on the happy-path.
+const HEATMAP_PAYLOAD = {
+  snapshot_date: "2026-01-01",
+  brand: null,
+  items: [{ age_bucket: "<3 yrs", mileage_bucket: "<50k", count: 1 }],
+}
+const COUNTY_BY_TOP_MODELS_PAYLOAD = {
+  snapshot_date: "2026-01-01",
+  items: [{ marke: "BMW", komercinis_pav: "320", apskritis_code: "VIL", count: 1 }],
+}
+const AVG_MILEAGE_PAYLOAD = {
+  snapshot_date: "2026-01-01",
+  items: [{ reg_year: 2024, avg_rida_km: 50000, count_with_rida: 5 }],
+}
+const BRAND_FUEL_MIX_PAYLOAD = {
+  snapshot_date: "2026-01-01",
+  brand: null,
+  items: [{ year: 2024, fuel_category: "diesel", share: 1.0, count: 5 }],
+}
+
 function mockAllStatsHappy() {
   mockUrl("/api/v1/vehicles/stats/top-brands", { status: 200, body: TOP_BRANDS_PAYLOAD })
   mockUrl("/api/v1/vehicles/stats/top-models", { status: 200, body: TOP_MODELS_PAYLOAD })
@@ -306,6 +326,23 @@ function mockAllStatsHappy() {
   mockUrl("/api/v1/vehicles/search", { status: 200, body: SEARCH_PAYLOAD })
   mockUrl("/api/v1/vehicles/brands", { status: 200, body: BRANDS_PAYLOAD })
   mockUrl("/api/v1/vehicles/models", { status: 200, body: MODELS_PAYLOAD })
+  // polish-brand-model T19: 4 new widgets.
+  mockUrl("/api/v1/vehicles/stats/age-mileage-heatmap", {
+    status: 200,
+    body: HEATMAP_PAYLOAD,
+  })
+  mockUrl("/api/v1/vehicles/stats/county-by-top-models", {
+    status: 200,
+    body: COUNTY_BY_TOP_MODELS_PAYLOAD,
+  })
+  mockUrl("/api/v1/vehicles/stats/avg-mileage-by-reg-year", {
+    status: 200,
+    body: AVG_MILEAGE_PAYLOAD,
+  })
+  mockUrl("/api/v1/vehicles/stats/brand-fuel-mix-over-time", {
+    status: 200,
+    body: BRAND_FUEL_MIX_PAYLOAD,
+  })
 }
 
 beforeEach(() => {
@@ -386,6 +423,23 @@ describe("BrandModelPage (/_layout/brand-model) — T11", () => {
     mockUrl("/api/v1/vehicles/stats/by-region", { status: 200, body: BY_REGION_PAYLOAD })
     mockUrl("/api/v1/vehicles/stats/by-fuel", { status: 200, body: BY_FUEL_PAYLOAD })
     mockUrl("/api/v1/vehicles/search", { status: 200, body: SEARCH_PAYLOAD })
+    // polish-brand-model T19: new endpoints happy on this test path.
+    mockUrl("/api/v1/vehicles/stats/age-mileage-heatmap", {
+      status: 200,
+      body: HEATMAP_PAYLOAD,
+    })
+    mockUrl("/api/v1/vehicles/stats/county-by-top-models", {
+      status: 200,
+      body: COUNTY_BY_TOP_MODELS_PAYLOAD,
+    })
+    mockUrl("/api/v1/vehicles/stats/avg-mileage-by-reg-year", {
+      status: 200,
+      body: AVG_MILEAGE_PAYLOAD,
+    })
+    mockUrl("/api/v1/vehicles/stats/brand-fuel-mix-over-time", {
+      status: 200,
+      body: BRAND_FUEL_MIX_PAYLOAD,
+    })
 
     const queryClient = makeClient()
     const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries")
@@ -422,6 +476,23 @@ describe("BrandModelPage (/_layout/brand-model) — T11", () => {
       status: 200,
       body: { items: [], total: 0, page: 1, page_size: 25 },
     })
+    // polish-brand-model T19: new endpoints happy on this test path.
+    mockUrl("/api/v1/vehicles/stats/age-mileage-heatmap", {
+      status: 200,
+      body: HEATMAP_PAYLOAD,
+    })
+    mockUrl("/api/v1/vehicles/stats/county-by-top-models", {
+      status: 200,
+      body: COUNTY_BY_TOP_MODELS_PAYLOAD,
+    })
+    mockUrl("/api/v1/vehicles/stats/avg-mileage-by-reg-year", {
+      status: 200,
+      body: AVG_MILEAGE_PAYLOAD,
+    })
+    mockUrl("/api/v1/vehicles/stats/brand-fuel-mix-over-time", {
+      status: 200,
+      body: BRAND_FUEL_MIX_PAYLOAD,
+    })
 
     const queryClient = makeClient()
     mountRoute("/brand-model", queryClient)
@@ -445,29 +516,50 @@ describe("BrandModelPage (/_layout/brand-model) — T11", () => {
     expect(await screen.findByText("Brand & Model — data as of 2026-01-01")).toBeInTheDocument()
   })
 
-  it("renders all 8 frozen filter labels", async () => {
+  it("polish-brand-model T19: mounts UnknownToggle + Filters trigger + 4 new widgets", async () => {
     mockUrl("/api/v1/vehicles/snapshots/latest", { status: 200, body: SNAPSHOT_PAYLOAD })
     mockAllStatsHappy()
 
     const queryClient = makeClient()
     mountRoute("/brand-model", queryClient)
 
-    // Wait for header to know the success branch rendered.
+    // Wait for header.
     await screen.findByText("Brand & Model — data as of 2026-01-01")
 
-    // Some filter labels collide with `<ResultsTable>` column headers
-    // (`Brand`, `Model`, `Region`, `Fuel`, `Status` are reused as column
-    // headers under `<th>`). The FilterPanel labels are rendered as
-    // `<label htmlFor=...>` elements; we assert presence by querying the
-    // FilterPanel sidebar directly so the assertion is unambiguous.
-    const sidebar = screen.getByRole("complementary", { name: "Filters" })
-    expect(sidebar).toHaveTextContent("Brand")
-    expect(sidebar).toHaveTextContent("Model")
-    expect(sidebar).toHaveTextContent("Year from")
-    expect(sidebar).toHaveTextContent("Year to")
-    expect(sidebar).toHaveTextContent("Region")
-    expect(sidebar).toHaveTextContent("Fuel")
-    expect(sidebar).toHaveTextContent("Owner type")
-    expect(sidebar).toHaveTextContent("Status")
+    // UnknownToggle visible label is byte-exact.
+    expect(screen.getByText("Show anonymized records")).toBeInTheDocument()
+
+    // FilterModal trigger button.
+    expect(screen.getByRole("button", { name: "Open filters" })).toBeInTheDocument()
+
+    // 4 new widgets render in their declared order.
+    expect(screen.getByTestId("widget-age-mileage-heatmap")).toBeInTheDocument()
+    expect(screen.getByTestId("widget-county-by-top-models")).toBeInTheDocument()
+    expect(screen.getByTestId("widget-avg-mileage-by-reg-year")).toBeInTheDocument()
+    expect(screen.getByTestId("widget-brand-fuel-mix-over-time")).toBeInTheDocument()
+  })
+
+  it("polish-brand-model T20: integration — toggling include_unknown re-issues queries", async () => {
+    mockUrl("/api/v1/vehicles/snapshots/latest", { status: 200, body: SNAPSHOT_PAYLOAD })
+    mockAllStatsHappy()
+
+    const queryClient = makeClient()
+    mountRoute("/brand-model", queryClient)
+    await screen.findByText("Brand & Model — data as of 2026-01-01")
+
+    // Initial fetches did NOT include `include_unknown=true`.
+    expect(fetchedUrls.some((u) => u.includes("include_unknown=true"))).toBe(false)
+
+    // Click the toggle — the URL should pick up `include_unknown=true`.
+    const labelEl = screen.getByText("Show anonymized records")
+    const root = labelEl.closest("label")
+    expect(root).not.toBeNull()
+    fireEvent.click(root as Element)
+
+    // Wait until at least one fetch carries `include_unknown=true`.
+    await waitFor(() => {
+      const onCalls = fetchedUrls.filter((u) => u.includes("include_unknown=true"))
+      expect(onCalls.length).toBeGreaterThanOrEqual(1)
+    })
   })
 })

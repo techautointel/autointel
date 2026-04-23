@@ -119,6 +119,16 @@ function coerceStatus(raw: unknown): "T" | "N" | undefined {
   return (STATUS_VALUES as readonly string[]).includes(raw) ? (raw as "T" | "N") : undefined
 }
 
+function coerceBoolean(raw: unknown): boolean | undefined {
+  if (raw === undefined || raw === null) return undefined
+  if (typeof raw === "boolean") return raw
+  if (typeof raw === "string") {
+    if (raw === "true" || raw === "1") return true
+    if (raw === "false" || raw === "0") return false
+  }
+  return undefined
+}
+
 /**
  * TanStack Router-compatible `validateSearch` callable. Hand-rolled (no
  * runtime dep) to mirror the project's existing `fleetSearchSchema` pattern.
@@ -156,6 +166,26 @@ export function brandModelSearchSchema(raw: Record<string, unknown>): BrandModel
 
   const status = coerceStatus(raw.status)
   if (status !== undefined) out.status = status
+
+  // polish-brand-model REQ-5: include_unknown toggle (boolean, default
+  // false means "exclude Nuasmeninta rows"). Absent URL key → undefined.
+  const includeUnknown = coerceBoolean(raw.include_unknown)
+  if (includeUnknown !== undefined) out.include_unknown = includeUnknown
+
+  // polish-brand-model REQ-2: extra range axes — accept and pass through.
+  const gamybosMetaiGte = coerceNumber(raw.gamybos_metai_gte)
+  if (gamybosMetaiGte !== undefined) out.gamybos_metai_gte = gamybosMetaiGte
+  const gamybosMetaiLte = coerceNumber(raw.gamybos_metai_lte)
+  if (gamybosMetaiLte !== undefined) out.gamybos_metai_lte = gamybosMetaiLte
+  const ridaGte = coerceNumber(raw.rida_gte)
+  if (ridaGte !== undefined) out.rida_gte = ridaGte
+  const ridaLte = coerceNumber(raw.rida_lte)
+  if (ridaLte !== undefined) out.rida_lte = ridaLte
+
+  const kategorija = coerceStringList(raw.kategorija_klase_code)
+  if (kategorija !== undefined) out.kategorija_klase_code = kategorija
+  const kilmes = coerceStringList(raw.kilmes_salis)
+  if (kilmes !== undefined) out.kilmes_salis = kilmes
 
   // Pagination fields.
   const cursor = coerceNumber(raw.cursor)

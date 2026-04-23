@@ -16,7 +16,7 @@ starts (Wave 1 → Wave 2 ordering per spec § Dependencies).
 
 ## T01 — scaffold + write failing test for `<UnknownToggle>` happy path
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `frontend/src/components/Common/UnknownToggle.test.tsx`
 - **Depends**: —
 - **Accept**: `cd frontend && npm test -- UnknownToggle.test.tsx` — test exists, fails RED with "module not found" for the component under test
@@ -32,7 +32,7 @@ starts (Wave 1 → Wave 2 ordering per spec § Dependencies).
 
 ## T02 — implement `<UnknownToggle>` shared component
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `frontend/src/components/Common/UnknownToggle.tsx`, `frontend/src/components/Common/UnknownToggle.test.tsx`
 - **Depends**: T01
 - **Accept**: `cd frontend && npm test -- UnknownToggle.test.tsx` GREEN; `cd frontend && npx tsc --noEmit` clean
@@ -49,7 +49,7 @@ starts (Wave 1 → Wave 2 ordering per spec § Dependencies).
 
 ## T03 — backward-compat regression suite for filter-widening
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `backend/tests/vehicles/test_polish_brand_model_filter_widening.py`
 - **Depends**: —
 - **Accept**: `cd backend && uv run pytest backend/tests/vehicles/test_polish_brand_model_filter_widening.py -v` — all tests fail RED with "field not present" / "predicate not applied" until T04 lands; suite asserts the pre-existing legacy contracts still hold byte-exact
@@ -71,7 +71,7 @@ starts (Wave 1 → Wave 2 ordering per spec § Dependencies).
 
 ## T04 — extend `BrandModelFilters` + `_apply_brand_model_filters`
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `backend/app/modules/vehicles/filters.py`, `backend/tests/vehicles/test_polish_brand_model_filter_widening.py`
 - **Depends**: T03
 - **Accept**: `cd backend && uv run pytest backend/tests/vehicles/test_polish_brand_model_filter_widening.py -v` GREEN; `cd backend && uv run pytest backend/tests/vehicles/test_filters.py backend/tests/vehicles/test_stats_top_brands.py backend/tests/vehicles/test_stats_top_models.py backend/tests/vehicles/test_stats_by_year.py backend/tests/vehicles/test_stats_by_region.py backend/tests/vehicles/test_stats_by_fuel_filtered.py backend/tests/vehicles/test_search.py -v` ALL still GREEN (no regressions); `make check-backend` GREEN
@@ -95,7 +95,7 @@ starts (Wave 1 → Wave 2 ordering per spec § Dependencies).
 
 ## T05 — RED test for `/stats/age-mileage-heatmap` (REQ-7a)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `backend/tests/vehicles/test_stats_age_mileage_heatmap.py`
 - **Depends**: T04
 - **Accept**: `cd backend && uv run pytest backend/tests/vehicles/test_stats_age_mileage_heatmap.py -v` — every test fails RED with 404 / route-not-found
@@ -110,7 +110,7 @@ starts (Wave 1 → Wave 2 ordering per spec § Dependencies).
 
 ## T06 — implement `/stats/age-mileage-heatmap`
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `backend/app/modules/vehicles/stats.py`, `backend/app/modules/vehicles/routes.py`, `backend/app/modules/vehicles/schemas.py`, `backend/tests/vehicles/test_stats_age_mileage_heatmap.py`
 - **Depends**: T05
 - **Accept**: `cd backend && uv run pytest backend/tests/vehicles/test_stats_age_mileage_heatmap.py -v` GREEN; `make check-backend` GREEN
@@ -127,7 +127,7 @@ starts (Wave 1 → Wave 2 ordering per spec § Dependencies).
 
 ## T07 — RED + GREEN for `/stats/county-by-top-models` (REQ-7b)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `backend/app/modules/vehicles/stats.py`, `backend/app/modules/vehicles/routes.py`, `backend/app/modules/vehicles/schemas.py`, `backend/tests/vehicles/test_stats_county_by_top_models.py`
 - **Depends**: T04
 - **Accept**: `cd backend && uv run pytest backend/tests/vehicles/test_stats_county_by_top_models.py -v` GREEN; `make check-backend` GREEN
@@ -143,7 +143,7 @@ starts (Wave 1 → Wave 2 ordering per spec § Dependencies).
 
 ## T08 — RED + GREEN for `/stats/avg-mileage-by-reg-year` (REQ-7c)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `backend/app/modules/vehicles/stats.py`, `backend/app/modules/vehicles/routes.py`, `backend/app/modules/vehicles/schemas.py`, `backend/tests/vehicles/test_stats_avg_mileage_by_reg_year.py`
 - **Depends**: T04
 - **Accept**: `cd backend && uv run pytest backend/tests/vehicles/test_stats_avg_mileage_by_reg_year.py -v` GREEN; `make check-backend` GREEN
@@ -161,7 +161,7 @@ starts (Wave 1 → Wave 2 ordering per spec § Dependencies).
 
 ## T09 — RED + GREEN for `/stats/brand-fuel-mix-over-time` (REQ-7d)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `backend/app/modules/vehicles/stats.py`, `backend/app/modules/vehicles/routes.py`, `backend/app/modules/vehicles/schemas.py`, `backend/tests/vehicles/test_stats_brand_fuel_mix_over_time.py`
 - **Depends**: T04
 - **Accept**: `cd backend && uv run pytest backend/tests/vehicles/test_stats_brand_fuel_mix_over_time.py -v` GREEN; `make check-backend` GREEN
@@ -178,7 +178,7 @@ starts (Wave 1 → Wave 2 ordering per spec § Dependencies).
 
 ## T10 — `Nuasmeninta` exclusion regression suite (REQ-6)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `backend/tests/vehicles/test_brand_model_unknown_toggle.py`
 - **Depends**: T04, T06, T07, T08, T09
 - **Accept**: `cd backend && uv run pytest backend/tests/vehicles/test_brand_model_unknown_toggle.py -v` GREEN
@@ -192,7 +192,7 @@ starts (Wave 1 → Wave 2 ordering per spec § Dependencies).
 
 ## T11 — RED test for `<AgeMileageHeatmapPerBrand>` (REQ-4a)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `frontend/src/components/BrandModel/AgeMileageHeatmapPerBrand.test.tsx`
 - **Depends**: T06
 - **Accept**: `cd frontend && npm test -- AgeMileageHeatmapPerBrand.test.tsx` — fails RED with module-not-found
@@ -206,7 +206,7 @@ starts (Wave 1 → Wave 2 ordering per spec § Dependencies).
 
 ## T12 — implement `<AgeMileageHeatmapPerBrand>`
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `frontend/src/components/BrandModel/AgeMileageHeatmapPerBrand.tsx`, `frontend/src/components/BrandModel/AgeMileageHeatmapPerBrand.test.tsx`
 - **Depends**: T11
 - **Accept**: `cd frontend && npm test -- AgeMileageHeatmapPerBrand.test.tsx` GREEN; `cd frontend && npx tsc --noEmit` clean
@@ -219,7 +219,7 @@ starts (Wave 1 → Wave 2 ordering per spec § Dependencies).
 
 ## T13 — RED + GREEN for `<CountyByTopModelsMatrix>` (REQ-4b)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `frontend/src/components/BrandModel/CountyByTopModelsMatrix.tsx`, `frontend/src/components/BrandModel/CountyByTopModelsMatrix.test.tsx`
 - **Depends**: T07
 - **Accept**: `cd frontend && npm test -- CountyByTopModelsMatrix.test.tsx` GREEN; `cd frontend && npx tsc --noEmit` clean
@@ -231,7 +231,7 @@ starts (Wave 1 → Wave 2 ordering per spec § Dependencies).
 
 ## T14 — RED + GREEN for `<AvgMileageByRegYearLine>` (REQ-4c)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `frontend/src/components/BrandModel/AvgMileageByRegYearLine.tsx`, `frontend/src/components/BrandModel/AvgMileageByRegYearLine.test.tsx`
 - **Depends**: T08
 - **Accept**: `cd frontend && npm test -- AvgMileageByRegYearLine.test.tsx` GREEN; `cd frontend && npx tsc --noEmit` clean
@@ -246,7 +246,7 @@ starts (Wave 1 → Wave 2 ordering per spec § Dependencies).
 
 ## T15 — RED + GREEN for `<BrandFuelMixOverTimeArea>` (REQ-4d)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `frontend/src/components/BrandModel/BrandFuelMixOverTimeArea.tsx`, `frontend/src/components/BrandModel/BrandFuelMixOverTimeArea.test.tsx`
 - **Depends**: T09
 - **Accept**: `cd frontend && npm test -- BrandFuelMixOverTimeArea.test.tsx` GREEN; `cd frontend && npx tsc --noEmit` clean
@@ -260,7 +260,7 @@ starts (Wave 1 → Wave 2 ordering per spec § Dependencies).
 
 ## T16 — extend `lib/brand-model.ts` + `useBrandModelFilters` for new fields
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `frontend/src/lib/brand-model.ts`, `frontend/src/hooks/useBrandModelFilters.ts`
 - **Depends**: T04, T06, T07, T08, T09
 - **Accept**: `cd frontend && npx tsc --noEmit` clean; `cd frontend && npm test -- useBrandModelFilters` GREEN
@@ -275,7 +275,7 @@ starts (Wave 1 → Wave 2 ordering per spec § Dependencies).
 
 ## T17 — delete `<FilterPanel>` and its test (REQ-1)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `frontend/src/components/BrandModel/FilterPanel.tsx`, `frontend/src/components/BrandModel/FilterPanel.test.tsx`
 - **Depends**: T16
 - **Accept**: `cd frontend && npm test -- FilterPanel` returns exit code 0 with "no test files found" or all-skipped; `cd frontend && npx tsc --noEmit` clean (no dangling import); `cd frontend && npx knip` clean
@@ -289,7 +289,7 @@ starts (Wave 1 → Wave 2 ordering per spec § Dependencies).
 
 ## T18 — route layout rework: single-column `<VStack>` (REQ-3)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `frontend/src/routes/_layout/brand-model.tsx`, `frontend/src/routes/_layout/-brand-model.test.tsx`
 - **Depends**: T17
 - **Accept**: `cd frontend && npm test -- -brand-model.test.tsx` GREEN; `cd frontend && npm run build` GREEN; `cd frontend && npx knip` clean
@@ -306,7 +306,7 @@ starts (Wave 1 → Wave 2 ordering per spec § Dependencies).
 
 ## T19 — mount `<FilterModal>` + `<ActiveFilterChips>` + `<UnknownToggle>` + 4 new widgets (REQ-1, REQ-4, REQ-5)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `frontend/src/routes/_layout/brand-model.tsx`, `frontend/src/routes/_layout/-brand-model.test.tsx`
 - **Depends**: T02, T12, T13, T14, T15, T16, T18
 - **Accept**: `cd frontend && npm test -- -brand-model.test.tsx` GREEN; `cd frontend && npx tsc --noEmit` clean; `make check-frontend` GREEN
@@ -327,7 +327,7 @@ starts (Wave 1 → Wave 2 ordering per spec § Dependencies).
 
 ## T20 — end-to-end integration test covering all REQs
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `frontend/src/routes/_layout/-brand-model.test.tsx`, `backend/tests/vehicles/test_polish_brand_model_e2e.py`
 - **Depends**: T10, T19
 - **Accept**: `cd frontend && npm test -- -brand-model.test.tsx` GREEN; `cd backend && uv run pytest backend/tests/vehicles/test_polish_brand_model_e2e.py -v` GREEN; `make check` GREEN

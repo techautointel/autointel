@@ -244,23 +244,35 @@ def test_brand_model_filters_accepts_canonical_status(good_value: str) -> None:
 
 
 def test_apply_filters_empty_leaves_statement_untouched() -> None:
-    """An empty ``BrandModelFilters`` MUST NOT add WHERE clauses — used
-    by the Fleet Overview no-filter path (REQ-7 backward-compat). The
-    helper is a pure stmt-transformation, no DB I/O."""
+    """An empty ``BrandModelFilters`` (default ``include_unknown=False``)
+    adds the polish-brand-model REQ-6 Nuasmeninta-exclusion predicate —
+    that's the dashboard-default policy. To get a no-WHERE statement
+    callers must opt-in via ``include_unknown=True`` (showing all rows
+    including the publisher's anonymized identity rows)."""
 
     base_stmt = sa.select(VehicleSnapshot)
-    spec = BrandModelFilters()
+    # include_unknown=True: no axes populated AND user opts into the
+    # raw row set — no WHERE clause is added.
+    spec = BrandModelFilters(include_unknown=True)
 
     decorated = _apply_brand_model_filters(base_stmt, spec)
 
-    # Compiling both should produce the same SQL — the empty-filter path
-    # is a degenerate WHERE that Postgres folds away (or no WHERE at all).
     base_sql = _compile_sql(base_stmt)
     decorated_sql = _compile_sql(decorated)
     assert decorated_sql == base_sql, (
-        "empty filter MUST leave the select untouched; "
+        "empty filter (include_unknown=True) MUST leave the select untouched; "
         f"base={base_sql!r}, decorated={decorated_sql!r}"
     )
+
+
+def test_apply_filters_default_excludes_nuasmeninta() -> None:
+    """polish-brand-model REQ-6: ``include_unknown=False`` (the default)
+    appends ``MARKE != 'Nuasmeninta'`` to the WHERE clause."""
+
+    spec = BrandModelFilters()  # include_unknown defaults to False
+    stmt = _apply_brand_model_filters(sa.select(VehicleSnapshot), spec)
+    sql = _compile_sql(stmt)
+    assert "vehicle_snapshots.marke != 'Nuasmeninta'" in sql
 
 
 # ---------------------------------------------------------------------------

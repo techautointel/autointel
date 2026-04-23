@@ -368,22 +368,17 @@ async def get_stats_by_fuel(
     # Detect "any filter axis populated" — when none are set we run the
     # legacy no-filter SQL path and OMIT the ``applied_filters`` echo so
     # the response is byte-equivalent to the pre-T03 envelope (REQ-7
-    # backward-compat).
-    has_filters = (
-        bool(filters.brand)
-        or bool(filters.model)
-        or filters.year_from is not None
-        or filters.year_to is not None
-        or bool(filters.region)
-        or bool(filters.fuel)
-        or bool(filters.owner_type)
-        or filters.status is not None
-    )
+    # backward-compat). polish-brand-model REQ-6: the helper is now
+    # ALWAYS passed the filter object (not None) because the default
+    # ``include_unknown=False`` adds the ``MARKE != 'Nuasmeninta'``
+    # predicate; the user-visible ``applied_filters`` echo still
+    # uses ``has_user_filter`` so the pre-T03 byte-shape holds.
+    has_filters = filters.has_user_filter()
 
     rows = await stats.stats_by_fuel(
         session,
         resolved,
-        filters=filters if has_filters else None,
+        filters=filters,
     )
 
     # ``applied_filters`` echo — populated only when at least one axis
@@ -1447,6 +1442,14 @@ def _brand_model_filters_query(
     fuel: Annotated[list[str] | None, Query()] = None,
     owner_type: Annotated[list[str] | None, Query()] = None,
     status: Annotated[str | None, Query()] = None,
+    # polish-brand-model REQ-2 widening (additive, optional defaults).
+    include_unknown: bool = False,
+    kategorija_klase_code: Annotated[list[str] | None, Query()] = None,
+    kilmes_salis: Annotated[list[str] | None, Query()] = None,
+    gamybos_metai_gte: int | None = None,
+    gamybos_metai_lte: int | None = None,
+    rida_gte: int | None = None,
+    rida_lte: int | None = None,
 ) -> BrandModelFilters:
     """Construct :class:`BrandModelFilters` from individual query-param
     signatures so FastAPI doesn't collapse the envelope into a single
@@ -1473,6 +1476,13 @@ def _brand_model_filters_query(
             fuel=fuel or [],
             owner_type=owner_type or [],
             status=status,  # type: ignore[arg-type]
+            include_unknown=include_unknown,
+            kategorija_klase_code=kategorija_klase_code or [],
+            kilmes_salis=kilmes_salis or [],
+            gamybos_metai_gte=gamybos_metai_gte,
+            gamybos_metai_lte=gamybos_metai_lte,
+            rida_gte=rida_gte,
+            rida_lte=rida_lte,
         )
     except PydanticValidationError as exc:
         raise RequestValidationError(errors=exc.errors()) from exc
@@ -1517,21 +1527,12 @@ async def get_stats_top_brands(
             detail="no snapshots ingested yet",
         )
 
-    has_filters = (
-        bool(filters.brand)
-        or bool(filters.model)
-        or filters.year_from is not None
-        or filters.year_to is not None
-        or bool(filters.region)
-        or bool(filters.fuel)
-        or bool(filters.owner_type)
-        or filters.status is not None
-    )
+    has_filters = filters.has_user_filter()
 
     rows = await stats.stats_top_brands(
         session,
         resolved,
-        filters=filters if has_filters else None,
+        filters=filters,
         limit=limit,
     )
 
@@ -1579,21 +1580,12 @@ async def get_stats_top_models(
             detail="no snapshots ingested yet",
         )
 
-    has_filters = (
-        bool(filters.brand)
-        or bool(filters.model)
-        or filters.year_from is not None
-        or filters.year_to is not None
-        or bool(filters.region)
-        or bool(filters.fuel)
-        or bool(filters.owner_type)
-        or filters.status is not None
-    )
+    has_filters = filters.has_user_filter()
 
     rows = await stats.stats_top_models(
         session,
         resolved,
-        filters=filters if has_filters else None,
+        filters=filters,
     )
 
     applied: dict[str, Any] = {}
@@ -1673,21 +1665,12 @@ async def get_stats_by_year(
             detail="no snapshots ingested yet",
         )
 
-    has_filters = (
-        bool(filters.brand)
-        or bool(filters.model)
-        or filters.year_from is not None
-        or filters.year_to is not None
-        or bool(filters.region)
-        or bool(filters.fuel)
-        or bool(filters.owner_type)
-        or filters.status is not None
-    )
+    has_filters = filters.has_user_filter()
 
     rows = await stats.stats_by_year(
         session,
         resolved,
-        filters=filters if has_filters else None,
+        filters=filters,
     )
 
     applied: dict[str, Any] = {}
@@ -1777,21 +1760,12 @@ async def get_stats_by_region(
             detail="no snapshots ingested yet",
         )
 
-    has_filters = (
-        bool(filters.brand)
-        or bool(filters.model)
-        or filters.year_from is not None
-        or filters.year_to is not None
-        or bool(filters.region)
-        or bool(filters.fuel)
-        or bool(filters.owner_type)
-        or filters.status is not None
-    )
+    has_filters = filters.has_user_filter()
 
     rows = await stats.stats_by_region(
         session,
         resolved,
-        filters=filters if has_filters else None,
+        filters=filters,
     )
 
     applied: dict[str, Any] = {}
@@ -1932,21 +1906,16 @@ async def search_vehicles(
             detail="no snapshots ingested yet",
         )
 
-    has_filters = (
-        bool(filters.brand)
-        or bool(filters.model)
-        or filters.year_from is not None
-        or filters.year_to is not None
-        or bool(filters.region)
-        or bool(filters.fuel)
-        or bool(filters.owner_type)
-        or filters.status is not None
-    )
+    has_filters = filters.has_user_filter()
+    # has_filters is computed but search_vehicles always receives the
+    # full filter object so default `include_unknown=False` adds the
+    # Nuasmeninta-exclusion predicate (polish-brand-model REQ-6).
+    _ = has_filters
 
     return await services.search_vehicles(
         session,
         resolved,
-        filters if has_filters else None,
+        filters,
         query,
     )
 
@@ -2981,6 +2950,160 @@ async def get_stats_registrations_by_month(
     return StatsRegistrationsByMonth(
         snapshot_date=resolved,
         items=[MonthlyRegistrationItem(**row) for row in rows],
+    )
+
+
+# ---------------------------------------------------------------------------
+# polish-brand-model T05-T09 — 4 new endpoints
+# ---------------------------------------------------------------------------
+
+from app.modules.vehicles.schemas import (  # noqa: E402
+    AvgMileageByRegYearItem,
+    BrandFuelMixOverTimeItem,
+    CountyByTopModelItem,
+    HeatmapCellItem,
+    StatsAgeMileageHeatmapPerBrand,
+    StatsAvgMileageByRegYear,
+    StatsBrandFuelMixOverTime,
+    StatsCountyByTopModels,
+)
+
+
+@router.get(
+    "/stats/age-mileage-heatmap",
+    response_model=StatsAgeMileageHeatmapPerBrand,
+    response_model_exclude_defaults=True,
+)
+async def get_stats_age_mileage_heatmap(
+    filters: Annotated[BrandModelFilters, Depends(_brand_model_filters_query)],
+    brand: str | None = None,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsAgeMileageHeatmapPerBrand:
+    """REQ-7a: per-brand age x mileage heatmap (42 cells)."""
+    resolved = await services.resolve_snapshot_date(session, filters.snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+    has_filters = filters.has_user_filter()
+    rows = await stats.stats_age_mileage_heatmap_per_brand(
+        session,
+        resolved,
+        brand=brand,
+        filters=filters,
+    )
+    applied: dict[str, Any] = {}
+    if has_filters or brand is not None:
+        applied = filters.model_dump(exclude_none=True, exclude_defaults=True)
+        applied["snapshot_date"] = resolved.isoformat()
+        if brand is not None:
+            applied["brand_pin"] = brand
+    return StatsAgeMileageHeatmapPerBrand(
+        snapshot_date=resolved,
+        brand=brand,
+        items=[HeatmapCellItem(**row) for row in rows],
+        applied_filters=applied,
+    )
+
+
+@router.get(
+    "/stats/county-by-top-models",
+    response_model=StatsCountyByTopModels,
+    response_model_exclude_defaults=True,
+)
+async def get_stats_county_by_top_models(
+    filters: Annotated[BrandModelFilters, Depends(_brand_model_filters_query)],
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsCountyByTopModels:
+    """REQ-7b: county x top-10 models matrix."""
+    resolved = await services.resolve_snapshot_date(session, filters.snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+    has_filters = filters.has_user_filter()
+    rows = await stats.stats_county_by_top_models(session, resolved, filters=filters)
+    applied: dict[str, Any] = {}
+    if has_filters:
+        applied = filters.model_dump(exclude_none=True, exclude_defaults=True)
+        applied["snapshot_date"] = resolved.isoformat()
+    return StatsCountyByTopModels(
+        snapshot_date=resolved,
+        items=[CountyByTopModelItem(**row) for row in rows],
+        applied_filters=applied,
+    )
+
+
+@router.get(
+    "/stats/avg-mileage-by-reg-year",
+    response_model=StatsAvgMileageByRegYear,
+    response_model_exclude_defaults=True,
+)
+async def get_stats_avg_mileage_by_reg_year(
+    filters: Annotated[BrandModelFilters, Depends(_brand_model_filters_query)],
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsAvgMileageByRegYear:
+    """REQ-7c: avg mileage by registration year (trailing 30 years)."""
+    resolved = await services.resolve_snapshot_date(session, filters.snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+    has_filters = filters.has_user_filter()
+    rows = await stats.stats_avg_mileage_by_reg_year(session, resolved, filters=filters)
+    applied: dict[str, Any] = {}
+    if has_filters:
+        applied = filters.model_dump(exclude_none=True, exclude_defaults=True)
+        applied["snapshot_date"] = resolved.isoformat()
+    return StatsAvgMileageByRegYear(
+        snapshot_date=resolved,
+        items=[AvgMileageByRegYearItem(**row) for row in rows],
+        applied_filters=applied,
+    )
+
+
+@router.get(
+    "/stats/brand-fuel-mix-over-time",
+    response_model=StatsBrandFuelMixOverTime,
+    response_model_exclude_defaults=True,
+)
+async def get_stats_brand_fuel_mix_over_time(
+    filters: Annotated[BrandModelFilters, Depends(_brand_model_filters_query)],
+    brand: str | None = None,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsBrandFuelMixOverTime:
+    """REQ-7d: brand fuel-mix shift over registration year (trailing 20 years)."""
+    resolved = await services.resolve_snapshot_date(session, filters.snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+    has_filters = filters.has_user_filter()
+    rows = await stats.stats_brand_fuel_mix_over_time(
+        session,
+        resolved,
+        brand=brand,
+        filters=filters,
+    )
+    applied: dict[str, Any] = {}
+    if has_filters or brand is not None:
+        applied = filters.model_dump(exclude_none=True, exclude_defaults=True)
+        applied["snapshot_date"] = resolved.isoformat()
+        if brand is not None:
+            applied["brand_pin"] = brand
+    return StatsBrandFuelMixOverTime(
+        snapshot_date=resolved,
+        brand=brand,
+        items=[BrandFuelMixOverTimeItem(**row) for row in rows],
+        applied_filters=applied,
     )
 
 

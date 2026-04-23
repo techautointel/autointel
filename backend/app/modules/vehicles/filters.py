@@ -590,6 +590,17 @@ class BrandModelFilters(BaseModel):
     owner_type: list[str] = Field(default_factory=list, max_length=200)
     status: Literal["T", "N"] | None = None
 
+    # polish-brand-model REQ-2 widening (additive, optional defaults).
+    # Every new axis is OFF/empty by default so legacy `?marke=...`
+    # callers see byte-identical SQL plans (see _apply_brand_model_filters).
+    include_unknown: bool = False
+    kategorija_klase_code: list[str] = Field(default_factory=list, max_length=200)
+    kilmes_salis: list[str] = Field(default_factory=list, max_length=200)
+    gamybos_metai_gte: int | None = Field(default=None, ge=1900, le=2100)
+    gamybos_metai_lte: int | None = Field(default=None, ge=1900, le=2100)
+    rida_gte: int | None = Field(default=None, ge=0)
+    rida_lte: int | None = Field(default=None, ge=0)
+
     @model_validator(mode="after")
     def _validate_year_range(self) -> BrandModelFilters:
         """Reject inverted ``year_from > year_to`` ranges (REQ-9 #1).
@@ -610,6 +621,32 @@ class BrandModelFilters(BaseModel):
             )
             raise ValueError(msg)
         return self
+
+    def has_user_filter(self) -> bool:
+        """True when the request supplied any user-visible filter axis
+        (legacy 7-axis OR polish-brand-model widening axes). The default
+        ``include_unknown=False`` does NOT count as a "user filter" for
+        ``applied_filters`` echo purposes — it's the dashboard's default,
+        not an explicit user choice. Setting ``include_unknown=True``
+        IS a user choice and counts.
+        """
+        return (
+            bool(self.brand)
+            or bool(self.model)
+            or self.year_from is not None
+            or self.year_to is not None
+            or bool(self.region)
+            or bool(self.fuel)
+            or bool(self.owner_type)
+            or self.status is not None
+            or self.include_unknown  # explicit ON is a user choice
+            or bool(self.kategorija_klase_code)
+            or bool(self.kilmes_salis)
+            or self.gamybos_metai_gte is not None
+            or self.gamybos_metai_lte is not None
+            or self.rida_gte is not None
+            or self.rida_lte is not None
+        )
 
 
 # FK-keyed dimensions for ``BrandModelFilters`` — each entry pairs the
@@ -681,6 +718,39 @@ def _apply_brand_model_filters(
 
     if filters.year_to is not None:
         predicates.append(VehicleSnapshot.gamybos_metai <= filters.year_to)
+
+    # polish-brand-model REQ-6: Nuasmeninta exclusion is opt-in via the
+    # `include_unknown` toggle. When OFF (default) we filter the rows
+    # where the publisher anonymized identity (`MARKE = 'Nuasmeninta'`).
+    if not filters.include_unknown:
+        predicates.append(VehicleSnapshot.marke != "Nuasmeninta")
+
+    # polish-brand-model REQ-2 additive axes.
+    if filters.kilmes_salis:
+        predicates.append(VehicleSnapshot.kilmes_salis.in_(filters.kilmes_salis))
+
+    if filters.gamybos_metai_gte is not None:
+        predicates.append(VehicleSnapshot.gamybos_metai >= filters.gamybos_metai_gte)
+
+    if filters.gamybos_metai_lte is not None:
+        predicates.append(VehicleSnapshot.gamybos_metai <= filters.gamybos_metai_lte)
+
+    if filters.rida_gte is not None:
+        predicates.append(VehicleSnapshot.rida >= filters.rida_gte)
+
+    if filters.rida_lte is not None:
+        predicates.append(VehicleSnapshot.rida <= filters.rida_lte)
+
+    if filters.kategorija_klase_code:
+        kk_alias = aliased(KategorijaKlase)
+        predicates.append(
+            sa.exists(
+                sa.select(sa.literal(1))
+                .select_from(kk_alias)
+                .where(kk_alias.id == VehicleSnapshot.kategorija_klase_id)
+                .where(kk_alias.code.in_(filters.kategorija_klase_code))
+            )
+        )
 
     # FK-keyed dimensions: emit one EXISTS subquery per populated axis.
     # Single-valued ``status`` is normalised to a 1-element list so the

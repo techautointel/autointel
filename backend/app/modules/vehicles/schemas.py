@@ -2110,20 +2110,125 @@ class StatsRegistrationsByMonth(BaseModel):
     items: list[MonthlyRegistrationItem]
 
 
+# ---------------------------------------------------------------------------
+# polish-brand-model — 4 new endpoint schemas (T05-T09)
+# ---------------------------------------------------------------------------
+
+
+class HeatmapCellItem(BaseModel):
+    """One cell of the per-brand age x mileage heatmap (REQ-7a)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    age_bucket: str
+    mileage_bucket: str
+    count: int
+
+
+class StatsAgeMileageHeatmapPerBrand(BaseModel):
+    """Response for ``GET /vehicles/stats/age-mileage-heatmap`` (REQ-7a).
+
+    Items list is always 42 cells (7 age x 6 mileage buckets) in fixed
+    Cartesian-product order. ``brand`` echoes the requested ``?brand=``
+    pin; ``None`` for the global aggregate.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    brand: str | None = None
+    items: list[HeatmapCellItem]
+    applied_filters: dict[str, Any] = {}
+
+
+class CountyByTopModelItem(BaseModel):
+    """One cell of the county x top-model matrix (REQ-7b)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    komercinis_pav: str
+    marke: str
+    apskritis_code: str
+    count: int
+
+
+class StatsCountyByTopModels(BaseModel):
+    """Response for ``GET /vehicles/stats/county-by-top-models`` (REQ-7b)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    items: list[CountyByTopModelItem]
+    applied_filters: dict[str, Any] = {}
+
+
+class AvgMileageByRegYearItem(BaseModel):
+    """One row of trailing-30-year avg-mileage (REQ-7c)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    reg_year: int
+    avg_rida_km: float | None
+    count_with_rida: int
+
+
+class StatsAvgMileageByRegYear(BaseModel):
+    """Response for ``GET /vehicles/stats/avg-mileage-by-reg-year`` (REQ-7c).
+
+    Items list is always 30 entries asc by ``reg_year`` over the trailing
+    30-year window ending at the resolved snapshot's year.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    items: list[AvgMileageByRegYearItem]
+    applied_filters: dict[str, Any] = {}
+
+
+class BrandFuelMixOverTimeItem(BaseModel):
+    """One row of brand x fuel mix per registration year (REQ-7d)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    year: int
+    fuel_category: str
+    share: float
+    count: int
+
+
+class StatsBrandFuelMixOverTime(BaseModel):
+    """Response for ``GET /vehicles/stats/brand-fuel-mix-over-time`` (REQ-7d).
+
+    Per-year stacks (sum of ``share`` across fuel categories) sum to
+    1.0 +/- 1e-6 — server-computed shares.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    brand: str | None = None
+    items: list[BrandFuelMixOverTimeItem]
+    applied_filters: dict[str, Any] = {}
+
+
 __all__ = [
     "AgeMileageMatrixCell",
     "AgeStatItem",
     "ApskritisAggregateRow",
     "AvgAgeByOriginItem",
     "AvgMileageByAgeItem",
+    "AvgMileageByRegYearItem",
     "BlocBreakdownItem",
     "BrandByOriginItem",
+    "BrandFuelMixOverTimeItem",
     "BrandLookupResponse",
     "BrandLookupRow",
     "BucketCountItem",
     "CategoryStatItem",
     "Co2BinItem",
     "Co2ByCountyItem",
+    "CountyByTopModelItem",
     "CountyStatItem",
     "EmissionStandardStatItem",
     "EuroByFuelItem",
@@ -2134,6 +2239,7 @@ __all__ = [
     "FuelDetailStatItem",
     "FuelStatItem",
     "Granularity",
+    "HeatmapCellItem",
     "HighMileageSegmentItem",
     "LatestSnapshotPointer",
     "LookupRow",
@@ -2153,10 +2259,13 @@ __all__ = [
     "RegionalCompositionItem",
     "RegionalCountItem",
     "SnapshotSummary",
+    "StatsAgeMileageHeatmapPerBrand",
     "StatsAgeMileageMatrix",
     "StatsAvgAgeByOrigin",
     "StatsAvgMileageByAge",
+    "StatsAvgMileageByRegYear",
     "StatsBrandByOrigin",
+    "StatsBrandFuelMixOverTime",
     "StatsByAge",
     "StatsByBodyType",
     "StatsByCategory",
@@ -2175,6 +2284,7 @@ __all__ = [
     "StatsCo2ByCounty",
     "StatsCo2Distribution",
     "StatsCo2Total",
+    "StatsCountyByTopModels",
     "StatsEuroByFuel",
     "StatsEvAdoptionByYear",
     "StatsHighMileageSegments",

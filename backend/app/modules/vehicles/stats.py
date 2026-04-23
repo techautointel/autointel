@@ -34,6 +34,7 @@ from __future__ import annotations
 from datetime import date
 from typing import TYPE_CHECKING, Any, cast
 
+import sqlalchemy as sa
 from sqlalchemy import Select, case, desc, func, select
 
 from app.modules.vehicles.models import (
@@ -2843,13 +2844,312 @@ async def stats_registrations_by_month(
     return [{"month": label, "count": db_counts.get(label, 0)} for label in labels]
 
 
+# ---------------------------------------------------------------------------
+# polish-brand-model T05-T09 — 4 new aggregate helpers
+# ---------------------------------------------------------------------------
+
+
+async def stats_age_mileage_heatmap_per_brand(
+    session: AsyncSession,
+    snapshot_date: date,
+    *,
+    brand: str | None = None,
+    filters: BrandModelFilters | None = None,
+) -> list[dict[str, Any]]:
+    """REQ-7a — per-brand age x mileage heatmap.
+
+    Returns 42 cells (7 age x 6 mileage) in fixed Cartesian-product
+    order, padded with zero-count cells. Reuses the canonical
+    ``AGE_BUCKETS_ORDER`` + the 6-label mileage axis used by
+    :func:`stats_age_mileage_matrix`.
+    """
+    from app.modules.vehicles.filters import _apply_brand_model_filters
+
+    age_bucket_expr = _age_bucket_case_expr().label("age_bucket")
+    mileage_bucket_expr = case(
+        (VehicleSnapshot.rida < 50_000, "<50k"),
+        (VehicleSnapshot.rida < 100_000, "50-100k"),
+        (VehicleSnapshot.rida < 200_000, "100-200k"),
+        (VehicleSnapshot.rida < 300_000, "200-300k"),
+        (VehicleSnapshot.rida < 500_000, "300-500k"),
+        else_=">500k",
+    ).label("mileage_bucket")
+
+    row_count_col = func.count().label("row_count")
+    stmt = (
+        select(age_bucket_expr, mileage_bucket_expr, row_count_col)
+        .where(VehicleSnapshot.snapshot_date == snapshot_date)
+        .where(VehicleSnapshot.rida.is_not(None))
+    )
+    if brand is not None:
+        stmt = stmt.where(VehicleSnapshot.marke == brand)
+    if filters is not None:
+        stmt = cast(
+            "Select[tuple[str, str, int]]",
+            _apply_brand_model_filters(
+                cast("Select[tuple[VehicleSnapshot]]", stmt),
+                filters,
+            ),
+        )
+    stmt = stmt.group_by(age_bucket_expr, mileage_bucket_expr)
+
+    result = await session.execute(stmt)
+    counts: dict[tuple[str, str], int] = {
+        (age, mileage): 0 for age in AGE_BUCKETS_ORDER for mileage in _MATRIX_MILEAGE_AXIS
+    }
+    for row in result.all():
+        key = (row.age_bucket, row.mileage_bucket)
+        if key in counts:
+            counts[key] = int(row.row_count or 0)
+
+    return [
+        {
+            "age_bucket": age,
+            "mileage_bucket": mileage,
+            "count": counts[(age, mileage)],
+        }
+        for age in AGE_BUCKETS_ORDER
+        for mileage in _MATRIX_MILEAGE_AXIS
+    ]
+
+
+async def stats_county_by_top_models(
+    session: AsyncSession,
+    snapshot_date: date,
+    *,
+    filters: BrandModelFilters | None = None,
+) -> list[dict[str, Any]]:
+    """REQ-7b — county x top-10 models matrix.
+
+    Two-pass query: (1) compute the global top-10 ``(MARKE, KOMERCINIS_PAV)``
+    pairs by count for the snapshot, (2) aggregate per-(model, apskritis)
+    counts restricted to those top-10 pairs.
+
+    Rows where ``MARKE`` or ``KOMERCINIS_PAV`` is NULL/empty are
+    excluded. ``Nuasmeninta`` exclusion is gated by ``filters``
+    (default OFF).
+    """
+    from app.modules.vehicles.filters import _apply_brand_model_filters
+
+    base_stmt = (
+        select(
+            VehicleSnapshot.marke.label("marke"),
+            VehicleSnapshot.komercinis_pav.label("komercinis_pav"),
+            func.count().label("row_count"),
+        )
+        .where(VehicleSnapshot.snapshot_date == snapshot_date)
+        .where(VehicleSnapshot.marke.is_not(None))
+        .where(VehicleSnapshot.marke != "")
+        .where(VehicleSnapshot.komercinis_pav.is_not(None))
+        .where(VehicleSnapshot.komercinis_pav != "")
+    )
+    if filters is not None:
+        base_stmt = cast(
+            "Select[tuple[str | None, str | None, int]]",
+            _apply_brand_model_filters(
+                cast("Select[tuple[VehicleSnapshot]]", base_stmt),
+                filters,
+            ),
+        )
+    top10_stmt = (
+        base_stmt.group_by(VehicleSnapshot.marke, VehicleSnapshot.komercinis_pav)
+        .order_by(
+            desc("row_count"),
+            VehicleSnapshot.marke,
+            VehicleSnapshot.komercinis_pav,
+        )
+        .limit(10)
+    )
+    top10_result = await session.execute(top10_stmt)
+    top10 = [(r.marke, r.komercinis_pav) for r in top10_result.all()]
+
+    if not top10:
+        return []
+
+    # Per-cell aggregate restricted to top-10 pairs
+    pair_predicate = sa.or_(
+        *[
+            sa.and_(
+                VehicleSnapshot.marke == m,
+                VehicleSnapshot.komercinis_pav == k,
+            )
+            for (m, k) in top10
+        ]
+    )
+    cell_stmt = (
+        select(
+            VehicleSnapshot.marke.label("marke"),
+            VehicleSnapshot.komercinis_pav.label("komercinis_pav"),
+            func.coalesce(Apskritis.code, "Unknown").label("apskritis_code"),
+            func.count().label("row_count"),
+        )
+        .select_from(VehicleSnapshot)
+        .outerjoin(Apskritis, Apskritis.id == VehicleSnapshot.apskritis_id)
+        .where(VehicleSnapshot.snapshot_date == snapshot_date)
+        .where(pair_predicate)
+    )
+    if filters is not None:
+        cell_stmt = cast(
+            "Select[tuple[str | None, str | None, str, int]]",
+            _apply_brand_model_filters(
+                cast("Select[tuple[VehicleSnapshot]]", cell_stmt),
+                filters,
+            ),
+        )
+    cell_stmt = cell_stmt.group_by(
+        VehicleSnapshot.marke,
+        VehicleSnapshot.komercinis_pav,
+        Apskritis.code,
+    ).order_by(
+        VehicleSnapshot.marke,
+        VehicleSnapshot.komercinis_pav,
+        Apskritis.code,
+    )
+    cell_result = await session.execute(cell_stmt)
+    return [
+        {
+            "marke": r.marke,
+            "komercinis_pav": r.komercinis_pav,
+            "apskritis_code": r.apskritis_code,
+            "count": int(r.row_count or 0),
+        }
+        for r in cell_result.all()
+    ]
+
+
+async def stats_avg_mileage_by_reg_year(
+    session: AsyncSession,
+    snapshot_date: date,
+    *,
+    filters: BrandModelFilters | None = None,
+) -> list[dict[str, Any]]:
+    """REQ-7c — avg mileage by registration year (trailing 30 years).
+
+    Window: ``[snapshot_year - 29 .. snapshot_year]``. Each entry has
+    ``{reg_year, avg_rida_km, count_with_rida}``. ``avg_rida_km`` is
+    NULL when no rows in that year have a non-NULL ``RIDA``.
+    """
+    from app.modules.vehicles.filters import _apply_brand_model_filters
+
+    snapshot_year = snapshot_date.year
+    window_start = snapshot_year - 29
+
+    reg_year_expr = func.extract("year", VehicleSnapshot.pirm_reg_data_lt).label(
+        "reg_year"
+    )
+    avg_rida_col = func.avg(VehicleSnapshot.rida).label("avg_rida_km")
+    count_with_rida_col = func.count(VehicleSnapshot.rida).label("count_with_rida")
+    stmt = (
+        select(reg_year_expr, avg_rida_col, count_with_rida_col)
+        .where(VehicleSnapshot.snapshot_date == snapshot_date)
+        .where(VehicleSnapshot.pirm_reg_data_lt.is_not(None))
+    )
+    if filters is not None:
+        stmt = cast(
+            "Select[tuple[int, float | None, int]]",
+            _apply_brand_model_filters(
+                cast("Select[tuple[VehicleSnapshot]]", stmt),
+                filters,
+            ),
+        )
+    stmt = stmt.group_by(reg_year_expr).order_by(reg_year_expr)
+
+    result = await session.execute(stmt)
+    by_year: dict[int, tuple[float | None, int]] = {}
+    for row in result.all():
+        if row.reg_year is None:
+            continue
+        year = int(row.reg_year)
+        if window_start <= year <= snapshot_year:
+            avg = float(row.avg_rida_km) if row.avg_rida_km is not None else None
+            by_year[year] = (avg, int(row.count_with_rida or 0))
+
+    return [
+        {
+            "reg_year": y,
+            "avg_rida_km": by_year.get(y, (None, 0))[0],
+            "count_with_rida": by_year.get(y, (None, 0))[1],
+        }
+        for y in range(window_start, snapshot_year + 1)
+    ]
+
+
+async def stats_brand_fuel_mix_over_time(
+    session: AsyncSession,
+    snapshot_date: date,
+    *,
+    brand: str | None = None,
+    filters: BrandModelFilters | None = None,
+) -> list[dict[str, Any]]:
+    """REQ-7d — brand fuel-mix shift over time (trailing 20 years).
+
+    Window: ``[snapshot_year - 19 .. snapshot_year]``. Per-year stacks
+    sum to 1.0 +/- 1e-6. Empty years (zero rows) are omitted from the
+    response.
+    """
+    from app.modules.vehicles.filters import _apply_brand_model_filters
+
+    snapshot_year = snapshot_date.year
+    window_start = snapshot_year - 19
+
+    reg_year_expr = func.extract("year", VehicleSnapshot.pirm_reg_data_lt).label(
+        "reg_year"
+    )
+    fuel_col = VehicleSnapshot.fuel_category.label("fuel_category")
+    row_count_col = func.count().label("row_count")
+    stmt = (
+        select(reg_year_expr, fuel_col, row_count_col)
+        .where(VehicleSnapshot.snapshot_date == snapshot_date)
+        .where(VehicleSnapshot.pirm_reg_data_lt.is_not(None))
+    )
+    if brand is not None:
+        stmt = stmt.where(VehicleSnapshot.marke == brand)
+    if filters is not None:
+        stmt = cast(
+            "Select[tuple[int, str | None, int]]",
+            _apply_brand_model_filters(
+                cast("Select[tuple[VehicleSnapshot]]", stmt),
+                filters,
+            ),
+        )
+    stmt = stmt.group_by(reg_year_expr, fuel_col).order_by(reg_year_expr, fuel_col)
+
+    result = await session.execute(stmt)
+    rows = []
+    for row in result.all():
+        if row.reg_year is None:
+            continue
+        year = int(row.reg_year)
+        if not (window_start <= year <= snapshot_year):
+            continue
+        rows.append((year, row.fuel_category or "unknown", int(row.row_count or 0)))
+
+    # Compute per-year totals + shares.
+    year_totals: dict[int, int] = {}
+    for year, _fuel, count in rows:
+        year_totals[year] = year_totals.get(year, 0) + count
+
+    return [
+        {
+            "year": year,
+            "fuel_category": fuel,
+            "share": (count / year_totals[year]) if year_totals.get(year, 0) > 0 else 0.0,
+            "count": count,
+        }
+        for (year, fuel, count) in rows
+    ]
+
+
 __all__ = [
     "AGE_BUCKETS_ORDER",
     "CO2_BIN_LABELS",
     "HIGH_MILEAGE_THRESHOLD_KM",
     "MILEAGE_BUCKETS_ORDER",
+    "stats_age_mileage_heatmap_per_brand",
     "stats_age_mileage_matrix",
     "stats_avg_mileage_by_age",
+    "stats_avg_mileage_by_reg_year",
+    "stats_brand_fuel_mix_over_time",
     "stats_by_age",
     "stats_by_body_type",
     "stats_by_category",
@@ -2867,6 +3167,7 @@ __all__ = [
     "stats_co2_by_county",
     "stats_co2_distribution",
     "stats_co2_total",
+    "stats_county_by_top_models",
     "stats_euro_by_fuel",
     "stats_ev_adoption_by_year",
     "stats_high_mileage_segments",

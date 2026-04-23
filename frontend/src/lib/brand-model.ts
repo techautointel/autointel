@@ -66,6 +66,15 @@ export interface BrandModelFilters {
   owner_type?: string[]
   /** Single-valued literal: "T" (active) or "N" (deregistered). */
   status?: "T" | "N"
+  // polish-brand-model REQ-2 widening (additive optional axes).
+  /** Opt into anonymized rows (`MARKE='Nuasmeninta'`). Default false. */
+  include_unknown?: boolean
+  kategorija_klase_code?: string[]
+  kilmes_salis?: string[]
+  gamybos_metai_gte?: number
+  gamybos_metai_lte?: number
+  rida_gte?: number
+  rida_lte?: number
 }
 
 /** Row in `BrandLookupResponse.items` — `GET /api/v1/vehicles/brands`. */
@@ -236,11 +245,29 @@ async function fetchJson<T>(url: string): Promise<T> {
 // ---------------------------------------------------------------------------
 
 // Multi-value list axes — these serialise as repeated query keys.
-const LIST_AXES = ["brand", "model", "region", "fuel", "owner_type"] as const
+const LIST_AXES = [
+  "brand",
+  "model",
+  "region",
+  "fuel",
+  "owner_type",
+  "kategorija_klase_code",
+  "kilmes_salis",
+] as const
 type ListAxis = (typeof LIST_AXES)[number]
 
 // Scalar axes — single key, single value.
-const SCALAR_AXES = ["snapshot_date", "year_from", "year_to", "status"] as const
+const SCALAR_AXES = [
+  "snapshot_date",
+  "year_from",
+  "year_to",
+  "status",
+  "include_unknown",
+  "gamybos_metai_gte",
+  "gamybos_metai_lte",
+  "rida_gte",
+  "rida_lte",
+] as const
 type ScalarAxis = (typeof SCALAR_AXES)[number]
 
 /**
@@ -269,6 +296,9 @@ function serialiseFiltersToQueryString(filters: BrandModelFilters): string {
     const value = filters[axis as ScalarAxis]
     if (value === undefined || value === null) continue
     if (typeof value === "string" && value.length === 0) continue
+    // Default `include_unknown=false` is implicit on the backend, no need
+    // to send it over the wire — keeps URLs short for the common case.
+    if (axis === "include_unknown" && value === false) continue
     params.append(axis, String(value))
   }
 
@@ -457,6 +487,139 @@ export function dashboardSearchVehiclesQueryOptions(filters: BrandModelFilters) 
       serialiseFiltersToToken(filters),
     ] as unknown as string[],
     queryFn: () => fetchJson<VehicleSearchPage>(url),
+    staleTime: 30_000,
+    retry: brandModelRetry,
+  })
+}
+
+// ---------------------------------------------------------------------------
+// polish-brand-model T16 — 4 new endpoint factories + response types
+// ---------------------------------------------------------------------------
+
+const URL_STATS_AGE_MILEAGE_HEATMAP = "/api/v1/vehicles/stats/age-mileage-heatmap"
+const URL_STATS_COUNTY_BY_TOP_MODELS = "/api/v1/vehicles/stats/county-by-top-models"
+const URL_STATS_AVG_MILEAGE_BY_REG_YEAR = "/api/v1/vehicles/stats/avg-mileage-by-reg-year"
+const URL_STATS_BRAND_FUEL_MIX_OVER_TIME = "/api/v1/vehicles/stats/brand-fuel-mix-over-time"
+
+export interface HeatmapCellItem {
+  age_bucket: string
+  mileage_bucket: string
+  count: number
+}
+
+export interface StatsAgeMileageHeatmapPerBrand {
+  snapshot_date: string
+  brand: string | null
+  items: HeatmapCellItem[]
+  applied_filters?: Record<string, unknown>
+}
+
+export interface CountyByTopModelItem {
+  marke: string
+  komercinis_pav: string
+  apskritis_code: string
+  count: number
+}
+
+export interface StatsCountyByTopModels {
+  snapshot_date: string
+  items: CountyByTopModelItem[]
+  applied_filters?: Record<string, unknown>
+}
+
+export interface AvgMileageByRegYearItem {
+  reg_year: number
+  avg_rida_km: number | null
+  count_with_rida: number
+}
+
+export interface StatsAvgMileageByRegYear {
+  snapshot_date: string
+  items: AvgMileageByRegYearItem[]
+  applied_filters?: Record<string, unknown>
+}
+
+export interface BrandFuelMixOverTimeItem {
+  year: number
+  fuel_category: string
+  share: number
+  count: number
+}
+
+export interface StatsBrandFuelMixOverTime {
+  snapshot_date: string
+  brand: string | null
+  items: BrandFuelMixOverTimeItem[]
+  applied_filters?: Record<string, unknown>
+}
+
+export function dashboardStatsAgeMileageHeatmapQueryOptions(
+  filters: BrandModelFilters,
+  brand?: string,
+) {
+  const params = serialiseFiltersToQueryString(filters)
+  const sep = params.length > 0 ? "&" : "?"
+  const url = brand
+    ? `${URL_STATS_AGE_MILEAGE_HEATMAP}${params}${sep}brand=${encodeURIComponent(brand)}`
+    : `${URL_STATS_AGE_MILEAGE_HEATMAP}${params}`
+  return queryOptions<StatsAgeMileageHeatmapPerBrand, Error>({
+    queryKey: [
+      ...brandModelQueryKeyPrefix,
+      "age-mileage-heatmap",
+      serialiseFiltersToToken(filters),
+      brand ?? null,
+    ] as unknown as string[],
+    queryFn: () => fetchJson<StatsAgeMileageHeatmapPerBrand>(url),
+    staleTime: 30_000,
+    retry: brandModelRetry,
+  })
+}
+
+export function dashboardStatsCountyByTopModelsQueryOptions(filters: BrandModelFilters) {
+  const url = `${URL_STATS_COUNTY_BY_TOP_MODELS}${serialiseFiltersToQueryString(filters)}`
+  return queryOptions<StatsCountyByTopModels, Error>({
+    queryKey: [
+      ...brandModelQueryKeyPrefix,
+      "county-by-top-models",
+      serialiseFiltersToToken(filters),
+    ] as unknown as string[],
+    queryFn: () => fetchJson<StatsCountyByTopModels>(url),
+    staleTime: 30_000,
+    retry: brandModelRetry,
+  })
+}
+
+export function dashboardStatsAvgMileageByRegYearQueryOptions(filters: BrandModelFilters) {
+  const url = `${URL_STATS_AVG_MILEAGE_BY_REG_YEAR}${serialiseFiltersToQueryString(filters)}`
+  return queryOptions<StatsAvgMileageByRegYear, Error>({
+    queryKey: [
+      ...brandModelQueryKeyPrefix,
+      "avg-mileage-by-reg-year",
+      serialiseFiltersToToken(filters),
+    ] as unknown as string[],
+    queryFn: () => fetchJson<StatsAvgMileageByRegYear>(url),
+    staleTime: 30_000,
+    retry: brandModelRetry,
+  })
+}
+
+export function dashboardStatsBrandFuelMixOverTimeQueryOptions(
+  filters: BrandModelFilters,
+  brand?: string,
+) {
+  const params = serialiseFiltersToQueryString(filters)
+  const sep = params.length > 0 ? "&" : "?"
+  const url = brand
+    ? `${URL_STATS_BRAND_FUEL_MIX_OVER_TIME}${params}${sep}brand=${encodeURIComponent(brand)}`
+    : `${URL_STATS_BRAND_FUEL_MIX_OVER_TIME}${params}`
+  return queryOptions<StatsBrandFuelMixOverTime, Error>({
+    queryKey: [
+      ...brandModelQueryKeyPrefix,
+      "brand-fuel-mix-over-time",
+      serialiseFiltersToToken(filters),
+      brand ?? null,
+    ] as unknown as string[],
+    queryFn: () => fetchJson<StatsBrandFuelMixOverTime>(url),
     staleTime: 30_000,
     retry: brandModelRetry,
   })
