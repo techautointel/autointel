@@ -998,3 +998,109 @@ export function dashboardStatsHighMileageSegmentsQueryOptions() {
     retry: dashboardRetry,
   })
 }
+
+// ---------------------------------------------------------------------------
+// feature-fleet-overview-trends T05 — 2 new owned factories. Append-only on
+// this file per the parallel-edit hot-spot rule (see notes.md): never reorder
+// or modify the sibling-owned exports above. Both new factories:
+//
+//   - reuse `dashboardStatsQueryKeyPrefix` (`["vehicles", "stats", ...]`) so
+//     the existing Retry button's
+//     `invalidateQueries({ queryKey: dashboardStatsQueryKeyPrefix })`
+//     invalidates them via prefix-match — NO Retry-button code change;
+//   - pin `staleTime: 30_000` (matches the rest of the dashboard surface);
+//   - use `dashboardRetry` (no retry on 401 / 404).
+// ---------------------------------------------------------------------------
+
+// -- Types: response shapes (mirror backend Pydantic models verbatim) -------
+
+/** Row in `StatsRegistrationsByMonth.items`. */
+export interface MonthlyRegistrationItem {
+  month: string // `YYYY-MM`
+  count: number
+}
+
+/**
+ * `GET /api/v1/vehicles/stats/registrations-by-month` 200 body. `items`
+ * is ALWAYS 24 elements long, in chronological ASC order ending at the
+ * resolved snapshot's month, including zero-fill months.
+ */
+interface StatsRegistrationsByMonth {
+  snapshot_date: string
+  items: MonthlyRegistrationItem[]
+}
+
+/** Row in `StatsTopBrands.items` (mirrors backend `TopBrandItem`). */
+export interface TopBrandItem {
+  brand: string
+  count: number
+}
+
+/**
+ * `GET /api/v1/vehicles/stats/top-brands` 200 body. Top-N brands by row
+ * count (default N=20; the Fleet Overview KPI fetch pins `?limit=10`)
+ * plus an optional `Other` rollup row when more than N distinct brands
+ * match. `applied_filters` is OMITTED from the JSON envelope when no
+ * filters are populated — backward-compatible with `dashboard-brand-model`
+ * REQ-3.
+ *
+ * Local-only — distinct name from the brand-model dashboard's
+ * `StatsTopBrands` (in `lib/brand-model.ts`) to avoid namespace collision.
+ */
+interface StatsTopBrands {
+  snapshot_date: string
+  items: TopBrandItem[]
+  applied_filters?: Record<string, unknown>
+}
+
+// -- Endpoint URL constants --------------------------------------------------
+
+const URL_STATS_REGISTRATIONS_BY_MONTH = "/api/v1/vehicles/stats/registrations-by-month"
+const URL_STATS_TOP_BRANDS_KPI = "/api/v1/vehicles/stats/top-brands?limit=10"
+
+// -- Public fetch functions --------------------------------------------------
+
+async function fetchStatsRegistrationsByMonth(): Promise<StatsRegistrationsByMonth> {
+  return fetchJson<StatsRegistrationsByMonth>(URL_STATS_REGISTRATIONS_BY_MONTH)
+}
+
+async function fetchStatsTopBrandsKpi(): Promise<StatsTopBrands> {
+  return fetchJson<StatsTopBrands>(URL_STATS_TOP_BRANDS_KPI)
+}
+
+// -- Cache-key constants -----------------------------------------------------
+
+// `top-brands` query key carries an object suffix so this Fleet Overview
+// KPI fetch is distinct from any future filter-aware top-brands fetch
+// (e.g. on a brand-deep-dive page) — per spec REQ-5.
+const dashboardStatsRegistrationsByMonthQueryKey = [
+  "vehicles",
+  "stats",
+  "registrations-by-month",
+] as const
+const dashboardStatsTopBrandsKpiQueryKey = [
+  "vehicles",
+  "stats",
+  "top-brands",
+  { limit: 10 },
+] as const
+
+// -- queryOptions factories --------------------------------------------------
+
+export function dashboardStatsRegistrationsByMonthQueryOptions() {
+  return queryOptions<StatsRegistrationsByMonth, Error>({
+    queryKey: dashboardStatsRegistrationsByMonthQueryKey as unknown as string[],
+    queryFn: fetchStatsRegistrationsByMonth,
+    staleTime: 30_000,
+    retry: dashboardRetry,
+  })
+}
+
+export function dashboardStatsTopBrandsKpiQueryOptions() {
+  return queryOptions<StatsTopBrands, Error>({
+    queryKey: dashboardStatsTopBrandsKpiQueryKey as unknown as string[],
+    queryFn: fetchStatsTopBrandsKpi,
+    staleTime: 30_000,
+    retry: dashboardRetry,
+  })
+}

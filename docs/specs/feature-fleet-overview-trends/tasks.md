@@ -13,7 +13,7 @@
 
 ## T01 — Scaffold + failing happy-path test for `/stats/registrations-by-month` (REQ-1)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `backend/tests/vehicles/test_stats_registrations_by_month.py`, `backend/tests/vehicles/fixtures/sample-stats.csv` (extend ONLY if existing fixture lacks ≥3 distinct months in the trailing 24-month window — read first; prefer extension over a new fixture)
 - **Depends**: —
 - **Accept**: `cd backend && uv run pytest backend/tests/vehicles/test_stats_registrations_by_month.py::test_registrations_by_month_happy_path -v` — fails because the route does not exist yet (RED state of TDD)
@@ -24,7 +24,7 @@
 
 ## T02 — Backend implementation: `stats_registrations_by_month` helper + route + schemas (REQ-1, REQ-3)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `backend/app/modules/vehicles/stats.py`, `backend/app/modules/vehicles/routes.py`, `backend/app/modules/vehicles/schemas.py`, `backend/tests/vehicles/test_stats_registrations_by_month.py` (test additions only — empty-DB-404 case)
 - **Depends**: T01
 - **Accept**: `cd backend && uv run pytest backend/tests/vehicles/test_stats_registrations_by_month.py -v` — all green; `make check-backend` green
@@ -37,7 +37,7 @@
 
 ## T03 — Backward-compat regression test for `/stats/top-brands` (REQ-2 acceptance #2 (a))
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `backend/tests/vehicles/test_stats_top_brands_limit.py`
 - **Depends**: T02
 - **Accept**: `cd backend && uv run pytest backend/tests/vehicles/test_stats_top_brands_limit.py::test_top_brands_no_limit_backward_compat -v` — green against the UNCHANGED endpoint (proves baseline before T04 widens it)
@@ -48,7 +48,7 @@
 
 ## T04 — Backend widening: add optional `limit` to `stats_top_brands` + route (REQ-2)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `backend/app/modules/vehicles/stats.py`, `backend/app/modules/vehicles/routes.py`, `backend/tests/vehicles/test_stats_top_brands_limit.py` (test additions only — `limit=10` happy path + 422 boundaries)
 - **Depends**: T03
 - **Accept**: `cd backend && uv run pytest backend/tests/vehicles/test_stats_top_brands_limit.py -v` — all green (regression + new tests); `make check-backend` green
@@ -63,7 +63,7 @@
 
 ## T05 — Frontend factories: 2 new `*QueryOptions()` in `lib/dashboard.ts` (REQ-5)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `frontend/src/lib/dashboard.ts`
 - **Depends**: T02, T04
 - **Accept**: `cd frontend && npm run build` — green (tsc + vite build); `cd frontend && npm test -- src/lib` — green (existing tests still pass; no new test required at this layer — coverage comes via T08 unit tests + T09 flow test)
@@ -80,7 +80,7 @@
 
 ## T06 — Frontend component: `<MonthlyRegistrationsChart>` + unit test (REQ-4, REQ-8 #1)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `frontend/src/components/FleetOverview/MonthlyRegistrationsChart.tsx`, `frontend/src/components/FleetOverview/MonthlyRegistrationsChart.test.tsx`
 - **Depends**: T05
 - **Accept**: `cd frontend && npm test -- src/components/FleetOverview/MonthlyRegistrationsChart` — green; `cd frontend && npm run build` — green
@@ -92,7 +92,7 @@
 
 ## T07 — Frontend component: `<TopBrandsKPI>` + unit test (REQ-4, REQ-8 #2)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `frontend/src/components/FleetOverview/TopBrandsKPI.tsx`, `frontend/src/components/FleetOverview/TopBrandsKPI.test.tsx`
 - **Depends**: T05
 - **Accept**: `cd frontend && npm test -- src/components/FleetOverview/TopBrandsKPI` — green; `cd frontend && npm run build` — green
@@ -103,7 +103,7 @@
 
 ## T08 — Wire the 2 new widgets into the Fleet Overview route (REQ-4, REQ-5, REQ-6)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `frontend/src/routes/_layout/index.tsx`
 - **Depends**: T05, T06, T07
 - **Accept**: `cd frontend && npm run build` — green; `cd frontend && npm test -- src/routes/_layout` (existing index tests stay green)
@@ -119,7 +119,7 @@
 
 ## T09 — End-to-end integration flow test (REQ-4, REQ-5, REQ-6, REQ-8)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `frontend/src/routes/_layout/-fleet-overview-flow.test.tsx`
 - **Depends**: T08
 - **Accept**: `cd frontend && npm test -- src/routes/_layout/-fleet-overview-flow` — all (extended) flow tests green; `make check-frontend` green; `make check-backend` green (re-verify backend still passes); `make check` green overall

@@ -335,6 +335,39 @@ const BY_EMISSION_STANDARD_PAYLOAD = {
   ],
 }
 
+// feature-fleet-overview-trends T09: 2 new stats payloads. Monthly
+// registrations is always 24 chronologically-ordered entries; top-brands
+// KPI is up to 11 entries (top-10 + Other).
+const REGISTRATIONS_BY_MONTH_PAYLOAD = {
+  snapshot_date: "2026-01-01",
+  items: Array.from({ length: 24 }, (_, i) => {
+    const total = 2026 * 12 + (1 - 1) - 23 + i
+    const y = Math.floor(total / 12)
+    const m = (total % 12) + 1
+    return {
+      month: `${y.toString().padStart(4, "0")}-${m.toString().padStart(2, "0")}`,
+      count: i % 4 === 0 ? 0 : 50 + i,
+    }
+  }),
+}
+
+const TOP_BRANDS_KPI_PAYLOAD = {
+  snapshot_date: "2026-01-01",
+  items: [
+    { brand: "BMW", count: 130 },
+    { brand: "AUDI", count: 110 },
+    { brand: "TOYOTA", count: 95 },
+    { brand: "TESLA", count: 80 },
+    { brand: "VOLVO", count: 70 },
+    { brand: "MERCEDES", count: 65 },
+    { brand: "PEUGEOT", count: 50 },
+    { brand: "FORD", count: 40 },
+    { brand: "RENAULT", count: 35 },
+    { brand: "OPEL", count: 30 },
+    { brand: "Other", count: 90 },
+  ],
+}
+
 function mockAllStatsHappy() {
   mockUrl("/api/v1/vehicles/stats/total", { status: 200, body: TOTAL_PAYLOAD })
   mockUrl("/api/v1/vehicles/stats/by-category", { status: 200, body: BY_CATEGORY_PAYLOAD })
@@ -346,6 +379,16 @@ function mockAllStatsHappy() {
   mockUrl("/api/v1/vehicles/stats/by-emission-standard", {
     status: 200,
     body: BY_EMISSION_STANDARD_PAYLOAD,
+  })
+  // T09: 2 new endpoints. Top-brands KPI uses `?limit=10` so we use a
+  // regex matcher that accepts the query string variant.
+  mockUrl("/api/v1/vehicles/stats/registrations-by-month", {
+    status: 200,
+    body: REGISTRATIONS_BY_MONTH_PAYLOAD,
+  })
+  mockUrlMatch(/\/api\/v1\/vehicles\/stats\/top-brands(\?.*)?$/, {
+    status: 200,
+    body: TOP_BRANDS_KPI_PAYLOAD,
   })
 }
 
@@ -426,6 +469,16 @@ describe("Fleet Overview integration flow — T08", () => {
     expect(await screen.findByTestId("chart-age")).toBeInTheDocument()
     expect(await screen.findByTestId("chart-powertrain")).toBeInTheDocument()
     expect(await screen.findByTestId("chart-emission-standard")).toBeInTheDocument()
+    // T09 — 2 new trends widgets render full-width above the chart grid.
+    expect(await screen.findByTestId("chart-monthly-registrations")).toBeInTheDocument()
+    expect(await screen.findByTestId("chart-top-brands-kpi")).toBeInTheDocument()
+    // Both new endpoints fired during the happy-path mount.
+    expect(
+      fetchedUrls.some((u) => u.endsWith("/api/v1/vehicles/stats/registrations-by-month")),
+    ).toBe(true)
+    expect(
+      fetchedUrls.some((u) => /\/api\/v1\/vehicles\/stats\/top-brands\?limit=10$/.test(u)),
+    ).toBe(true)
 
     // No spinner (REQ-11): the loading branch is gone after fetches resolve.
     expect(screen.queryByLabelText("Loading dashboard data")).toBeNull()
@@ -474,13 +527,19 @@ describe("Fleet Overview integration flow — T08", () => {
     // No /stats/* fetch was ever issued — REQ-9 acceptance: pointer 404
     // short-circuits the fan-out. T07: assert NEITHER of the 2 new
     // /stats/by-powertrain nor /stats/by-emission-standard endpoints is
-    // fetched (in addition to the 6 pre-T07 endpoints).
+    // fetched (in addition to the 6 pre-T07 endpoints). T09: assert the
+    // 2 new trends endpoints (/stats/registrations-by-month + /stats/
+    // top-brands) are also gated on the pointer.
     const statsCalls = fetchedUrls.filter((u) => u.includes("/api/v1/vehicles/stats/"))
     expect(statsCalls).toHaveLength(0)
     expect(fetchedUrls.some((u) => u.endsWith("/api/v1/vehicles/stats/by-powertrain"))).toBe(false)
     expect(fetchedUrls.some((u) => u.endsWith("/api/v1/vehicles/stats/by-emission-standard"))).toBe(
       false,
     )
+    expect(
+      fetchedUrls.some((u) => u.endsWith("/api/v1/vehicles/stats/registrations-by-month")),
+    ).toBe(false)
+    expect(fetchedUrls.some((u) => u.includes("/api/v1/vehicles/stats/top-brands"))).toBe(false)
   })
 
   it("transitions from spinner (Loading dashboard data) to loaded dashboard once fetches resolve", async () => {
@@ -524,6 +583,10 @@ describe("Fleet Overview integration flow — T08", () => {
         return buildResponse({ status: 200, body: BY_POWERTRAIN_PAYLOAD })
       if (url.endsWith("/api/v1/vehicles/stats/by-emission-standard"))
         return buildResponse({ status: 200, body: BY_EMISSION_STANDARD_PAYLOAD })
+      if (url.endsWith("/api/v1/vehicles/stats/registrations-by-month"))
+        return buildResponse({ status: 200, body: REGISTRATIONS_BY_MONTH_PAYLOAD })
+      if (/\/api\/v1\/vehicles\/stats\/top-brands(\?.*)?$/.test(url))
+        return buildResponse({ status: 200, body: TOP_BRANDS_KPI_PAYLOAD })
 
       throw new Error(`Unexpected fetch ${url}`)
     })
@@ -575,6 +638,16 @@ describe("Fleet Overview integration flow — T08", () => {
     mockUrl("/api/v1/vehicles/stats/by-age", { status: 200, body: BY_AGE_PAYLOAD })
     mockUrl("/api/v1/vehicles/stats/by-powertrain", { status: 200, pending: true })
     mockUrl("/api/v1/vehicles/stats/by-emission-standard", { status: 200, pending: true })
+    // T09: 2 new endpoints settle 200 — pending state proven by the
+    // /stats/by-powertrain mock above.
+    mockUrl("/api/v1/vehicles/stats/registrations-by-month", {
+      status: 200,
+      body: REGISTRATIONS_BY_MONTH_PAYLOAD,
+    })
+    mockUrlMatch(/\/api\/v1\/vehicles\/stats\/top-brands(\?.*)?$/, {
+      status: 200,
+      body: TOP_BRANDS_KPI_PAYLOAD,
+    })
 
     const queryClient = freshQueryClient()
     queryClient.setQueryData(["currentUser"], ALICE)
@@ -619,6 +692,16 @@ describe("Fleet Overview integration flow — T08", () => {
     mockUrl("/api/v1/vehicles/stats/by-emission-standard", {
       status: 200,
       body: BY_EMISSION_STANDARD_PAYLOAD,
+    })
+    // T09: 2 new endpoints settle 200; the /stats/by-powertrain 500 above
+    // is the lone failure so the shared error UI fires from a single source.
+    mockUrl("/api/v1/vehicles/stats/registrations-by-month", {
+      status: 200,
+      body: REGISTRATIONS_BY_MONTH_PAYLOAD,
+    })
+    mockUrlMatch(/\/api\/v1\/vehicles\/stats\/top-brands(\?.*)?$/, {
+      status: 200,
+      body: TOP_BRANDS_KPI_PAYLOAD,
     })
 
     const queryClient = freshQueryClient()

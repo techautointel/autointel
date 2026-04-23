@@ -50,8 +50,10 @@ import { CategoryChart } from "@/components/FleetOverview/CategoryChart"
 import { CountyChart } from "@/components/FleetOverview/CountyChart"
 import { EmissionStandardChart } from "@/components/FleetOverview/EmissionStandardChart"
 import { FuelChart } from "@/components/FleetOverview/FuelChart"
+import { MonthlyRegistrationsChart } from "@/components/FleetOverview/MonthlyRegistrationsChart"
 import { OwnerTypeChart } from "@/components/FleetOverview/OwnerTypeChart"
 import { PowertrainChart } from "@/components/FleetOverview/PowertrainChart"
+import { TopBrandsKPI } from "@/components/FleetOverview/TopBrandsKPI"
 import { useAuth } from "@/hooks/useAuth"
 import {
   DashboardEmptyError,
@@ -64,6 +66,8 @@ import {
   dashboardStatsByOwnerTypeQueryOptions,
   dashboardStatsByPowertrainQueryOptions,
   dashboardStatsQueryKeyPrefix,
+  dashboardStatsRegistrationsByMonthQueryOptions,
+  dashboardStatsTopBrandsKpiQueryOptions,
   dashboardStatsTotalQueryOptions,
 } from "@/lib/dashboard"
 
@@ -130,6 +134,14 @@ export function FleetOverviewPage() {
     ...dashboardStatsByEmissionStandardQueryOptions(),
     enabled: statsEnabled,
   })
+  const statsRegistrationsByMonthQuery = useQuery({
+    ...dashboardStatsRegistrationsByMonthQueryOptions(),
+    enabled: statsEnabled,
+  })
+  const statsTopBrandsKpiQuery = useQuery({
+    ...dashboardStatsTopBrandsKpiQueryOptions(),
+    enabled: statsEnabled,
+  })
 
   const statsQueries = [
     statsTotalQuery,
@@ -140,6 +152,8 @@ export function FleetOverviewPage() {
     statsByAgeQuery,
     statsByPowertrainQuery,
     statsByEmissionStandardQuery,
+    statsRegistrationsByMonthQuery,
+    statsTopBrandsKpiQuery,
   ] as const
 
   // Compute the dashboard body once via a discriminated branch. The wrapping
@@ -315,6 +329,9 @@ export function FleetOverviewPage() {
             </Card.Body>
           </Card.Root>
         </SimpleGrid>
+
+        <MonthlyRegistrationsChart data={statsRegistrationsByMonthQuery.data?.items ?? []} />
+        <TopBrandsKPI data={statsTopBrandsKpiQuery.data?.items ?? []} />
 
         <VStack data-testid="charts-grid" align="stretch" gap={4}>
           <CategoryChart data={statsByCategoryQuery.data?.items ?? []} />

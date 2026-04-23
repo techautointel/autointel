@@ -36,13 +36,15 @@ from datetime import (
 from typing import TYPE_CHECKING, Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.exceptions import RequestValidationError
+from pydantic import ValidationError as PydanticValidationError
 
 from app.core.db import get_db
 from app.core.pagination import Page, TableQuery, table_query
 from app.modules.auth.deps import current_active_user
 from app.modules.vehicles import services, stats
 from app.modules.vehicles.filters import (
-    BrandModelFilters,  # noqa: TC001 — runtime-resolved by FastAPI Annotated[Query()] dependency
+    BrandModelFilters,
 )
 from app.modules.vehicles.schemas import (
     AgeStatItem,
@@ -1412,23 +1414,93 @@ from app.modules.vehicles.schemas import (  # noqa: E402
 )
 
 
+# ---------------------------------------------------------------------------
+# feature-fleet-overview-trends T04 — ``BrandModelFilters`` Depends factory.
+# ---------------------------------------------------------------------------
+#
+# Workaround for a known FastAPI 0.115+ quirk: when a handler has BOTH a
+# ``Annotated[PydanticModel, Query()]`` envelope param AND a sibling
+# scalar ``Query()`` param (e.g. ``limit``), FastAPI stops expanding the
+# Pydantic model into individual query params and instead treats it as
+# a single complex query param — which then 422s with
+# ``loc=["query", "filters"]: Field required`` on every request.
+#
+# The standard ``Depends(BrandModelFilters)`` form crashes at request
+# time on default-factory list fields (``Input should be a valid list,
+# input_value=<factory>``) — see the load-bearing comment around the
+# ``/stats/top-brands`` block where that constraint was first pinned.
+#
+# This factory unrolls the 8 ``BrandModelFilters`` axes into explicit
+# query-param signatures so FastAPI's standard ``list[str]`` /
+# ``int | None`` / ``Literal[...]`` query-param resolution applies. The
+# factory then constructs the full Pydantic model so the
+# ``model_validator`` (year-inversion 422) still fires at the same
+# boundary the existing 5 ``Annotated[..., Query()]``-only endpoints
+# enforce.
+def _brand_model_filters_query(
+    snapshot_date: date | None = None,
+    brand: Annotated[list[str] | None, Query()] = None,
+    model: Annotated[list[str] | None, Query()] = None,
+    year_from: int | None = None,
+    year_to: int | None = None,
+    region: Annotated[list[str] | None, Query()] = None,
+    fuel: Annotated[list[str] | None, Query()] = None,
+    owner_type: Annotated[list[str] | None, Query()] = None,
+    status: Annotated[str | None, Query()] = None,
+) -> BrandModelFilters:
+    """Construct :class:`BrandModelFilters` from individual query-param
+    signatures so FastAPI doesn't collapse the envelope into a single
+    complex param when sibling scalar Query params are present
+    (feature-fleet-overview-trends T04). ``status`` is typed as
+    ``str | None`` here because the Pydantic ``Literal["T", "N"]``
+    validator on the model itself is the canonical 422 boundary.
+
+    Pydantic ``ValidationError`` raised by the model's validators (e.g.
+    year-range inversion, list-too-long) is caught and re-raised as a
+    FastAPI :class:`RequestValidationError` so the HTTP boundary surfaces
+    a standard 422 response — matching the contract every other
+    ``Annotated[BrandModelFilters, Query()]`` endpoint already enforces.
+    """
+
+    try:
+        return BrandModelFilters(
+            snapshot_date=snapshot_date,
+            brand=brand or [],
+            model=model or [],
+            year_from=year_from,
+            year_to=year_to,
+            region=region or [],
+            fuel=fuel or [],
+            owner_type=owner_type or [],
+            status=status,  # type: ignore[arg-type]
+        )
+    except PydanticValidationError as exc:
+        raise RequestValidationError(errors=exc.errors()) from exc
+
+
 @router.get(
     "/stats/top-brands",
     response_model=StatsTopBrands,
     response_model_exclude_defaults=True,
 )
 async def get_stats_top_brands(
-    filters: Annotated[BrandModelFilters, Query()],
+    filters: Annotated[BrandModelFilters, Depends(_brand_model_filters_query)],
+    limit: Annotated[int | None, Query(ge=1, le=20)] = None,
     user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
     session: AsyncSession = Depends(get_db),
 ) -> StatsTopBrands:
-    """REQ-3: top-brands aggregate (top-20 + ``Other``), filter-aware.
+    """REQ-3: top-brands aggregate (top-N + ``Other``), filter-aware.
 
     Per-``MARKE`` counts for the resolved snapshot, optionally narrowed
     by the 7-axis :class:`BrandModelFilters` envelope. Items are sorted
-    by ``count`` desc; the response contains AT MOST 21 entries (top-20
-    + a single ``"Other"`` roll-up). When ≤20 distinct brands match,
-    ``"Other"`` is OMITTED.
+    by ``count`` desc; the response contains AT MOST ``limit + 1`` entries
+    (top-``limit`` + a single ``"Other"`` roll-up). When ≤``limit``
+    distinct brands match, ``"Other"`` is OMITTED.
+
+    ``limit`` (feature-fleet-overview-trends REQ-2): OPTIONAL,
+    bounded ``[1, 20]`` (Pydantic 422 outside the range). When omitted,
+    the helper falls back to the legacy default of 20 so existing
+    callers see byte-equivalent behaviour.
 
     ``applied_filters`` echo + 422 boundaries (year inversion / list
     >200 / bad status) follow the T03 ``/stats/by-fuel`` precedent
@@ -1460,6 +1532,7 @@ async def get_stats_top_brands(
         session,
         resolved,
         filters=filters if has_filters else None,
+        limit=limit,
     )
 
     applied: dict[str, Any] = {}
@@ -2854,6 +2927,61 @@ async def get_stats_origin_bloc_breakdown(
         )
 
     return await services.stats_origin_bloc_breakdown(session, resolved)
+
+
+# ---------------------------------------------------------------------------
+# feature-fleet-overview-trends T02 — /stats/registrations-by-month (REQ-1).
+# ---------------------------------------------------------------------------
+#
+# 24-bucket trailing-window line-chart aggregate. Mirrors
+# :func:`get_stats_by_age`'s shape verbatim: snapshot defaulting via
+# ``services.resolve_snapshot_date``, byte-exact 404 contract, single
+# helper round-trip. The helper handles the bucket layout AND the
+# zero-fill internally so the route layer simply wraps the helper's
+# output in the envelope schema.
+
+from app.modules.vehicles.schemas import (  # noqa: E402
+    MonthlyRegistrationItem,
+    StatsRegistrationsByMonth,
+)
+
+
+@router.get(
+    "/stats/registrations-by-month",
+    response_model=StatsRegistrationsByMonth,
+)
+async def get_stats_registrations_by_month(
+    snapshot_date: date | None = None,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsRegistrationsByMonth:
+    """REQ-1: 24-bucket trailing-window monthly new-registrations counts.
+
+    Returns ``{snapshot_date, items: [{month, count}, ...]}`` where
+    items is ALWAYS a 24-element list in chronological ASC order, ending
+    at the resolved snapshot's month and starting 23 months earlier.
+    Months without registrations are zero-filled. Rows whose
+    ``PIRM_REG_DATA_LT`` is NULL or falls outside the trailing 24-month
+    window are excluded.
+
+    Empty-DB-404 contract: same as every other ``/vehicles/stats/*``
+    endpoint — 404 with byte-exact body
+    ``{"detail": "no snapshots ingested yet"}`` only when no explicit
+    ``snapshot_date`` was supplied AND no successful imports exist.
+    """
+
+    resolved = await services.resolve_snapshot_date(session, snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+
+    rows = await stats.stats_registrations_by_month(session, resolved)
+    return StatsRegistrationsByMonth(
+        snapshot_date=resolved,
+        items=[MonthlyRegistrationItem(**row) for row in rows],
+    )
 
 
 __all__ = ["router"]

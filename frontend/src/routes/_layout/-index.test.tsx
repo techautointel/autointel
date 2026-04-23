@@ -212,6 +212,39 @@ const BY_EMISSION_STANDARD_PAYLOAD = {
   ],
 }
 
+// feature-fleet-overview-trends T08: 2 new stats payloads. Monthly
+// registrations is always 24 chronologically-ordered entries; top-brands
+// KPI is up to 11 entries (top-10 + Other).
+const REGISTRATIONS_BY_MONTH_PAYLOAD = {
+  snapshot_date: "2026-01-01",
+  items: Array.from({ length: 24 }, (_, i) => {
+    const total = 2026 * 12 + (1 - 1) - 23 + i
+    const y = Math.floor(total / 12)
+    const m = (total % 12) + 1
+    return {
+      month: `${y.toString().padStart(4, "0")}-${m.toString().padStart(2, "0")}`,
+      count: i % 4 === 0 ? 0 : 30 + i,
+    }
+  }),
+}
+
+const TOP_BRANDS_KPI_PAYLOAD = {
+  snapshot_date: "2026-01-01",
+  items: [
+    { brand: "BMW", count: 13 },
+    { brand: "AUDI", count: 11 },
+    { brand: "TOYOTA", count: 9 },
+    { brand: "TESLA", count: 8 },
+    { brand: "VOLVO", count: 7 },
+    { brand: "MERCEDES", count: 6 },
+    { brand: "PEUGEOT", count: 5 },
+    { brand: "FORD", count: 4 },
+    { brand: "RENAULT", count: 3 },
+    { brand: "OPEL", count: 2 },
+    { brand: "Other", count: 9 },
+  ],
+}
+
 function mockAllStatsHappy() {
   mockUrl("/api/v1/vehicles/stats/total", { status: 200, body: TOTAL_PAYLOAD })
   mockUrl("/api/v1/vehicles/stats/by-category", { status: 200, body: BY_CATEGORY_PAYLOAD })
@@ -220,6 +253,16 @@ function mockAllStatsHappy() {
   mockUrl("/api/v1/vehicles/stats/by-county", { status: 200, body: BY_COUNTY_PAYLOAD })
   mockUrl("/api/v1/vehicles/stats/by-age", { status: 200, body: BY_AGE_PAYLOAD })
   mockUrl("/api/v1/vehicles/stats/by-powertrain", { status: 200, body: BY_POWERTRAIN_PAYLOAD })
+  // T08: 2 new endpoints. Top-brands KPI uses `?limit=10` so we use a
+  // regex matcher that accepts the query string.
+  mockUrl("/api/v1/vehicles/stats/registrations-by-month", {
+    status: 200,
+    body: REGISTRATIONS_BY_MONTH_PAYLOAD,
+  })
+  mockUrlMatch(/\/api\/v1\/vehicles\/stats\/top-brands(\?.*)?$/, {
+    status: 200,
+    body: TOP_BRANDS_KPI_PAYLOAD,
+  })
   mockUrl("/api/v1/vehicles/stats/by-emission-standard", {
     status: 200,
     body: BY_EMISSION_STANDARD_PAYLOAD,
@@ -356,7 +399,7 @@ describe("FleetOverviewPage (/_layout/index) — T05", () => {
     expect(await screen.findByText(/Total/)).toBeInTheDocument()
   })
 
-  it("issues exactly 9 fetches on a successful render (1 pointer + 8 stats)", async () => {
+  it("issues exactly 11 fetches on a successful render (1 pointer + 10 stats)", async () => {
     mockUrl("/api/v1/vehicles/snapshots/latest", { status: 200, body: SNAPSHOT_PAYLOAD })
     mockAllStatsHappy()
 
@@ -366,11 +409,11 @@ describe("FleetOverviewPage (/_layout/index) — T05", () => {
 
     await screen.findByText("Lithuanian vehicle fleet — data as of 2026-01-01")
 
-    // Wait until all 9 expected URLs have been hit. The pointer fires first;
-    // the 8 stats fan out only after the pointer succeeds (REQ-9 +
-    // emissions-widgets T07).
+    // Wait until all 11 expected URLs have been hit. The pointer fires first;
+    // the 10 stats fan out only after the pointer succeeds
+    // (REQ-9 + emissions-widgets T07 + feature-fleet-overview-trends T08).
     await waitFor(() => {
-      expect(fetchedUrls.length).toBe(9)
+      expect(fetchedUrls.length).toBe(11)
     })
 
     expect(fetchedUrls.some((u) => u.endsWith("/api/v1/vehicles/snapshots/latest"))).toBe(true)
@@ -384,5 +427,11 @@ describe("FleetOverviewPage (/_layout/index) — T05", () => {
     expect(fetchedUrls.some((u) => u.endsWith("/api/v1/vehicles/stats/by-emission-standard"))).toBe(
       true,
     )
+    expect(
+      fetchedUrls.some((u) => u.endsWith("/api/v1/vehicles/stats/registrations-by-month")),
+    ).toBe(true)
+    expect(
+      fetchedUrls.some((u) => /\/api\/v1\/vehicles\/stats\/top-brands\?limit=10$/.test(u)),
+    ).toBe(true)
   })
 })

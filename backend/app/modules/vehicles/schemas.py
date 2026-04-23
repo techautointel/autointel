@@ -2065,6 +2065,51 @@ class StatsOriginBlocBreakdown(BaseModel):
     items: list[BlocBreakdownItem]
 
 
+# ---------------------------------------------------------------------------
+# feature-fleet-overview-trends — /stats/registrations-by-month (REQ-1).
+# 24-bucket trailing-window line-chart aggregate (snapshot month at the
+# right edge, snapshot month - 23 at the left edge). Zero-fill applied
+# to absent months in the window so the response always carries 24 entries
+# in chronological ASC order.
+# ---------------------------------------------------------------------------
+
+
+class MonthlyRegistrationItem(BaseModel):
+    """One row in :class:`StatsRegistrationsByMonth.items`
+    (``feature-fleet-overview-trends`` REQ-1).
+
+    Fields:
+
+    * ``month`` — ``YYYY-MM`` zero-padded month label
+      (e.g. ``"2026-01"``).
+    * ``count`` — number of rows in the resolved snapshot whose
+      ``PIRM_REG_DATA_LT`` falls inside that calendar month. Zero when
+      no rows registered in that month.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    month: str
+    count: int
+
+
+class StatsRegistrationsByMonth(BaseModel):
+    """Response body of ``GET /api/v1/vehicles/stats/registrations-by-month``
+    (``feature-fleet-overview-trends`` REQ-1).
+
+    24-bucket trailing-window aggregate of new LT-first-registrations
+    over the trailing 24 months ending at the resolved snapshot's month.
+    ``items`` is ALWAYS exactly 24 entries in chronological ASC order;
+    missing months are zero-filled. NULL ``PIRM_REG_DATA_LT`` rows and
+    out-of-window rows are excluded.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    items: list[MonthlyRegistrationItem]
+
+
 __all__ = [
     "AgeMileageMatrixCell",
     "AgeStatItem",
@@ -2095,6 +2140,7 @@ __all__ = [
     "MarkeAggregateRow",
     "ModelLookupResponse",
     "ModelLookupRow",
+    "MonthlyRegistrationItem",
     "OriginByCountyCounty",
     "OriginByCountyItem",
     "OriginByYearItem",
@@ -2139,6 +2185,7 @@ __all__ = [
     "StatsRegionComposition",
     "StatsRegionalByRegion",
     "StatsRegionalComposition",
+    "StatsRegistrationsByMonth",
     "StatsTopBrands",
     "StatsTopModels",
     "StatsTotal",

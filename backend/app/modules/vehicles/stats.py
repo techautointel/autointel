@@ -31,6 +31,7 @@ matching :mod:`stats` helper.
 
 from __future__ import annotations
 
+from datetime import date
 from typing import TYPE_CHECKING, Any, cast
 
 from sqlalchemy import Select, case, desc, func, select
@@ -48,8 +49,6 @@ from app.modules.vehicles.models import (
 )
 
 if TYPE_CHECKING:
-    from datetime import date
-
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from app.modules.vehicles.filters import BrandModelFilters
@@ -1572,22 +1571,33 @@ async def stats_top_brands(
     session: AsyncSession,
     snapshot_date: date,
     filters: BrandModelFilters | None = None,
+    *,
+    limit: int | None = None,
 ) -> list[dict[str, Any]]:
-    """Per-``MARKE`` counts (top-20 + ``Other``) for ``snapshot_date``
-    (REQ-3, filter-aware).
+    """Per-``MARKE`` counts (top-N + ``Other``) for ``snapshot_date``
+    (REQ-3, filter-aware; ``limit`` widened by feature-fleet-overview-trends
+    REQ-2).
 
     Returns a list of dicts ``{"brand": str, "count": int}`` sorted by
-    ``count`` desc. The list contains AT MOST 21 entries (top-20 + a
-    single ``"Other"`` roll-up). When ≤20 distinct brands match the
-    optional filter, the ``"Other"`` bucket is OMITTED — the rolled-up
-    sum would be zero by construction.
+    ``count`` desc. The list contains AT MOST ``limit + 1`` entries
+    (top-``limit`` + a single ``"Other"`` roll-up). When ≤``limit``
+    distinct brands match the optional filter, the ``"Other"`` bucket
+    is OMITTED — the rolled-up sum would be zero by construction.
+
+    ``limit`` (feature-fleet-overview-trends REQ-2): when ``None``
+    (default), falls back to ``_TOP_BRANDS_LIMIT = 20`` so legacy
+    callers see byte-equivalent behaviour. Otherwise the helper uses
+    the supplied limit verbatim. Caller-side bounds enforcement
+    (Pydantic ``ge=1, le=20``) lives at the route layer; this helper
+    accepts any positive integer.
 
     NULL ``MARKE`` rows are excluded (mirrors :func:`services.list_brands`
     at T02 — autocomplete-paired aggregate; phantom ``None`` bar is
     confusing and not a meaningful chart category).
 
-    Round-trip count: 1 query when ≤20 distinct brands match; 2 queries
-    when >20 (the second query computes the ``Other`` bucket count).
+    Round-trip count: 1 query when ≤``limit`` distinct brands match;
+    2 queries when >``limit`` (the second query computes the ``Other``
+    bucket count).
 
     ``filters`` (REQ-3): when supplied, the SELECT is decorated by
     :func:`app.modules.vehicles.filters._apply_brand_model_filters` so
@@ -1597,13 +1607,14 @@ async def stats_top_brands(
     backward-compat path.
     """
 
+    effective_limit = _TOP_BRANDS_LIMIT if limit is None else limit
     return await _top_n_with_other_bucket(
         session,
         snapshot_date,
         filters,
         keys=(VehicleSnapshot.marke,),
         not_null_columns=(VehicleSnapshot.marke,),
-        limit=_TOP_BRANDS_LIMIT,
+        limit=effective_limit,
         item_factory=lambda values, count: {"brand": values[0], "count": count},
         other_factory=lambda count: {"brand": "Other", "count": count},
     )
@@ -2707,6 +2718,131 @@ async def stats_high_mileage_segments(
     return rows
 
 
+# ---------------------------------------------------------------------------
+# feature-fleet-overview-trends — /stats/registrations-by-month (REQ-1).
+# ---------------------------------------------------------------------------
+#
+# 24-bucket trailing-window aggregate: for each month over the trailing
+# 24 months ending at the resolved snapshot's month, count rows whose
+# ``PIRM_REG_DATA_LT`` falls inside that calendar month. The window
+# (start_date, end_date_exclusive) is computed by ``_compute_24_month_window``
+# so the SQL ``BETWEEN`` predicate AND the Python zero-fill iteration
+# share a SINGLE source of truth (Risk C in design.md — preventing
+# layout drift between SQL and Python).
+#
+# Index dependency: ``ix_vehicle_snapshots_pirm_reg_data_lt`` (single-column
+# index on ``pirm_reg_data_lt`` from ``data-ingestion-tp`` REQ-2). The
+# ``WHERE pirm_reg_data_lt BETWEEN :start AND :end`` predicate is
+# index-eligible; ``date_trunc('month', pirm_reg_data_lt)`` is a
+# functional GROUP BY that the query planner handles row-by-row after
+# the BETWEEN narrowing. NULL ``pirm_reg_data_lt`` rows never satisfy
+# BETWEEN, so they are naturally excluded.
+
+
+def _compute_24_month_window(snapshot_date: date) -> tuple[date, date, list[str]]:
+    """Compute the trailing 24-month window for ``snapshot_date``.
+
+    Returns ``(window_start_inclusive, window_end_exclusive, month_labels)``
+    where:
+
+    * ``window_start_inclusive`` is the 1st day of the calendar month
+      23 months earlier (i.e. snapshot month - 23).
+    * ``window_end_exclusive`` is the 1st day of the calendar month
+      AFTER the snapshot's month (used for ``< end`` SQL predicate so
+      the snapshot's month is fully included regardless of the
+      snapshot's day-of-month).
+    * ``month_labels`` is a 24-element list of ``YYYY-MM`` zero-padded
+      strings in chronological ASC order — the canonical key set for
+      the zero-fill pad in the Python layer.
+
+    Hand-rolled month iteration (no dateutil dep — the spec's
+    "no new dependencies" constraint).
+    """
+
+    snap_year = snapshot_date.year
+    snap_month = snapshot_date.month
+
+    # End-of-window: 1st of the month AFTER the snapshot's month.
+    if snap_month == 12:
+        end_year, end_month = snap_year + 1, 1
+    else:
+        end_year, end_month = snap_year, snap_month + 1
+    window_end_exclusive = date(end_year, end_month, 1)
+
+    # Start-of-window: 1st of the month 23 months earlier than the
+    # snapshot's month.
+    total = snap_year * 12 + (snap_month - 1) - 23
+    start_year, start_month = divmod(total, 12)
+    window_start_inclusive = date(start_year, start_month + 1, 1)
+
+    # 24 chronologically-ordered ``YYYY-MM`` labels.
+    labels: list[str] = []
+    for offset in range(24):
+        t = snap_year * 12 + (snap_month - 1) - 23 + offset
+        y, m = divmod(t, 12)
+        labels.append(f"{y:04d}-{(m + 1):02d}")
+
+    return window_start_inclusive, window_end_exclusive, labels
+
+
+async def stats_registrations_by_month(
+    session: AsyncSession,
+    snapshot_date: date,
+) -> list[dict[str, Any]]:
+    """Per-month new-registrations counts (24-bucket trailing window) for
+    ``snapshot_date`` (REQ-1).
+
+    Returns a 24-element list of dicts ``{"month": str, "count": int}``
+    in chronological ASC order. Missing months are zero-filled. NULL
+    ``PIRM_REG_DATA_LT`` and out-of-window rows are excluded by the
+    ``BETWEEN`` predicate (NULL never satisfies BETWEEN).
+
+    Single SQL round-trip:
+    ``SELECT date_trunc('month', pirm_reg_data_lt) AS bucket, COUNT(*)
+    FROM vehicle_snapshots
+    WHERE snapshot_date = :snapshot_date
+      AND pirm_reg_data_lt >= :window_start
+      AND pirm_reg_data_lt < :window_end
+    GROUP BY bucket``.
+
+    Python pads the result against the canonical 24 ``YYYY-MM`` labels
+    derived from :func:`_compute_24_month_window` so the SQL window AND
+    the Python pad CANNOT drift (Risk C in design.md).
+    """
+
+    window_start, window_end, labels = _compute_24_month_window(snapshot_date)
+
+    bucket_col = func.date_trunc("month", VehicleSnapshot.pirm_reg_data_lt).label(
+        "bucket_month"
+    )
+    stmt = (
+        select(bucket_col, func.count().label("row_count"))
+        .where(VehicleSnapshot.snapshot_date == snapshot_date)
+        .where(VehicleSnapshot.pirm_reg_data_lt >= window_start)
+        .where(VehicleSnapshot.pirm_reg_data_lt < window_end)
+        .group_by(bucket_col)
+    )
+
+    rows = (await session.execute(stmt)).all()
+
+    # SQL ``date_trunc('month', date)`` returns a ``datetime`` (or
+    # ``date``) at the 1st of the month — render as ``YYYY-MM`` to match
+    # the canonical label format.
+    db_counts: dict[str, int] = {}
+    for row in rows:
+        bucket: Any = row.bucket_month
+        if bucket is None:
+            # Defensive: BETWEEN already excluded NULL ``pirm_reg_data_lt``.
+            continue
+        # ``bucket`` is a ``datetime``/``date`` at YYYY-MM-01 — slice via
+        # strftime for the ``YYYY-MM`` label.
+        label = bucket.strftime("%Y-%m")
+        db_counts[label] = int(row.row_count or 0)
+
+    # Pad to the canonical 24-entry list, zero-filling absent months.
+    return [{"month": label, "count": db_counts.get(label, 0)} for label in labels]
+
+
 __all__ = [
     "AGE_BUCKETS_ORDER",
     "CO2_BIN_LABELS",
@@ -2734,6 +2870,7 @@ __all__ = [
     "stats_euro_by_fuel",
     "stats_ev_adoption_by_year",
     "stats_high_mileage_segments",
+    "stats_registrations_by_month",
     "stats_top_brands",
     "stats_top_models",
     "stats_total",
