@@ -427,4 +427,148 @@ describe("RegionalPage (/_layout/regional) — T13", () => {
     // testid is present in the populated branch.
     expect(screen.getByTestId("widget-top-brands-region")).toBeInTheDocument()
   })
+
+  // -------------------------------------------------------------------
+  // feature-regional-drilldown T16 — drill-down panel mount + URL state
+  // -------------------------------------------------------------------
+
+  function mockDrillDownHappy() {
+    mockUrlMatch(/\/api\/v1\/vehicles\/stats\/region\/[^/]+\/age-mileage/, {
+      status: 200,
+      body: {
+        snapshot_date: "2026-01-01",
+        region_code: "VIL",
+        granularity: "county",
+        items: [],
+      },
+    })
+    mockUrlMatch(/\/api\/v1\/vehicles\/stats\/region\/[^/]+\/fuel-mix/, {
+      status: 200,
+      body: {
+        snapshot_date: "2026-01-01",
+        region_code: "VIL",
+        granularity: "county",
+        items: [],
+      },
+    })
+    mockUrlMatch(/\/api\/v1\/vehicles\/stats\/region\/[^/]+\/ev-adoption/, {
+      status: 200,
+      body: {
+        snapshot_date: "2026-01-01",
+        region_code: "VIL",
+        granularity: "county",
+        items: Array.from({ length: 10 }, (_, i) => ({
+          year: 2017 + i,
+          ev_pct: 0.0,
+          ev_count: 0,
+          total: 0,
+        })),
+      },
+    })
+    mockUrlMatch(/\/api\/v1\/vehicles\/stats\/region\/[^/]+\/top-models/, {
+      status: 200,
+      body: {
+        snapshot_date: "2026-01-01",
+        region_code: "VIL",
+        granularity: "county",
+        items: [],
+      },
+    })
+    mockUrlMatch(/\/api\/v1\/vehicles\/stats\/region\/[^/]+\/avg-age/, {
+      status: 200,
+      body: {
+        snapshot_date: "2026-01-01",
+        region_code: "VIL",
+        region_name: "Vilnius County",
+        granularity: "county",
+        avg_age_years: 8.4,
+        count: 100,
+      },
+    })
+    mockUrlMatch(/\/api\/v1\/vehicles\/stats\/region\/[^/]+\/origin-mix/, {
+      status: 200,
+      body: {
+        snapshot_date: "2026-01-01",
+        region_code: "VIL",
+        granularity: "county",
+        items: [
+          { bucket: "Domestic", count: 4 },
+          { bucket: "EU", count: 5 },
+          { bucket: "Non-EU", count: 2 },
+          { bucket: "Unknown", count: 1 },
+        ],
+      },
+    })
+  }
+
+  it("mounts <RegionDrillDownPanel> when ?region=VIL is set + fires the 6 drill-down fetches (REQ-8)", async () => {
+    mockUrl("/api/v1/vehicles/snapshots/latest", { status: 200, body: SNAPSHOT_PAYLOAD })
+    mockAllRegionalHappy()
+    // Existing region-scoped endpoints already mocked alongside happy.
+    mockUrlMatch(/\/api\/v1\/vehicles\/stats\/region\/[^/]+\/brands/, {
+      status: 200,
+      body: {
+        snapshot_date: "2026-01-01",
+        region_code: "VIL",
+        granularity: "county",
+        items: [],
+      },
+    })
+    mockUrlMatch(/\/api\/v1\/vehicles\/stats\/region\/[^/]+\/composition/, {
+      status: 200,
+      body: {
+        snapshot_date: "2026-01-01",
+        region_code: "VIL",
+        granularity: "county",
+        urban_rural: { urban: 4, rural: 2 },
+        owner_type: { fizinis: 5, juridinis: 1 },
+        avg_vehicle_age_years: 8.4,
+      },
+    })
+    mockDrillDownHappy()
+
+    const queryClient = makeClient()
+    mountRoute("/regional?region=VIL", queryClient)
+
+    expect(await screen.findByTestId("region-drill-down-panel")).toBeInTheDocument()
+
+    // 6 drill-down fetches fired (one per aspect).
+    const aspects = [
+      "age-mileage",
+      "fuel-mix",
+      "ev-adoption",
+      "top-models",
+      "avg-age",
+      "origin-mix",
+    ]
+    for (const aspect of aspects) {
+      const calls = fetchedUrls.filter((u) =>
+        new RegExp(`/stats/region/[^/]+/${aspect}\\b`).test(u),
+      )
+      expect(calls.length).toBeGreaterThan(0)
+    }
+  })
+
+  it("does NOT mount <RegionDrillDownPanel> when ?region= is absent + fires zero drill-down fetches (REQ-10)", async () => {
+    mockUrl("/api/v1/vehicles/snapshots/latest", { status: 200, body: SNAPSHOT_PAYLOAD })
+    mockAllRegionalHappy()
+    // Defensive: any drill-down fetch is unexpected.
+    mockUrlMatch(
+      /\/api\/v1\/vehicles\/stats\/region\/[^/]+\/(age-mileage|fuel-mix|ev-adoption|top-models|avg-age|origin-mix)/,
+      { status: 500, body: { detail: "should not be called" } },
+    )
+
+    const queryClient = makeClient()
+    mountRoute("/regional", queryClient)
+
+    await screen.findByText("Regional distribution — data as of 2026-01-01")
+    expect(screen.queryByTestId("region-drill-down-panel")).toBeNull()
+
+    const drilldownCalls = fetchedUrls.filter((u) =>
+      /\/stats\/region\/[^/]+\/(age-mileage|fuel-mix|ev-adoption|top-models|avg-age|origin-mix)/.test(
+        u,
+      ),
+    )
+    expect(drilldownCalls).toHaveLength(0)
+  })
 })

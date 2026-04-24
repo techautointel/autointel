@@ -1660,6 +1660,133 @@ class StatsRegionComposition(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# feature-regional-drilldown — 6 region-scoped drill-down schemas (REQ-1..6).
+# ---------------------------------------------------------------------------
+
+
+class RegionAgeMileageCell(BaseModel):
+    """One row in :class:`StatsRegionAgeMileage.items` (REQ-1)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    age_bucket: str
+    mileage_bucket: str
+    count: int
+
+
+class StatsRegionAgeMileage(BaseModel):
+    """Region-scoped age x mileage matrix envelope (REQ-1)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    region_code: str
+    granularity: Granularity
+    items: list[RegionAgeMileageCell]
+
+
+class RegionFuelMixItem(BaseModel):
+    """One row in :class:`StatsRegionFuelMix.items` (REQ-2)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    fuel_category: str
+    count: int
+
+
+class StatsRegionFuelMix(BaseModel):
+    """Region-scoped fuel-category distribution envelope (REQ-2)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    region_code: str
+    granularity: Granularity
+    items: list[RegionFuelMixItem]
+
+
+class RegionEvAdoptionItem(BaseModel):
+    """One row in :class:`StatsRegionEvAdoption.items` (REQ-3)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    year: int
+    ev_pct: float
+    ev_count: int
+    total: int
+
+
+class StatsRegionEvAdoption(BaseModel):
+    """Region-scoped EV-adoption envelope (REQ-3) — exactly 10 entries."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    region_code: str
+    granularity: Granularity
+    items: list[RegionEvAdoptionItem]
+
+
+class RegionTopModelItem(BaseModel):
+    """One row in :class:`StatsRegionTopModels.items` (REQ-4)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    marke: str
+    komercinis_pav: str
+    count: int
+
+
+class StatsRegionTopModels(BaseModel):
+    """Region-scoped top-10 models envelope (REQ-4) — <= 10 entries."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    region_code: str
+    granularity: Granularity
+    items: list[RegionTopModelItem]
+
+
+class StatsRegionAvgAge(BaseModel):
+    """Region-scoped single-figure average vehicle age envelope (REQ-5)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    region_code: str
+    region_name: str | None
+    granularity: Granularity
+    avg_age_years: float | None
+    count: int
+
+
+class RegionOriginMixItem(BaseModel):
+    """One row in :class:`StatsRegionOriginMix.items` (REQ-6).
+
+    Bucket is one of ``Domestic | EU | Non-EU | Unknown`` per the
+    ADR-0025 4-bucket rule. All 4 buckets are always present in fixed
+    order regardless of zero-count.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    bucket: Literal["Domestic", "EU", "Non-EU", "Unknown"]
+    count: int
+
+
+class StatsRegionOriginMix(BaseModel):
+    """Region-scoped 4-bucket origin-mix envelope (REQ-6) — exactly 4 items."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    region_code: str
+    granularity: Granularity
+    items: list[RegionOriginMixItem]
+
+
+# ---------------------------------------------------------------------------
 # dashboard-age-mileage — 7 stats envelopes + their item rows
 # (REQ-1..REQ-7). T02 lands the schemas; T04..T09 land the SQL helpers and
 # routes that emit them. All envelopes follow the
@@ -2254,8 +2381,13 @@ __all__ = [
     "OwnerTypeSplit",
     "OwnerTypeStatItem",
     "PowertrainStatItem",
+    "RegionAgeMileageCell",
     "RegionBrandItem",
+    "RegionEvAdoptionItem",
+    "RegionFuelMixItem",
+    "RegionOriginMixItem",
     "RegionStatItem",
+    "RegionTopModelItem",
     "RegionalCompositionItem",
     "RegionalCountItem",
     "SnapshotSummary",
@@ -2291,8 +2423,14 @@ __all__ = [
     "StatsOriginBlocBreakdown",
     "StatsOriginByCounty",
     "StatsOriginByYear",
+    "StatsRegionAgeMileage",
+    "StatsRegionAvgAge",
     "StatsRegionBrands",
     "StatsRegionComposition",
+    "StatsRegionEvAdoption",
+    "StatsRegionFuelMix",
+    "StatsRegionOriginMix",
+    "StatsRegionTopModels",
     "StatsRegionalByRegion",
     "StatsRegionalComposition",
     "StatsRegistrationsByMonth",

@@ -17,8 +17,15 @@ import {
   byRegionQueryOptions,
   type Granularity,
   type OwnerTypeSplit,
+  REGION_DRILL_DOWN_KEY,
+  regionAgeMileageQueryOptions,
+  regionAvgAgeQueryOptions,
   regionBrandsQueryOptions,
   regionCompositionQueryOptions,
+  regionEvAdoptionQueryOptions,
+  regionFuelMixQueryOptions,
+  regionOriginMixQueryOptions,
+  regionTopModelsQueryOptions,
   type RegionBrandItem,
   type RegionalCompositionItem,
   type RegionalCountItem,
@@ -296,6 +303,107 @@ describe("queryOptions factories", () => {
 
   it("regionalQueryKeyPrefix equals ['vehicles', 'regional']", () => {
     expect(regionalQueryKeyPrefix).toEqual(["vehicles", "regional"])
+  })
+})
+
+// -- feature-regional-drilldown — 6 drill-down factories --------------------
+
+describe("drill-down query factories (T08)", () => {
+  interface DrillDownCase {
+    name: string
+    aspect: string
+    urlSuffix: string
+    build: (
+      code: string | undefined,
+      granularity: Granularity,
+    ) => { queryKey: readonly unknown[]; queryFn?: unknown; enabled?: unknown }
+  }
+
+  const cases: DrillDownCase[] = [
+    {
+      name: "regionAgeMileageQueryOptions",
+      aspect: "age-mileage",
+      urlSuffix: "/age-mileage",
+      build: regionAgeMileageQueryOptions,
+    },
+    {
+      name: "regionFuelMixQueryOptions",
+      aspect: "fuel-mix",
+      urlSuffix: "/fuel-mix",
+      build: regionFuelMixQueryOptions,
+    },
+    {
+      name: "regionEvAdoptionQueryOptions",
+      aspect: "ev-adoption",
+      urlSuffix: "/ev-adoption",
+      build: regionEvAdoptionQueryOptions,
+    },
+    {
+      name: "regionTopModelsQueryOptions",
+      aspect: "top-models",
+      urlSuffix: "/top-models",
+      build: regionTopModelsQueryOptions,
+    },
+    {
+      name: "regionAvgAgeQueryOptions",
+      aspect: "avg-age",
+      urlSuffix: "/avg-age",
+      build: regionAvgAgeQueryOptions,
+    },
+    {
+      name: "regionOriginMixQueryOptions",
+      aspect: "origin-mix",
+      urlSuffix: "/origin-mix",
+      build: regionOriginMixQueryOptions,
+    },
+  ]
+
+  it.each(cases)(
+    "$name keys queryKey under [...prefix, 'drill-down', aspect, code, granularity]",
+    ({ aspect, build }) => {
+      const opts = build("VIL", "county")
+      const key = opts.queryKey as readonly unknown[]
+      const expectedHead = [...REGION_DRILL_DOWN_KEY, aspect, "VIL", "county"]
+      expect(key).toEqual(expectedHead)
+    },
+  )
+
+  it.each(cases)("$name granularity flip yields a distinct queryKey suffix", ({ build }) => {
+    const county = build("VIL", "county").queryKey as readonly unknown[]
+    const muni = build("VIL", "municipality").queryKey as readonly unknown[]
+    expect(county).not.toEqual(muni)
+    expect(county[county.length - 1]).toBe("county")
+    expect(muni[muni.length - 1]).toBe("municipality")
+  })
+
+  it.each(cases)("$name with code=undefined sets enabled:false (no fetch)", async ({ build }) => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch")
+    const opts = build(undefined, "county")
+    expect(opts.enabled).toBe(false)
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
+  it.each(cases)(
+    "$name fetches the documented URL on 200 (happy)",
+    async ({ urlSuffix, build }) => {
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      const opts = build("VIL", "county")
+      const fn = opts.queryFn as (...args: unknown[]) => Promise<unknown>
+      await fn({} as never)
+      expect(fetchSpy).toHaveBeenCalledTimes(1)
+      const [calledUrl] = fetchSpy.mock.calls[0]
+      expect(String(calledUrl)).toContain(urlSuffix)
+      expect(String(calledUrl)).toContain("/stats/region/VIL")
+    },
+  )
+
+  it("REGION_DRILL_DOWN_KEY is shared prefix [..regionalQueryKeyPrefix, 'drill-down']", () => {
+    expect(Array.from(REGION_DRILL_DOWN_KEY)).toEqual([...regionalQueryKeyPrefix, "drill-down"])
   })
 })
 

@@ -2248,6 +2248,242 @@ async def get_stats_region_composition(
 
 
 # ---------------------------------------------------------------------------
+# feature-regional-drilldown — 6 region-scoped drill-down endpoints (REQ-1..6).
+# ---------------------------------------------------------------------------
+#
+# All 6 share the same shape: empty-DB-404 precedes UnknownRegionError-404.
+# Empty-DB body is byte-exact ``{"detail": "no snapshots ingested yet"}``;
+# unknown-region body is byte-exact ``{"detail": "unknown region"}``
+# (deliberately distinct from the existing ``…/brands`` and
+# ``…/composition`` ``"region not found"`` per spec decision 6 — see
+# design.md "404-string note").
+
+from app.modules.vehicles.schemas import (  # noqa: E402
+    RegionAgeMileageCell,
+    RegionEvAdoptionItem,
+    RegionFuelMixItem,
+    RegionOriginMixItem,
+    RegionTopModelItem,
+    StatsRegionAgeMileage,
+    StatsRegionAvgAge,
+    StatsRegionEvAdoption,
+    StatsRegionFuelMix,
+    StatsRegionOriginMix,
+    StatsRegionTopModels,
+)
+
+
+@router.get(
+    "/stats/region/{region_code}/age-mileage",
+    response_model=StatsRegionAgeMileage,
+)
+async def get_stats_region_age_mileage(
+    region_code: str,
+    snapshot_date: date | None = None,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsRegionAgeMileage:
+    """REQ-1: 7x6 age-by-mileage matrix scoped to a single region."""
+    resolved = await services.resolve_snapshot_date(session, snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+    try:
+        granularity, rows = await regional.stats_region_age_mileage(
+            session, resolved, region_code
+        )
+    except regional.UnknownRegionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="unknown region",
+        ) from exc
+    return StatsRegionAgeMileage(
+        snapshot_date=resolved,
+        region_code=region_code,
+        granularity=granularity,
+        items=[RegionAgeMileageCell(**row) for row in rows],
+    )
+
+
+@router.get(
+    "/stats/region/{region_code}/fuel-mix",
+    response_model=StatsRegionFuelMix,
+)
+async def get_stats_region_fuel_mix(
+    region_code: str,
+    snapshot_date: date | None = None,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsRegionFuelMix:
+    """REQ-2: per-fuel-category counts scoped to a single region."""
+    resolved = await services.resolve_snapshot_date(session, snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+    try:
+        granularity, rows = await regional.stats_region_fuel_mix(
+            session, resolved, region_code
+        )
+    except regional.UnknownRegionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="unknown region",
+        ) from exc
+    return StatsRegionFuelMix(
+        snapshot_date=resolved,
+        region_code=region_code,
+        granularity=granularity,
+        items=[RegionFuelMixItem(**row) for row in rows],
+    )
+
+
+@router.get(
+    "/stats/region/{region_code}/ev-adoption",
+    response_model=StatsRegionEvAdoption,
+)
+async def get_stats_region_ev_adoption(
+    region_code: str,
+    snapshot_date: date | None = None,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsRegionEvAdoption:
+    """REQ-3: EV-adoption % per registration year, last 10 years inclusive."""
+    resolved = await services.resolve_snapshot_date(session, snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+    try:
+        granularity, rows = await regional.stats_region_ev_adoption(
+            session, resolved, region_code
+        )
+    except regional.UnknownRegionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="unknown region",
+        ) from exc
+    return StatsRegionEvAdoption(
+        snapshot_date=resolved,
+        region_code=region_code,
+        granularity=granularity,
+        items=[RegionEvAdoptionItem(**row) for row in rows],
+    )
+
+
+@router.get(
+    "/stats/region/{region_code}/top-models",
+    response_model=StatsRegionTopModels,
+)
+async def get_stats_region_top_models(
+    region_code: str,
+    snapshot_date: date | None = None,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsRegionTopModels:
+    """REQ-4: top-10 ``(MARKE, KOMERCINIS_PAV)`` pairs scoped to a region."""
+    resolved = await services.resolve_snapshot_date(session, snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+    try:
+        granularity, rows = await regional.stats_region_top_models(
+            session, resolved, region_code
+        )
+    except regional.UnknownRegionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="unknown region",
+        ) from exc
+    return StatsRegionTopModels(
+        snapshot_date=resolved,
+        region_code=region_code,
+        granularity=granularity,
+        items=[RegionTopModelItem(**row) for row in rows],
+    )
+
+
+@router.get(
+    "/stats/region/{region_code}/avg-age",
+    response_model=StatsRegionAvgAge,
+)
+async def get_stats_region_avg_age(
+    region_code: str,
+    snapshot_date: date | None = None,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsRegionAvgAge:
+    """REQ-5: single-figure average vehicle age scoped to a single region."""
+    resolved = await services.resolve_snapshot_date(session, snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+    try:
+        granularity, payload = await regional.stats_region_avg_age(
+            session, resolved, region_code
+        )
+    except regional.UnknownRegionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="unknown region",
+        ) from exc
+    return StatsRegionAvgAge(
+        snapshot_date=resolved,
+        region_code=region_code,
+        region_name=payload["region_name"],
+        granularity=granularity,
+        avg_age_years=payload["avg_age_years"],
+        count=payload["count"],
+    )
+
+
+@router.get(
+    "/stats/region/{region_code}/origin-mix",
+    response_model=StatsRegionOriginMix,
+)
+async def get_stats_region_origin_mix(
+    region_code: str,
+    snapshot_date: date | None = None,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> StatsRegionOriginMix:
+    """REQ-6: 4-bucket Domestic/EU/Non-EU/Unknown breakdown scoped to region.
+
+    Reuses the Wave 1 ``services._classify_origin_bloc()`` SQL helper
+    (single source of truth for the ADR-0025 4-bucket rule).
+    """
+    resolved = await services.resolve_snapshot_date(session, snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no snapshots ingested yet",
+        )
+    try:
+        granularity, rows = await regional.stats_region_origin_mix(
+            session, resolved, region_code
+        )
+    except regional.UnknownRegionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="unknown region",
+        ) from exc
+    return StatsRegionOriginMix(
+        snapshot_date=resolved,
+        region_code=region_code,
+        granularity=granularity,
+        items=[RegionOriginMixItem(**row) for row in rows],
+    )
+
+
+# ---------------------------------------------------------------------------
 # dashboard-age-mileage T04 — /stats/by-production-year +
 # /stats/by-first-lt-reg-year (REQ-1, REQ-2).
 # ---------------------------------------------------------------------------

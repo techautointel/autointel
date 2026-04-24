@@ -40,10 +40,18 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Literal
 
-from sqlalchemy import case, desc, exists, func, select
+from sqlalchemy import Integer, case, desc, exists, func, select
 
-from app.modules.vehicles.models import Apskritis, ValdTipas, VehicleSnapshot
-from app.modules.vehicles.services import URBAN_MUNICIPALITIES
+from app.modules.vehicles.models import (
+    Apskritis,
+    ElektrineTp,
+    ValdTipas,
+    VehicleSnapshot,
+)
+from app.modules.vehicles.services import (
+    URBAN_MUNICIPALITIES,
+    _classify_origin_bloc,
+)
 
 if TYPE_CHECKING:
     from datetime import date
@@ -723,10 +731,383 @@ def _materialise_composition_row(row: Any) -> dict[str, Any]:
     }
 
 
+# ===========================================================================
+# feature-regional-drilldown — 6 region-scoped drill-down helpers (REQ-1..6).
+# ===========================================================================
+#
+# Shared region-resolution helper extracted so the 6 new helpers don't
+# duplicate the county-then-municipality lookup-then-dispatch prologue.
+# Returns a 4-tuple ``(granularity, apskritis_id, savivaldybe, region_name)``
+# carrying enough context for every per-aspect helper (avg-age needs
+# region_name; the other 5 only need granularity + the scope filter).
+# Raises :class:`UnknownRegionError` when ``region_code`` matches neither
+# lookup. County wins on ambiguous ties — same contract as
+# :func:`stats_region_brands`.
+
+# Age and mileage bucket SQL projection builders — kept as module-private
+# constants so the SQL ``CASE`` ladders match the canonical
+# ``dashboard-age-mileage`` definitions byte-for-byte. The mileage axis
+# carries an ``"Unknown"`` overflow row for NULL ``RIDA`` (REQ-1
+# acceptance — distinct from the global age-mileage matrix which excludes
+# NULL ``RIDA`` rows).
+
+
+def _region_age_bucket_expr() -> Any:
+    """Mirror of :func:`stats._age_bucket_case_expr`.
+
+    Local copy keeps ``regional.py`` decoupled from ``stats.py`` (would
+    introduce a circular-import risk) while preserving the byte-exact
+    label ladder. Drift is guarded by the per-task tests.
+    """
+    return case(
+        (VehicleSnapshot.vehicle_age_years < 3, "<3 yrs"),
+        (VehicleSnapshot.vehicle_age_years <= 5, "3-5"),
+        (VehicleSnapshot.vehicle_age_years <= 10, "6-10"),
+        (VehicleSnapshot.vehicle_age_years <= 15, "11-15"),
+        (VehicleSnapshot.vehicle_age_years <= 20, "16-20"),
+        (VehicleSnapshot.vehicle_age_years > 20, ">20"),
+        else_="unknown",
+    )
+
+
+def _region_mileage_bucket_expr() -> Any:
+    """Mileage bucket projection, including the ``"Unknown"`` NULL bucket.
+
+    Distinct from the canonical age-mileage matrix expression in
+    ``stats.py`` which filters NULL ``RIDA`` rows at the WHERE stage; the
+    region-scoped helper keeps NULL rows so the spec REQ-1 ``Unknown``
+    overflow row shows up in the response.
+    """
+    return case(
+        (VehicleSnapshot.rida.is_(None), "Unknown"),
+        (VehicleSnapshot.rida < 50_000, "<50k"),
+        (VehicleSnapshot.rida < 100_000, "50-100k"),
+        (VehicleSnapshot.rida < 200_000, "100-200k"),
+        (VehicleSnapshot.rida < 300_000, "200-300k"),
+        (VehicleSnapshot.rida < 500_000, "300-500k"),
+        else_=">500k",
+    )
+
+
+_BLOC_ORDER: tuple[str, ...] = ("Domestic", "EU", "Non-EU", "Unknown")
+
+
+async def _resolve_region(
+    session: AsyncSession,
+    snapshot_date: date,
+    region_code: str,
+) -> tuple[Literal["county", "municipality"], int | None, str | None, str | None]:
+    """Resolve ``region_code`` to a granularity + scope filter + display name.
+
+    Returns ``(granularity, apskritis_id, savivaldybe, region_name)``:
+
+    * ``granularity`` — ``"county"`` or ``"municipality"``.
+    * ``apskritis_id`` — set on the county branch, ``None`` on the
+      municipality branch.
+    * ``savivaldybe`` — the raw municipality string on the municipality
+      branch, ``None`` on the county branch.
+    * ``region_name`` — ``apskritis.description_en`` on the county
+      branch, the raw municipality string on the municipality branch.
+      Used by REQ-5's avg-age envelope.
+
+    Raises :class:`UnknownRegionError` when ``region_code`` matches
+    neither ``apskritis.code`` nor any value in the snapshot's
+    ``vehicle_snapshots.savivaldybe`` column. County wins on ambiguous
+    ties.
+    """
+    county_stmt = select(Apskritis.id, Apskritis.description_en).where(
+        Apskritis.code == region_code
+    )
+    county_row = (await session.execute(county_stmt)).first()
+    if county_row is not None:
+        return "county", county_row.id, None, county_row.description_en
+
+    municipality_stmt = select(
+        exists().where(
+            VehicleSnapshot.snapshot_date == snapshot_date,
+            VehicleSnapshot.savivaldybe == region_code,
+        )
+    )
+    municipality_hit = bool((await session.execute(municipality_stmt)).scalar())
+    if municipality_hit:
+        return "municipality", None, region_code, region_code
+
+    raise UnknownRegionError(region_code)
+
+
+def _scope_clauses(
+    apskritis_id: int | None,
+    savivaldybe: str | None,
+) -> list[Any]:
+    """Build the per-region ``WHERE`` predicates for one resolved region."""
+    if apskritis_id is not None:
+        return [VehicleSnapshot.apskritis_id == apskritis_id]
+    if savivaldybe is not None:
+        return [VehicleSnapshot.savivaldybe == savivaldybe]
+    # _resolve_region always sets one of the two scope axes; defensive.
+    raise ValueError("_scope_clauses requires apskritis_id or savivaldybe")
+
+
+async def stats_region_age_mileage(
+    session: AsyncSession,
+    snapshot_date: date,
+    region_code: str,
+) -> tuple[Literal["county", "municipality"], list[dict[str, Any]]]:
+    """REQ-1: 7x6 age-by-mileage matrix scoped to ``region_code``.
+
+    Returns ``(granularity, items)`` where ``items`` is a list of
+    ``{age_bucket, mileage_bucket, count}`` dicts. Cells with zero rows
+    are OMITTED — the frontend zero-fills the matrix at render time.
+    NULL ``RIDA`` rows surface as a ``mileage_bucket="Unknown"`` overflow
+    row.
+    """
+    granularity, apskritis_id, savivaldybe, _name = await _resolve_region(
+        session, snapshot_date, region_code
+    )
+
+    age_expr = _region_age_bucket_expr().label("age_bucket")
+    mileage_expr = _region_mileage_bucket_expr().label("mileage_bucket")
+    row_count_col = func.count().label("row_count")
+
+    stmt = (
+        select(age_expr, mileage_expr, row_count_col)
+        .where(VehicleSnapshot.snapshot_date == snapshot_date)
+        .where(*_scope_clauses(apskritis_id, savivaldybe))
+        .group_by(age_expr, mileage_expr)
+    )
+
+    result = await session.execute(stmt)
+    items: list[dict[str, Any]] = []
+    for row in result.all():
+        items.append(
+            {
+                "age_bucket": row.age_bucket,
+                "mileage_bucket": row.mileage_bucket,
+                "count": int(row.row_count or 0),
+            }
+        )
+    return granularity, items
+
+
+async def stats_region_fuel_mix(
+    session: AsyncSession,
+    snapshot_date: date,
+    region_code: str,
+) -> tuple[Literal["county", "municipality"], list[dict[str, Any]]]:
+    """REQ-2: per-fuel-category counts scoped to ``region_code``."""
+    granularity, apskritis_id, savivaldybe, _name = await _resolve_region(
+        session, snapshot_date, region_code
+    )
+
+    row_count_col = func.count().label("row_count")
+    stmt = (
+        select(
+            VehicleSnapshot.fuel_category.label("fuel_category"),
+            row_count_col,
+        )
+        .where(VehicleSnapshot.snapshot_date == snapshot_date)
+        .where(*_scope_clauses(apskritis_id, savivaldybe))
+        .group_by(VehicleSnapshot.fuel_category)
+        .order_by(desc(row_count_col))
+    )
+
+    result = await session.execute(stmt)
+    items: list[dict[str, Any]] = []
+    for row in result.all():
+        category = row.fuel_category if row.fuel_category is not None else "unknown"
+        items.append(
+            {
+                "fuel_category": category,
+                "count": int(row.row_count or 0),
+            }
+        )
+    return granularity, items
+
+
+async def stats_region_ev_adoption(
+    session: AsyncSession,
+    snapshot_date: date,
+    region_code: str,
+) -> tuple[Literal["county", "municipality"], list[dict[str, Any]]]:
+    """REQ-3: EV adoption % per registration year, last 10 years inclusive.
+
+    Returns ``(granularity, items)`` where ``items`` is exactly 10 rows
+    in ascending year order from ``snapshot_year - 9`` to
+    ``snapshot_year`` inclusive. ``ev_pct`` is ``ev_count / total``
+    rounded to 4 dp, or ``0.0`` when ``total == 0``. EV predicate
+    matches the global helper: ``elektrine_tp.code == 'T'``.
+    """
+    granularity, apskritis_id, savivaldybe, _name = await _resolve_region(
+        session, snapshot_date, region_code
+    )
+
+    snapshot_year = snapshot_date.year
+    window_start = snapshot_year - 9
+
+    reg_year = (
+        func.extract("year", VehicleSnapshot.pirm_reg_data_lt)
+        .cast(Integer)
+        .label("reg_year")
+    )
+    total_col = func.count().label("total")
+    ev_count_col = func.count(case((ElektrineTp.code == "T", 1))).label("ev_count")
+
+    stmt = (
+        select(reg_year, total_col, ev_count_col)
+        .select_from(VehicleSnapshot)
+        .outerjoin(ElektrineTp, VehicleSnapshot.elektrine_tp_id == ElektrineTp.id)
+        .where(VehicleSnapshot.snapshot_date == snapshot_date)
+        .where(VehicleSnapshot.pirm_reg_data_lt.is_not(None))
+        .where(reg_year >= window_start)
+        .where(reg_year <= snapshot_year)
+        .where(*_scope_clauses(apskritis_id, savivaldybe))
+        .group_by(reg_year)
+    )
+
+    result = await session.execute(stmt)
+    by_year: dict[int, dict[str, int]] = {}
+    for row in result.all():
+        year_int = int(row.reg_year)
+        by_year[year_int] = {
+            "ev_count": int(row.ev_count or 0),
+            "total": int(row.total or 0),
+        }
+
+    items: list[dict[str, Any]] = []
+    for year in range(window_start, snapshot_year + 1):
+        cell = by_year.get(year, {"ev_count": 0, "total": 0})
+        ev_count = cell["ev_count"]
+        total = cell["total"]
+        ev_pct = round(ev_count / total, 4) if total > 0 else 0.0
+        items.append(
+            {
+                "year": year,
+                "ev_pct": ev_pct,
+                "ev_count": ev_count,
+                "total": total,
+            }
+        )
+    return granularity, items
+
+
+async def stats_region_top_models(
+    session: AsyncSession,
+    snapshot_date: date,
+    region_code: str,
+) -> tuple[Literal["county", "municipality"], list[dict[str, Any]]]:
+    """REQ-4: top-10 ``(MARKE, KOMERCINIS_PAV)`` pairs scoped to region."""
+    granularity, apskritis_id, savivaldybe, _name = await _resolve_region(
+        session, snapshot_date, region_code
+    )
+
+    row_count_col = func.count().label("row_count")
+    stmt = (
+        select(
+            VehicleSnapshot.marke.label("marke"),
+            VehicleSnapshot.komercinis_pav.label("komercinis_pav"),
+            row_count_col,
+        )
+        .where(VehicleSnapshot.snapshot_date == snapshot_date)
+        .where(VehicleSnapshot.marke.is_not(None))
+        .where(VehicleSnapshot.komercinis_pav.is_not(None))
+        .where(*_scope_clauses(apskritis_id, savivaldybe))
+        .group_by(VehicleSnapshot.marke, VehicleSnapshot.komercinis_pav)
+        .order_by(desc(row_count_col))
+        .limit(10)
+    )
+
+    result = await session.execute(stmt)
+    items = [
+        {
+            "marke": row.marke,
+            "komercinis_pav": row.komercinis_pav,
+            "count": int(row.row_count or 0),
+        }
+        for row in result.all()
+    ]
+    return granularity, items
+
+
+async def stats_region_avg_age(
+    session: AsyncSession,
+    snapshot_date: date,
+    region_code: str,
+) -> tuple[Literal["county", "municipality"], dict[str, Any]]:
+    """REQ-5: single-figure average vehicle age scoped to region.
+
+    Returns ``(granularity, payload)`` where ``payload`` is
+    ``{region_name, avg_age_years, count}``. ``avg_age_years`` is rounded
+    to 1 dp; ``None`` when no rows in the region carry a non-NULL
+    ``vehicle_age_years``. ``count`` is the total row count regardless
+    of NULL-ness.
+    """
+    granularity, apskritis_id, savivaldybe, region_name = await _resolve_region(
+        session, snapshot_date, region_code
+    )
+
+    avg_age_col = func.avg(VehicleSnapshot.vehicle_age_years).label("avg_age")
+    count_col = func.count().label("total")
+
+    stmt = (
+        select(avg_age_col, count_col)
+        .where(VehicleSnapshot.snapshot_date == snapshot_date)
+        .where(*_scope_clauses(apskritis_id, savivaldybe))
+    )
+    row = (await session.execute(stmt)).one()
+    avg_age = round(float(row.avg_age), 1) if row.avg_age is not None else None
+    count = int(row.total or 0)
+    return granularity, {
+        "region_name": region_name,
+        "avg_age_years": avg_age,
+        "count": count,
+    }
+
+
+async def stats_region_origin_mix(
+    session: AsyncSession,
+    snapshot_date: date,
+    region_code: str,
+) -> tuple[Literal["county", "municipality"], list[dict[str, Any]]]:
+    """REQ-6: 4-bucket Domestic/EU/Non-EU/Unknown breakdown scoped to region.
+
+    Reuses the Wave 1 ``services._classify_origin_bloc()`` SQL helper —
+    no local CASE WHEN duplication. Always returns 4 items in fixed
+    order regardless of zero-counts (the donut renders all 4 slices).
+    """
+    granularity, apskritis_id, savivaldybe, _name = await _resolve_region(
+        session, snapshot_date, region_code
+    )
+
+    bucket_expr = _classify_origin_bloc()
+    row_count_col = func.count().label("row_count")
+    stmt = (
+        select(bucket_expr, row_count_col)
+        .where(VehicleSnapshot.snapshot_date == snapshot_date)
+        .where(*_scope_clauses(apskritis_id, savivaldybe))
+        .group_by(bucket_expr)
+    )
+
+    result = await session.execute(stmt)
+    counts: dict[str, int] = dict.fromkeys(_BLOC_ORDER, 0)
+    for row in result.all():
+        bucket = str(row.bucket)
+        if bucket in counts:
+            counts[bucket] += int(row.row_count or 0)
+
+    items = [{"bucket": bucket, "count": counts[bucket]} for bucket in _BLOC_ORDER]
+    return granularity, items
+
+
 __all__ = [
     "UnknownRegionError",
     "stats_by_region",
     "stats_by_region_composition",
+    "stats_region_age_mileage",
+    "stats_region_avg_age",
     "stats_region_brands",
     "stats_region_composition",
+    "stats_region_ev_adoption",
+    "stats_region_fuel_mix",
+    "stats_region_origin_mix",
+    "stats_region_top_models",
 ]

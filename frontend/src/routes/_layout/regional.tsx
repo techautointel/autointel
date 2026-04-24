@@ -55,6 +55,7 @@ import { AvgAgeRanking } from "@/components/Regional/AvgAgeRanking"
 import { CorporateConcentrationRanking } from "@/components/Regional/CorporateConcentrationRanking"
 import { RegionalMap } from "@/components/Regional/RegionalMap"
 import { RegionBar } from "@/components/Regional/RegionBar"
+import { RegionDrillDownPanel } from "@/components/Regional/RegionDrillDownPanel"
 import { TopBrandsChart } from "@/components/Regional/TopBrandsChart"
 import { UrbanRuralDonut } from "@/components/Regional/UrbanRuralDonut"
 import { dashboardSnapshotPointerQueryOptions } from "@/lib/dashboard"
@@ -166,11 +167,14 @@ export function RegionalPage() {
   })
 
   // Drill-down click handler — both the bar chart AND the map call this
-  // (REQ-11). Setting `region` to undefined clears the param.
+  // (REQ-11 / REQ-13 toggle). Re-clicking the currently-selected code
+  // clears the selection (drops `?region=` from the URL). The panel's
+  // own selection-change effect handles the auto-scroll + collapse.
   function onRegionSelect(regionCode: string) {
+    const next = regionCode === selectedRegion ? undefined : regionCode
     void navigate({
       to: "/regional",
-      search: (prev: Record<string, unknown>) => ({ ...prev, region: regionCode }),
+      search: (prev: Record<string, unknown>) => ({ ...prev, region: next }),
     })
   }
 
@@ -555,6 +559,17 @@ export function RegionalPage() {
             )}
           </Box>
         </SimpleGrid>
+
+        {/* feature-regional-drilldown — micro-dashboard panel that
+         * fans out 6 region-scoped queries. Mounts only when a real
+         * region is selected; absent entirely otherwise (REQ-10). */}
+        {selectedRegion !== undefined && isRealRegion(selectedRegion) && (
+          <RegionDrillDownPanel
+            code={selectedRegion}
+            granularity={granularity}
+            onUnknownRegion={onClearRegion}
+          />
+        )}
       </VStack>
     )
   })()

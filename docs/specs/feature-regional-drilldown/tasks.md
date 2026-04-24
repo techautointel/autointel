@@ -4,7 +4,7 @@
 
 ## Conventions
 
-- **Status**: ⬜ pending · 🔄 in-progress · ✅ done · ❌ blocked
+- **Status**: ✅ done · 🔄 in-progress · ✅ done · ❌ blocked
 - **Boundary**: files the implementer is allowed to touch for this task (no scope creep)
 - **Depends**: task-ids that must be ✅ before this one starts
 - **Accept**: concrete, runnable check that proves the task is done
@@ -13,7 +13,7 @@
 
 ## T01 — Backend: `/stats/region/{code}/age-mileage` (REQ-1)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `backend/app/modules/vehicles/regional.py`, `backend/app/modules/vehicles/routes.py`, `backend/app/modules/vehicles/schemas.py`, `backend/tests/vehicles/test_routes_region_age_mileage.py`
 - **Depends**: —
 - **Accept**: `cd backend && uv run pytest backend/tests/vehicles/test_routes_region_age_mileage.py -v` — all green
@@ -47,7 +47,7 @@
 
 ## T02 — Backend: `/stats/region/{code}/fuel-mix` (REQ-2)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `backend/app/modules/vehicles/regional.py`, `backend/app/modules/vehicles/routes.py`, `backend/app/modules/vehicles/schemas.py`, `backend/tests/vehicles/test_routes_region_fuel_mix.py`
 - **Depends**: T01
 - **Accept**: `cd backend && uv run pytest backend/tests/vehicles/test_routes_region_fuel_mix.py -v` — all green
@@ -69,7 +69,7 @@
 
 ## T03 — Backend: `/stats/region/{code}/ev-adoption` (REQ-3)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `backend/app/modules/vehicles/regional.py`, `backend/app/modules/vehicles/routes.py`, `backend/app/modules/vehicles/schemas.py`, `backend/tests/vehicles/test_routes_region_ev_adoption.py`
 - **Depends**: T01
 - **Accept**: `cd backend && uv run pytest backend/tests/vehicles/test_routes_region_ev_adoption.py -v` — all green
@@ -95,7 +95,7 @@
 
 ## T04 — Backend: `/stats/region/{code}/top-models` (REQ-4)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `backend/app/modules/vehicles/regional.py`, `backend/app/modules/vehicles/routes.py`, `backend/app/modules/vehicles/schemas.py`, `backend/tests/vehicles/test_routes_region_top_models.py`
 - **Depends**: T01
 - **Accept**: `cd backend && uv run pytest backend/tests/vehicles/test_routes_region_top_models.py -v` — all green
@@ -114,7 +114,7 @@
 
 ## T05 — Backend: `/stats/region/{code}/avg-age` (REQ-5)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `backend/app/modules/vehicles/regional.py`, `backend/app/modules/vehicles/routes.py`, `backend/app/modules/vehicles/schemas.py`, `backend/tests/vehicles/test_routes_region_avg_age.py`
 - **Depends**: T01
 - **Accept**: `cd backend && uv run pytest backend/tests/vehicles/test_routes_region_avg_age.py -v` — all green
@@ -138,7 +138,7 @@
 
 ## T06 — Backend: `/stats/region/{code}/origin-mix` (REQ-6) — **BLOCKED on Wave 1**
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `backend/app/modules/vehicles/regional.py`, `backend/app/modules/vehicles/routes.py`, `backend/app/modules/vehicles/schemas.py`, `backend/tests/vehicles/test_routes_region_origin_mix.py`
 - **Depends**: T01, **`polish-data-quality` Wave 1 task that ships `_classify_origin_bloc()`** (hard cross-spec dependency per spec REQ-6 + Constraints "Single source of truth for Domestic")
 - **Accept**: `cd backend && uv run pytest backend/tests/vehicles/test_routes_region_origin_mix.py -v` — all green
@@ -163,7 +163,7 @@
 
 ## T07 — Backend: cross-endpoint smoke test
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `backend/tests/vehicles/test_routes_region_drilldown_smoke.py`
 - **Depends**: T01, T02, T03, T04, T05, T06
 - **Accept**: `cd backend && uv run pytest backend/tests/vehicles/test_routes_region_drilldown_smoke.py -v` — all green
@@ -180,7 +180,7 @@
 
 ## T08 — Frontend: 6 new query-option factories in `lib/regional.ts`
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `frontend/src/lib/regional.ts`, `frontend/src/lib/regional.test.ts`
 - **Depends**: T01, T02, T03, T04, T05, T06 (so the 6 backend endpoints exist before the client wires up to them — but T08 may start as soon as T01..T06 are merged; the hard dep is "all 6 endpoints exist")
 - **Accept**: `cd frontend && npm test -- src/lib/regional.test.ts` — all green
@@ -209,7 +209,7 @@
 
 ## T09 — Frontend: `<RegionAgeMileageHeatmap>` widget (REQ-1 widget side)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `frontend/src/components/Regional/RegionAgeMileageHeatmap.tsx`, `frontend/src/components/Regional/RegionAgeMileageHeatmap.test.tsx`
 - **Depends**: T08
 - **Accept**: `cd frontend && npm test -- src/components/Regional/RegionAgeMileageHeatmap.test.tsx` — all green
@@ -232,7 +232,7 @@
 
 ## T10 — Frontend: `<RegionFuelMixChart>` widget (REQ-2 widget side)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `frontend/src/components/Regional/RegionFuelMixChart.tsx`, `frontend/src/components/Regional/RegionFuelMixChart.test.tsx`
 - **Depends**: T08
 - **Accept**: `cd frontend && npm test -- src/components/Regional/RegionFuelMixChart.test.tsx` — all green
@@ -245,7 +245,7 @@
 
 ## T11 — Frontend: `<RegionEvAdoptionChart>` widget (REQ-3 widget side)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `frontend/src/components/Regional/RegionEvAdoptionChart.tsx`, `frontend/src/components/Regional/RegionEvAdoptionChart.test.tsx`
 - **Depends**: T08
 - **Accept**: `cd frontend && npm test -- src/components/Regional/RegionEvAdoptionChart.test.tsx` — all green
@@ -259,7 +259,7 @@
 
 ## T12 — Frontend: `<RegionTopModelsChart>` widget (REQ-4 widget side)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `frontend/src/components/Regional/RegionTopModelsChart.tsx`, `frontend/src/components/Regional/RegionTopModelsChart.test.tsx`
 - **Depends**: T08
 - **Accept**: `cd frontend && npm test -- src/components/Regional/RegionTopModelsChart.test.tsx` — all green
@@ -273,7 +273,7 @@
 
 ## T13 — Frontend: `<RegionAvgAgeKpi>` widget (REQ-5 widget side)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `frontend/src/components/Regional/RegionAvgAgeKpi.tsx`, `frontend/src/components/Regional/RegionAvgAgeKpi.test.tsx`
 - **Depends**: T08
 - **Accept**: `cd frontend && npm test -- src/components/Regional/RegionAvgAgeKpi.test.tsx` — all green
@@ -291,7 +291,7 @@
 
 ## T14 — Frontend: `<RegionOriginMixDonut>` widget (REQ-6 widget side)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `frontend/src/components/Regional/RegionOriginMixDonut.tsx`, `frontend/src/components/Regional/RegionOriginMixDonut.test.tsx`
 - **Depends**: T08
 - **Accept**: `cd frontend && npm test -- src/components/Regional/RegionOriginMixDonut.test.tsx` — all green
@@ -305,7 +305,7 @@
 
 ## T15 — Frontend: `<RegionDrillDownPanel>` container
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `frontend/src/components/Regional/RegionDrillDownPanel.tsx`, `frontend/src/components/Regional/RegionDrillDownPanel.test.tsx`
 - **Depends**: T09, T10, T11, T12, T13, T14
 - **Accept**: `cd frontend && npm test -- src/components/Regional/RegionDrillDownPanel.test.tsx` — all green
@@ -339,7 +339,7 @@
 
 ## T16 — Frontend: route mount + URL state + granularity-aware re-query + toggle
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `frontend/src/routes/_layout/regional.tsx`, `frontend/src/routes/_layout/-regional.test.tsx`
 - **Depends**: T15
 - **Accept**: `cd frontend && npm test -- src/routes/_layout/-regional.test.tsx` — all green
@@ -367,7 +367,7 @@
 
 ## T17 — Frontend: integration flow test (REQ-18)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: `frontend/src/routes/_layout/-regional-flow.test.tsx`
 - **Depends**: T16
 - **Accept**: `cd frontend && npm test -- src/routes/_layout/-regional-flow.test.tsx` — all green
@@ -388,7 +388,7 @@
 
 ## T18 — Final gate: full `make check` parity
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**: (gate-only — no source edits unless a check fails; if so, only the failing file may be touched)
 - **Depends**: T01, T02, T03, T04, T05, T06, T07, T08, T09, T10, T11, T12, T13, T14, T15, T16, T17
 - **Accept**: `make check` — backend AND frontend gates green

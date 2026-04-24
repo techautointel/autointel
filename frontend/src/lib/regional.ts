@@ -342,3 +342,184 @@ export function regionCompositionQueryOptions(regionCode: string | undefined) {
     enabled,
   })
 }
+
+// ---------------------------------------------------------------------------
+// feature-regional-drilldown — 6 region-scoped drill-down query factories
+// ---------------------------------------------------------------------------
+//
+// Each factory keys under
+//   `[...regionalQueryKeyPrefix, "drill-down", aspect, code, granularity]`
+// so a granularity flip surfaces a fresh cache miss (and the panel's
+// Retry button can `invalidateQueries({ queryKey: REGION_DRILL_DOWN_KEY })`
+// to refetch all 6 in one shot via prefix-match).
+//
+// Each factory accepts `(code: string | undefined, granularity: Granularity)`
+// and sets `enabled: code !== undefined` so a missing region short-
+// circuits the fetch entirely.
+
+/**
+ * Shared prefix for the 6 drill-down queries — used by the panel's
+ * Retry button to invalidate all 6 in a single
+ * `queryClient.invalidateQueries({ queryKey: REGION_DRILL_DOWN_KEY })`
+ * call (prefix-match across the 6 distinct query keys).
+ */
+export const REGION_DRILL_DOWN_KEY = [...regionalQueryKeyPrefix, "drill-down"] as const
+
+// -- Drill-down response types — mirror backend Pydantic verbatim.
+
+export interface RegionAgeMileageCell {
+  age_bucket: string
+  mileage_bucket: string
+  count: number
+}
+
+export interface StatsRegionAgeMileage {
+  snapshot_date: string
+  region_code: string
+  granularity: Granularity
+  items: RegionAgeMileageCell[]
+}
+
+export interface RegionFuelMixItem {
+  fuel_category: string
+  count: number
+}
+
+export interface StatsRegionFuelMix {
+  snapshot_date: string
+  region_code: string
+  granularity: Granularity
+  items: RegionFuelMixItem[]
+}
+
+export interface RegionEvAdoptionItem {
+  year: number
+  ev_pct: number
+  ev_count: number
+  total: number
+}
+
+export interface StatsRegionEvAdoption {
+  snapshot_date: string
+  region_code: string
+  granularity: Granularity
+  items: RegionEvAdoptionItem[]
+}
+
+export interface RegionTopModelItem {
+  marke: string
+  komercinis_pav: string
+  count: number
+}
+
+export interface StatsRegionTopModels {
+  snapshot_date: string
+  region_code: string
+  granularity: Granularity
+  items: RegionTopModelItem[]
+}
+
+export interface StatsRegionAvgAge {
+  snapshot_date: string
+  region_code: string
+  region_name: string | null
+  granularity: Granularity
+  avg_age_years: number | null
+  count: number
+}
+
+export interface RegionOriginMixItem {
+  bucket: "Domestic" | "EU" | "Non-EU" | "Unknown"
+  count: number
+}
+
+export interface StatsRegionOriginMix {
+  snapshot_date: string
+  region_code: string
+  granularity: Granularity
+  items: RegionOriginMixItem[]
+}
+
+// -- The 6 factories --------------------------------------------------------
+
+function drillDownKey(aspect: string, code: string, granularity: Granularity): string[] {
+  return [...REGION_DRILL_DOWN_KEY, aspect, code, granularity] as unknown as string[]
+}
+
+export function regionAgeMileageQueryOptions(code: string | undefined, granularity: Granularity) {
+  const enabled = code !== undefined
+  const safeCode = code ?? "_no_region"
+  const url = `${URL_STATS_REGION_PREFIX}/${encodeURIComponent(safeCode)}/age-mileage`
+  return queryOptions<StatsRegionAgeMileage, Error>({
+    queryKey: drillDownKey("age-mileage", safeCode, granularity),
+    queryFn: () => fetchJson<StatsRegionAgeMileage>(url),
+    staleTime: 30_000,
+    retry: regionalRetry,
+    enabled,
+  })
+}
+
+export function regionFuelMixQueryOptions(code: string | undefined, granularity: Granularity) {
+  const enabled = code !== undefined
+  const safeCode = code ?? "_no_region"
+  const url = `${URL_STATS_REGION_PREFIX}/${encodeURIComponent(safeCode)}/fuel-mix`
+  return queryOptions<StatsRegionFuelMix, Error>({
+    queryKey: drillDownKey("fuel-mix", safeCode, granularity),
+    queryFn: () => fetchJson<StatsRegionFuelMix>(url),
+    staleTime: 30_000,
+    retry: regionalRetry,
+    enabled,
+  })
+}
+
+export function regionEvAdoptionQueryOptions(code: string | undefined, granularity: Granularity) {
+  const enabled = code !== undefined
+  const safeCode = code ?? "_no_region"
+  const url = `${URL_STATS_REGION_PREFIX}/${encodeURIComponent(safeCode)}/ev-adoption`
+  return queryOptions<StatsRegionEvAdoption, Error>({
+    queryKey: drillDownKey("ev-adoption", safeCode, granularity),
+    queryFn: () => fetchJson<StatsRegionEvAdoption>(url),
+    staleTime: 30_000,
+    retry: regionalRetry,
+    enabled,
+  })
+}
+
+export function regionTopModelsQueryOptions(code: string | undefined, granularity: Granularity) {
+  const enabled = code !== undefined
+  const safeCode = code ?? "_no_region"
+  const url = `${URL_STATS_REGION_PREFIX}/${encodeURIComponent(safeCode)}/top-models`
+  return queryOptions<StatsRegionTopModels, Error>({
+    queryKey: drillDownKey("top-models", safeCode, granularity),
+    queryFn: () => fetchJson<StatsRegionTopModels>(url),
+    staleTime: 30_000,
+    retry: regionalRetry,
+    enabled,
+  })
+}
+
+export function regionAvgAgeQueryOptions(code: string | undefined, granularity: Granularity) {
+  const enabled = code !== undefined
+  const safeCode = code ?? "_no_region"
+  const url = `${URL_STATS_REGION_PREFIX}/${encodeURIComponent(safeCode)}/avg-age`
+  return queryOptions<StatsRegionAvgAge, Error>({
+    queryKey: drillDownKey("avg-age", safeCode, granularity),
+    queryFn: () => fetchJson<StatsRegionAvgAge>(url),
+    staleTime: 30_000,
+    retry: regionalRetry,
+    enabled,
+  })
+}
+
+export function regionOriginMixQueryOptions(code: string | undefined, granularity: Granularity) {
+  const enabled = code !== undefined
+  const safeCode = code ?? "_no_region"
+  const url = `${URL_STATS_REGION_PREFIX}/${encodeURIComponent(safeCode)}/origin-mix`
+  return queryOptions<StatsRegionOriginMix, Error>({
+    queryKey: drillDownKey("origin-mix", safeCode, granularity),
+    queryFn: () => fetchJson<StatsRegionOriginMix>(url),
+    staleTime: 30_000,
+    retry: regionalRetry,
+    enabled,
+  })
+}
