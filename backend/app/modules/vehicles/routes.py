@@ -1440,6 +1440,7 @@ def _brand_model_filters_query(
     year_to: int | None = None,
     region: Annotated[list[str] | None, Query()] = None,
     fuel: Annotated[list[str] | None, Query()] = None,
+    fuel_category: Annotated[list[str] | None, Query()] = None,
     owner_type: Annotated[list[str] | None, Query()] = None,
     status: Annotated[str | None, Query()] = None,
     # polish-brand-model REQ-2 widening (additive, optional defaults).
@@ -1474,6 +1475,7 @@ def _brand_model_filters_query(
             year_to=year_to,
             region=region or [],
             fuel=fuel or [],
+            fuel_category=fuel_category or [],
             owner_type=owner_type or [],
             status=status,  # type: ignore[arg-type]
             include_unknown=include_unknown,

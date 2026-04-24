@@ -70,7 +70,13 @@ function specToBrandModelFilters(spec: FilterSpec): Partial<BrandModelFilters> {
   if (spec.marke?.in.length) out.brand = [...spec.marke.in]
   if (spec.komercinis_pav?.contains) out.model = [spec.komercinis_pav.contains]
   if (spec.apskritis_code?.in.length) out.region = [...spec.apskritis_code.in]
-  if (spec.fuel_category?.in.length) out.fuel = [...spec.fuel_category.in]
+  // Production-bug fix: ``FilterModal`` ships the 8 derived ``fuel_category``
+  // bucket codes (``diesel``, ``petrol``, ...). Route them to the new
+  // ``fuel_category`` axis (direct column on ``vehicle_snapshots``) — NOT
+  // the legacy ``fuel`` axis, which goes through the ``Degalai.code`` FK
+  // lookup whose values are RAW (``Dyzelinas`` / ``Benzinas``) and never
+  // match derived buckets.
+  if (spec.fuel_category?.in.length) out.fuel_category = [...spec.fuel_category.in]
   if (spec.kategorija_klase_code?.in.length) {
     out.kategorija_klase_code = [...spec.kategorija_klase_code.in]
   }
@@ -92,7 +98,7 @@ function brandModelFiltersToSpec(filters: BrandModelFilters): FilterSpec {
   const spec: FilterSpec = {}
   if (filters.brand?.length) spec.marke = { in: [...filters.brand] }
   if (filters.region?.length) spec.apskritis_code = { in: [...filters.region] }
-  if (filters.fuel?.length) spec.fuel_category = { in: [...filters.fuel] }
+  if (filters.fuel_category?.length) spec.fuel_category = { in: [...filters.fuel_category] }
   if (filters.kategorija_klase_code?.length) {
     spec.kategorija_klase_code = { in: [...filters.kategorija_klase_code] }
   }
@@ -128,6 +134,7 @@ export function BrandModelPage() {
     year_to: search.year_to,
     region: search.region,
     fuel: search.fuel,
+    fuel_category: search.fuel_category,
     owner_type: search.owner_type,
     status: search.status,
     include_unknown: search.include_unknown,
@@ -304,6 +311,7 @@ export function BrandModelPage() {
                   model: undefined,
                   region: undefined,
                   fuel: undefined,
+                  fuel_category: undefined,
                   kategorija_klase_code: undefined,
                   kilmes_salis: undefined,
                   gamybos_metai_gte: undefined,
@@ -333,6 +341,7 @@ export function BrandModelPage() {
               model: next.model ?? undefined,
               region: next.region ?? undefined,
               fuel: next.fuel ?? undefined,
+              fuel_category: next.fuel_category ?? undefined,
               kategorija_klase_code: next.kategorija_klase_code ?? undefined,
               kilmes_salis: next.kilmes_salis ?? undefined,
               gamybos_metai_gte: next.gamybos_metai_gte,

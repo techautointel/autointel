@@ -344,6 +344,34 @@ describe("multi-value query-string serialisation", () => {
     expect(calledUrl).toBe("/api/v1/vehicles/stats/by-year?year_from=2015")
   })
 
+  it("fuel_category serialises as repeated query keys (production-bug regression)", async () => {
+    // Production bug: FilterModal sent the 8 derived `fuel_category`
+    // bucket codes via the `fuel` axis, which on the backend hit a FK
+    // lookup against `Degalai.code` (raw values like `Dyzelinas`). The
+    // new `fuel_category` axis routes them to the direct column on
+    // `vehicle_snapshots.fuel_category` so the filter actually matches.
+    // This test pins the URL serialisation: derived buckets MUST go out
+    // as `?fuel_category=diesel`, NOT `?fuel=diesel`.
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify(sampleStatsTopBrands), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    )
+
+    const opts = dashboardStatsTopBrandsQueryOptions({ fuel_category: ["diesel", "petrol"] })
+    const fn = opts.queryFn as (...args: unknown[]) => Promise<unknown>
+    await fn({} as never)
+
+    const [calledUrl] = fetchSpy.mock.calls[0]
+    expect(calledUrl).toBe(
+      "/api/v1/vehicles/stats/top-brands?fuel_category=diesel&fuel_category=petrol",
+    )
+    // Belt-and-suspenders: the legacy `fuel` axis must NOT appear (the
+    // bug's fingerprint).
+    expect(calledUrl as string).not.toMatch(/[?&]fuel=/)
+  })
+
   it("empty filters yield no query-string", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
       new Response(JSON.stringify(sampleStatsTopBrands), {

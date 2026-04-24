@@ -587,6 +587,21 @@ class BrandModelFilters(BaseModel):
     year_to: int | None = None
     region: list[str] = Field(default_factory=list, max_length=200)
     fuel: list[str] = Field(default_factory=list, max_length=200)
+    # ``fuel_category`` filters the existing ``VehicleSnapshot.fuel_category``
+    # column directly (the 8 derived buckets from
+    # ``fuel-category-derivation``: ``diesel``, ``petrol``, ``hybrid``,
+    # ``electric``, ``no_engine``, ``petrol_gas``, ``ice_unspecified``,
+    # ``unknown``). Distinct from the legacy ``fuel`` axis above, which
+    # filters via FK lookup against ``Degalai.code`` (raw values like
+    # ``Dyzelinas`` / ``Benzinas``). The frontend ``FilterModal`` ships
+    # the derived bucket codes via ``spec.fuel_category.in``, so they
+    # must hit a column whose values are also derived buckets — the
+    # ``Degalai`` FK lookup never matched and yielded empty result sets
+    # (production bug). Both axes coexist for backward-compat: legacy
+    # callers using ``?fuel=Dyzelinas`` keep their FK semantics; the
+    # FilterModal flow uses ``?fuel_category=diesel`` for direct-column
+    # semantics.
+    fuel_category: list[str] = Field(default_factory=list, max_length=200)
     owner_type: list[str] = Field(default_factory=list, max_length=200)
     status: Literal["T", "N"] | None = None
 
@@ -637,6 +652,7 @@ class BrandModelFilters(BaseModel):
             or self.year_to is not None
             or bool(self.region)
             or bool(self.fuel)
+            or bool(self.fuel_category)
             or bool(self.owner_type)
             or self.status is not None
             or self.include_unknown  # explicit ON is a user choice
@@ -728,6 +744,13 @@ def _apply_brand_model_filters(
     # polish-brand-model REQ-2 additive axes.
     if filters.kilmes_salis:
         predicates.append(VehicleSnapshot.kilmes_salis.in_(filters.kilmes_salis))
+
+    # Direct-column ``fuel_category`` predicate (FilterModal-driven path).
+    # The 8 derived bucket codes from ``fuel-category-derivation`` live on
+    # ``VehicleSnapshot.fuel_category`` directly (no lookup table) — see the
+    # field-doc on ``BrandModelFilters.fuel_category`` for the rationale.
+    if filters.fuel_category:
+        predicates.append(VehicleSnapshot.fuel_category.in_(filters.fuel_category))
 
     if filters.gamybos_metai_gte is not None:
         predicates.append(VehicleSnapshot.gamybos_metai >= filters.gamybos_metai_gte)

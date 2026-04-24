@@ -60,7 +60,7 @@ export interface BrandModelSearch extends BrandModelFilters {
 // and an array for repeated keys; the hook's contract is "always array").
 // ---------------------------------------------------------------------------
 
-const LIST_AXES = ["brand", "model", "region", "fuel", "owner_type"] as const
+const LIST_AXES = ["brand", "model", "region", "fuel", "fuel_category", "owner_type"] as const
 const NUMERIC_AXES = ["year_from", "year_to"] as const
 const STRING_AXES = ["snapshot_date"] as const
 const STATUS_VALUES = ["T", "N"] as const

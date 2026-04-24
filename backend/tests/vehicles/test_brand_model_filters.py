@@ -360,6 +360,25 @@ def test_apply_filters_fuel_emits_degalai_fk_predicate() -> None:
     assert "'Dyzelinas'" in sql
 
 
+def test_apply_filters_fuel_category_emits_direct_column_predicate() -> None:
+    """Production bug regression: ``fuel_category`` (the FilterModal-driven
+    axis carrying the 8 derived buckets from ``fuel-category-derivation``)
+    MUST hit ``vehicle_snapshots.fuel_category`` directly — NOT the FK
+    lookup against ``Degalai.code``. The legacy ``fuel`` axis (above) keeps
+    its FK semantics so existing ``?fuel=Dyzelinas`` URLs still work."""
+
+    spec = BrandModelFilters(fuel_category=["diesel"])
+    stmt = _apply_brand_model_filters(sa.select(VehicleSnapshot), spec)
+
+    sql = _compile_sql(stmt)
+    assert "vehicle_snapshots.fuel_category IN ('diesel')" in sql
+    # Critical: the FK lookup table is NOT referenced by the predicate
+    # (otherwise we would re-introduce the bug — derived bucket codes
+    # never match raw ``Degalai.code`` values).
+    fuel_cat_clause = sql.split("vehicle_snapshots.fuel_category")[1]
+    assert "degalai" not in fuel_cat_clause.lower()
+
+
 def test_apply_filters_owner_type_emits_vald_tipas_fk_predicate() -> None:
     """``owner_type`` projects to a ``vald_tipas`` lookup predicate."""
 

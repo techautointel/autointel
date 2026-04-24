@@ -63,6 +63,15 @@ export interface BrandModelFilters {
   year_to?: number
   region?: string[]
   fuel?: string[]
+  /**
+   * Direct-column filter against `VehicleSnapshot.fuel_category` — the 8
+   * derived buckets from `fuel-category-derivation` (`diesel`, `petrol`,
+   * `hybrid`, `electric`, `no_engine`, `petrol_gas`, `ice_unspecified`,
+   * `unknown`). Distinct from `fuel` above (legacy FK axis against
+   * `Degalai.code`). The `FilterModal` flow uses this axis so derived
+   * bucket codes hit a column that actually carries them.
+   */
+  fuel_category?: string[]
   owner_type?: string[]
   /** Single-valued literal: "T" (active) or "N" (deregistered). */
   status?: "T" | "N"
@@ -250,6 +259,7 @@ const LIST_AXES = [
   "model",
   "region",
   "fuel",
+  "fuel_category",
   "owner_type",
   "kategorija_klase_code",
   "kilmes_salis",
