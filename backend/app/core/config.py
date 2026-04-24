@@ -201,6 +201,13 @@ class Settings(BaseSettings):
     VERTEX_AI_PROJECT_ID: str | None = None
     VERTEX_AI_LOCATION: str = "europe-west4"
 
+    # --- Parts Phase 2 Gemini lookup (ai-1-parts-demand-gemini-lookup) ----
+    # REQ-6: hard per-invocation budget cap on the ``parts schedule-warm``
+    # CLI. Default 500 lookups (one ``(marke, komercinis_pav, year_band)``
+    # candidate consumes 2 lookups — temp 0.0 + 0.4). Non-secret,
+    # env-readable per ADR-0016. Lower the value in CI to fail fast.
+    PARTS_GEMINI_LOOKUP_CEILING: int = 500
+
     @computed_field  # type: ignore[prop-decorator]
     @property
     def all_cors_origins(self) -> list[str]:

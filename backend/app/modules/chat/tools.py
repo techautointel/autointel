@@ -2450,10 +2450,20 @@ def build_tools() -> list[Tool[ChatToolDeps]]:
     NOT pass explicit ``name=`` / ``description=`` overrides so the
     docstring stays the single source of truth.
 
-    Returns 14 tools after T06 (10 narrow + ``get_count`` +
-    ``get_top_by_metric`` + ``get_time_series`` + ``get_distribution``).
-    Final v1 count.
+    Returns 15 tools after the AI-1 Phase 2 Gemini lookup landed (10
+    narrow + ``get_count`` + ``get_top_by_metric`` + ``get_time_series``
+    + ``get_distribution`` + ``lookup_service_schedule``). The
+    Phase 2 ``lookup_service_schedule`` tool is callable from the chat
+    agent but does NOT persist rows to ``service_schedule`` — DB
+    upserts happen exclusively from the CLI warm loop per ADR-0029
+    Pinned Decision #7.
     """
+    # Lazy-imported here so the chat tools module retains its narrow
+    # import surface (the parts module is otherwise unrelated to
+    # ``chat.tools``). Importing at function-call time also keeps the
+    # chat module out of the ``upsert_service_schedule_rows`` import
+    # graph entirely (verified by a unit test in the parts module).
+    from app.modules.parts.gemini_lookup import lookup_service_schedule
 
     return [
         Tool(get_total),
@@ -2470,6 +2480,7 @@ def build_tools() -> list[Tool[ChatToolDeps]]:
         Tool(get_top_by_metric),
         Tool(get_time_series),
         Tool(get_distribution),
+        Tool(lookup_service_schedule),
     ]
 
 

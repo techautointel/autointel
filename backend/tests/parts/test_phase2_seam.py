@@ -14,6 +14,12 @@ Phase 1 must NEVER write rows with ``source != 'manual'`` into
 
 Any other appearance of the forbidden literals — e.g. as a value
 inside a row-dict at INSERT time — fails the test.
+
+Phase 2 exemption: ``gemini_lookup.py`` and ``cli.py`` are the
+explicitly-planned Phase 2 production modules that DO write
+``source='gemini'`` rows per the
+``ai-1-parts-demand-gemini-lookup`` spec. They are excluded from
+this scan; the rest of the parts module surface is still guarded.
 """
 
 from __future__ import annotations
@@ -23,11 +29,20 @@ from pathlib import Path
 
 FORBIDDEN_LITERALS = frozenset({"gemini", "manual_override"})
 
+# Phase 2 production files that legitimately write ``source='gemini'``.
+# Excluded from this Phase-1 seam scan per the
+# ``ai-1-parts-demand-gemini-lookup`` spec.
+_PHASE2_FILES = frozenset({"gemini_lookup.py", "cli.py"})
+
 
 def _parts_production_files() -> list[Path]:
     parts_dir = Path(__file__).resolve().parents[2] / "app" / "modules" / "parts"
     assert parts_dir.is_dir(), f"parts module dir not found: {parts_dir}"
-    return sorted(p for p in parts_dir.rglob("*.py") if "__pycache__" not in str(p))
+    return sorted(
+        p
+        for p in parts_dir.rglob("*.py")
+        if "__pycache__" not in str(p) and p.name not in _PHASE2_FILES
+    )
 
 
 def _docstring_node_ids(tree: ast.AST) -> set[int]:
