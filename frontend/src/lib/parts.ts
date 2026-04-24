@@ -58,8 +58,19 @@ export interface DemandRow {
   projected_12mo: number
   mean_age_years: number | null
   mean_mileage_km: number | null
+  // Legacy ±15% bands kept for backward-compat with Phase 1 / Phase 2
+  // historical rows. Phase 3+ snapshots populate the per-window CI
+  // columns below — UI prefers those when present (REQ-7).
   confidence_lower: number
   confidence_upper: number
+  // Phase 3 (REQ-4): per-window 80% confidence intervals from cohort
+  // p10 / p90 annual km. NULL on Phase 1 / Phase 2 historical rows.
+  projected_3mo_lower: number | null
+  projected_3mo_upper: number | null
+  projected_6mo_lower: number | null
+  projected_6mo_upper: number | null
+  projected_12mo_lower: number | null
+  projected_12mo_upper: number | null
 }
 
 interface DemandResponse {

@@ -197,6 +197,16 @@ class PartsDemandEstimate(Base):
     mean_mileage_km: Mapped[float | None] = mapped_column(Float, nullable=True)
     confidence_lower: Mapped[int] = mapped_column(Integer, nullable=False)
     confidence_upper: Mapped[int] = mapped_column(Integer, nullable=False)
+    # Phase 3 (REQ-4): per-window 80% confidence-interval columns derived from
+    # the cohort's 10th / 90th percentile annual km rate. All six are nullable
+    # Integer; Phase 1 / Phase 2 rows ship with NULL because no retroactive
+    # recompute is performed (spec § Pre-resolved decisions #6).
+    projected_3mo_lower: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    projected_3mo_upper: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    projected_6mo_lower: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    projected_6mo_upper: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    projected_12mo_lower: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    projected_12mo_upper: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     __table_args__ = (
         PrimaryKeyConstraint(

@@ -2,12 +2,15 @@
 //
 // Aggregates `parts_demand_estimate` rows client-side by `part_id`,
 // sums the chosen `projected_*` column, sorts desc, takes top 15.
-// Each bar shows the eligible_now value plus an overlay representing
-// the [confidence_lower, confidence_upper] range — Phase 1's bands
-// are placeholder ±15% per spec § Pre-resolved decisions #5.
+// Each bar shows the projected value for the active window plus an
+// overlay representing the per-window 80% CI band
+// `[projected_*_lower, projected_*_upper]` (Phase 3 — ADR-0029,
+// spec REQ-7 of `ai-1-parts-demand-projection`).
 //
-// Tooltip text "preliminary estimate — full forecasting in Phase 3"
-// per REQ-12 acceptance.
+// Backward-compat: when the Phase 3 columns are NULL (legacy Phase 1
+// / Phase 2 rows), we fall back to the legacy ±15%
+// `confidence_lower / confidence_upper` bands. New Phase 3 snapshots
+// populate the per-window columns and the UI uses those verbatim.
 
 import { Card, Text } from "@chakra-ui/react"
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
@@ -22,7 +25,11 @@ const AXIS_TICK_FILL = system.token.var("colors.ui.text.secondary")
 const numberFormatter = new Intl.NumberFormat("en-US")
 
 export const TOP15_BAR_TITLE = "Top 15 parts by demand"
-export const TOP15_BAR_TOOLTIP_NOTE = "preliminary estimate — full forecasting in Phase 3"
+// Tooltip note — Phase 3 (ADR-0029) ships real cohort-driven
+// forecasts, so the "preliminary estimate" caveat is replaced by
+// the 80% CI label that callers can verify by inspecting the
+// `projected_*_lower / _upper` columns.
+export const TOP15_BAR_TOOLTIP_NOTE = "80% confidence interval from cohort percentiles"
 
 export type ForecastWindow = "3mo" | "6mo" | "12mo"
 
@@ -45,23 +52,52 @@ function pickProjected(row: DemandRow, window: ForecastWindow): number {
   return row.projected_12mo
 }
 
+/**
+ * Select the per-window CI band for the active forecast window.
+ *
+ * Phase 3 (REQ-7) — prefer the per-window `projected_*_lower / _upper`
+ * columns. Phase 1 / Phase 2 historical rows have those columns set to
+ * NULL; in that case we fall back to the legacy ±15%
+ * `confidence_lower / confidence_upper` placeholder so the UI renders
+ * something meaningful for older snapshots.
+ */
+function pickConfidenceBand(
+  row: DemandRow,
+  window: ForecastWindow,
+): { lower: number; upper: number } {
+  if (window === "3mo") {
+    if (row.projected_3mo_lower !== null && row.projected_3mo_upper !== null) {
+      return { lower: row.projected_3mo_lower, upper: row.projected_3mo_upper }
+    }
+  } else if (window === "6mo") {
+    if (row.projected_6mo_lower !== null && row.projected_6mo_upper !== null) {
+      return { lower: row.projected_6mo_lower, upper: row.projected_6mo_upper }
+    }
+  } else if (row.projected_12mo_lower !== null && row.projected_12mo_upper !== null) {
+    return { lower: row.projected_12mo_lower, upper: row.projected_12mo_upper }
+  }
+  // Legacy fallback for Phase 1 / Phase 2 rows.
+  return { lower: row.confidence_lower, upper: row.confidence_upper }
+}
+
 function aggregate(rows: DemandRow[], window: ForecastWindow): AggregatedRow[] {
   const byPart = new Map<number, AggregatedRow>()
   for (const row of rows) {
     const existing = byPart.get(row.part_id)
     const value = pickProjected(row, window)
+    const band = pickConfidenceBand(row, window)
     if (existing === undefined) {
       byPart.set(row.part_id, {
         part_id: row.part_id,
         name_en: row.name_en,
         value,
-        lower: row.confidence_lower,
-        upper: row.confidence_upper,
+        lower: band.lower,
+        upper: band.upper,
       })
     } else {
       existing.value += value
-      existing.lower += row.confidence_lower
-      existing.upper += row.confidence_upper
+      existing.lower += band.lower
+      existing.upper += band.upper
     }
   }
   return Array.from(byPart.values())

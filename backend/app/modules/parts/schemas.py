@@ -81,6 +81,14 @@ class DemandRow(BaseModel):
     mean_mileage_km: float | None
     confidence_lower: int
     confidence_upper: int
+    # Phase 3 (REQ-4): per-window 80% confidence intervals from cohort
+    # p10 / p90 annual km. NULL for Phase 1 / Phase 2 historical rows.
+    projected_3mo_lower: int | None = None
+    projected_3mo_upper: int | None = None
+    projected_6mo_lower: int | None = None
+    projected_6mo_upper: int | None = None
+    projected_12mo_lower: int | None = None
+    projected_12mo_upper: int | None = None
 
 
 class DemandResponse(BaseModel):

@@ -23,6 +23,12 @@ function row(brand: string, partId: number, partName: string, eligible: number):
     mean_mileage_km: 200_000,
     confidence_lower: Math.floor(eligible * 0.85),
     confidence_upper: Math.ceil(eligible * 1.15),
+    projected_3mo_lower: null,
+    projected_3mo_upper: null,
+    projected_6mo_lower: null,
+    projected_6mo_upper: null,
+    projected_12mo_lower: null,
+    projected_12mo_upper: null,
   }
 }
 
