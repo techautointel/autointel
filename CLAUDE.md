@@ -20,6 +20,7 @@ Lithuanian transport-sector open-data analytics platform. Spec-driven, agent-imp
 - **Infrastructure-as-Code**: Terraform (GCS remote state, per-service modules; see ADR-0015)
 - **Secrets**: GCP Secret Manager for runtime; `.env` for local dev only (see ADR-0016)
 - **AI**: Pydantic AI agent + Vertex AI Gemini Pro via google-cloud-aiplatform; ADC auth locally; NDJSON streaming for chat (see ADR-0024)
+- **AI parts-demand pattern**: LLM-as-knowledge-base + deterministic projection — Gemini supplies cached `(marke, model, 5-yr-band) → service-schedule` knowledge via structured function calling, demand counts are computed deterministically in SQL against a Celery-refreshed `parts_demand_estimate` materialization (3/6/12-month windows pre-columned), confidence bands from multi-temperature ensembling. **The LLM is never on the dashboard render path and never produces numbers.** See ADR-0029.
 
 ## Authoritative docs
 

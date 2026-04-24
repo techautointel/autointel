@@ -149,6 +149,10 @@ def test_req3_no_module_is_mounted_under_more_than_one_prefix() -> None:
     Widened per ai-fleet-chat T04: ``/api/v1/chat`` is a legitimate
     additional prefix for the new ``chat`` bounded context (REQ-1
     streaming chat endpoint, ADR-0024).
+
+    Widened per ai-1-parts-demand-foundation T07: ``/api/v1/parts`` is a
+    legitimate additional prefix for the new ``parts`` bounded context
+    (REQ-7..REQ-11 catalog + demand + summary endpoints, ADR-0029 Phase 1).
     """
     allowed_api_prefixes = EXPECTED_MODULE_PREFIXES | frozenset(
         {
@@ -157,6 +161,7 @@ def test_req3_no_module_is_mounted_under_more_than_one_prefix() -> None:
             "/api/v1/settings",
             "/api/v1/vehicles",
             "/api/v1/chat",
+            "/api/v1/parts",
         }
     )
     api_route_paths = [route.path for route in app.routes if isinstance(route, APIRoute)]

@@ -67,5 +67,6 @@ celery_app.autodiscover_tasks(
         "app.modules.ingestion",
         "app.modules.analytics",
         "app.modules.recommendations",
+        "app.modules.parts",
     ]
 )

@@ -127,6 +127,26 @@ async def _ingest_async(
                 verify=verify,
             )
 
+    # ai-1-parts-demand-foundation REQ-6: dispatch the parts-demand
+    # refresh task after the ingest completes successfully. Wrapped in a
+    # ``try/except Exception`` so a Redis broker outage cannot fail an
+    # otherwise-successful ingest — design.md "Risk: Celery hook attaches
+    # to a CLI-only ingest path today (no existing Celery chain to
+    # `link` to)". Lazy-imported so ``unittest.mock.patch`` can target
+    # the ``parts.tasks`` module directly.
+    try:
+        from app.modules.parts.tasks import refresh_parts_demand_estimate
+
+        refresh_parts_demand_estimate.delay(snapshot_date.isoformat())
+    except Exception as exc:  # pragma: no cover — defensive broker guard
+        import logging
+
+        logging.getLogger("vehicles.cli").warning(
+            "parts refresh dispatch failed (ingest succeeded; "
+            "materialization will run on the next ingest): %s",
+            exc,
+        )
+
 
 @app.command("ingest")
 def ingest(

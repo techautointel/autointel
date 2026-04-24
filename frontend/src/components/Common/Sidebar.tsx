@@ -10,6 +10,7 @@ import {
   FiHome,
   FiMap,
   FiSettings,
+  FiTool,
   FiTruck,
 } from "react-icons/fi"
 
@@ -38,6 +39,7 @@ const navItems: NavItem[] = [
   { label: "Age & Mileage", icon: FiClock, to: "/age-mileage" },
   { label: "Import Origins", icon: FiGlobe, to: "/import-origins" },
   { label: "Analytics", icon: FiBarChart2, to: "/analytics" },
+  { label: "Parts Forecast", icon: FiTool, to: "/parts-forecast" },
   { label: "Settings", icon: FiSettings, to: "/settings" },
 ]
 

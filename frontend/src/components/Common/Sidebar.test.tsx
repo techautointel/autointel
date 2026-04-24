@@ -101,6 +101,12 @@ function buildRouter({ initialPath }: { initialPath: string }) {
     path: "/fleet/explore",
     component: () => null,
   })
+  // ai-1-parts-demand-foundation T12 — Parts Forecast sidebar entry.
+  const partsForecastRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/parts-forecast",
+    component: () => null,
+  })
 
   const routeTree = rootRoute.addChildren([
     indexRoute,
@@ -112,6 +118,7 @@ function buildRouter({ initialPath }: { initialPath: string }) {
     analyticsRoute,
     settingsRoute,
     fleetExploreRoute,
+    partsForecastRoute,
   ])
 
   const queryClient = new QueryClient({
@@ -257,7 +264,9 @@ describe("Sidebar — Fuel & Emissions dashboard entry (dashboard-fuel-emissions
 
     // Post-cleanup-pass nav order: every legacy placeholder route
     // (`/origins`, `/age`, `/brands`, `/regions`) has been deleted, and the
-    // sidebar carries exactly ONE entry per dashboard. 9 rows total.
+    // sidebar carries exactly ONE entry per dashboard. 10 rows total
+    // (ai-1-parts-demand-foundation T12 inserted "Parts Forecast" between
+    // "Analytics" and "Settings").
     const expected: ReadonlyArray<readonly [string, string]> = [
       ["Fleet Overview", "/"],
       ["Fleet Database", "/fleet/explore"],
@@ -267,6 +276,7 @@ describe("Sidebar — Fuel & Emissions dashboard entry (dashboard-fuel-emissions
       ["Age & Mileage", "/age-mileage"],
       ["Import Origins", "/import-origins"],
       ["Analytics", "/analytics"],
+      ["Parts Forecast", "/parts-forecast"],
       ["Settings", "/settings"],
     ]
 
@@ -500,6 +510,58 @@ describe("Sidebar — Import Origins dashboard entry (dashboard-import-origins T
     const { container } = renderWithProviders(<RouterProvider router={router} />, { queryClient })
     await screen.findByRole("link", { name: "Import Origins", ...ROLE_OPTS })
     expect(container.querySelector('a[href="/origins"]')).toBeNull()
+  })
+})
+
+describe("Sidebar — Parts Forecast entry (ai-1-parts-demand-foundation T12 / REQ-14)", () => {
+  it("renders a 'Parts Forecast' link whose href resolves to /parts-forecast", async () => {
+    const { router, queryClient } = buildRouter({ initialPath: "/" })
+    renderWithProviders(<RouterProvider router={router} />, { queryClient })
+
+    const link = await screen.findByRole("link", {
+      name: "Parts Forecast",
+      ...ROLE_OPTS,
+    })
+    expect(link).toBeInTheDocument()
+    expect(link.getAttribute("href")).toBe("/parts-forecast")
+  })
+
+  it("places the Parts Forecast entry between Analytics and Settings", async () => {
+    const { router, queryClient } = buildRouter({ initialPath: "/" })
+    renderWithProviders(<RouterProvider router={router} />, { queryClient })
+
+    await screen.findByRole("link", { name: "Parts Forecast", ...ROLE_OPTS })
+
+    const allLinks = screen.getAllByRole("link", ROLE_OPTS)
+    const hrefs = allLinks.map((l) => l.getAttribute("href"))
+    const analyticsIdx = hrefs.indexOf("/analytics")
+    expect(analyticsIdx).toBeGreaterThanOrEqual(0)
+    expect(hrefs[analyticsIdx + 1]).toBe("/parts-forecast")
+    expect(hrefs[analyticsIdx + 2]).toBe("/settings")
+  })
+
+  it("renders the Parts Forecast entry with active styling on the route", async () => {
+    const { router, queryClient } = buildRouter({ initialPath: "/parts-forecast" })
+    renderWithProviders(<RouterProvider router={router} />, { queryClient })
+
+    const link = await screen.findByRole("link", {
+      name: "Parts Forecast",
+      ...ROLE_OPTS,
+    })
+    const innerFlex = link.firstElementChild as HTMLElement | null
+    expect(innerFlex).not.toBeNull()
+    expect(innerFlex).toHaveStyle({
+      fontWeight: "var(--chakra-font-weights-semibold)",
+    })
+  })
+
+  it("imports the FiTool icon (source-level grep)", async () => {
+    const fs = await import("node:fs/promises")
+    const path = await import("node:path")
+    const url = await import("node:url")
+    const here = path.dirname(url.fileURLToPath(import.meta.url))
+    const src = await fs.readFile(path.join(here, "Sidebar.tsx"), "utf8")
+    expect(src).toMatch(/FiTool/)
   })
 })
 

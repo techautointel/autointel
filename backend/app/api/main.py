@@ -6,6 +6,7 @@ from app.modules.auth.routes import router as auth_router
 from app.modules.auth.routes import users_router
 from app.modules.chat.routes import router as chat_router
 from app.modules.ingestion.routes import router as ingestion_router
+from app.modules.parts.routes import router as parts_router
 from app.modules.recommendations.routes import router as recommendations_router
 from app.modules.settings.routes import router as settings_router
 from app.modules.vehicles.routes import router as vehicles_router
@@ -15,6 +16,7 @@ api_router.include_router(health.router, prefix="/utils")
 api_router.include_router(observability.router, prefix="/utils")
 api_router.include_router(ingestion_router)
 api_router.include_router(analytics_router)
+api_router.include_router(parts_router)
 api_router.include_router(recommendations_router)
 api_router.include_router(settings_router)
 api_router.include_router(vehicles_router)
