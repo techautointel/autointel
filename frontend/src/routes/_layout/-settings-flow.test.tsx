@@ -253,13 +253,11 @@ describe("REQ-7 + REQ-9: authenticated visit to /settings", () => {
     const router = buildRouter({ initialPath: "/settings", queryClient })
     renderWithProviders(<RouterProvider router={router} />, { queryClient })
 
-    // REQ-7: heading + literal placeholder render after the query resolves.
+    // REQ-7: heading + change-password card render after the query resolves.
     expect(
       await screen.findByRole("heading", { name: "Settings" }, { timeout: 3000 }),
     ).toBeInTheDocument()
-    expect(
-      await screen.findByText("Settings will appear here as features are added."),
-    ).toBeInTheDocument()
+    expect(await screen.findByRole("heading", { name: "Change password" })).toBeInTheDocument()
 
     // REQ-7: exactly one GET /api/v1/settings/me fired.
     const settingsCalls = fetchCalls.filter((c) => c.url.endsWith("/api/v1/settings/me"))

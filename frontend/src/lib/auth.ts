@@ -9,9 +9,10 @@
 // `fetch` here when "the generated client cannot represent it ergonomically".
 //
 // Scope of the carve-out: only `/api/v1/auth/login`, `/api/v1/auth/logout`,
-// and `/api/v1/users/me`. All other endpoints continue to use the generated
-// client. If a future regen emits `URLSearchParams` for urlencoded forms,
-// delete `login()` here and switch to the generated `AuthService` method.
+// `/api/v1/users/me` (GET + PATCH for password change). All other endpoints
+// continue to use the generated client. If a future regen emits
+// `URLSearchParams` for urlencoded forms, delete `login()` here and switch to
+// the generated `AuthService` method.
 // See `docs/specs/auth-1-frontend-login/design.md` (Risks) for context.
 
 import { queryOptions } from "@tanstack/react-query"
@@ -53,6 +54,14 @@ export class AuthNetworkError extends Error {
   constructor(message = "Network error.") {
     super(message)
     this.name = "AuthNetworkError"
+  }
+}
+
+export class AuthInvalidPasswordError extends Error {
+  readonly status = 400
+  constructor(public readonly reason: string | null = null) {
+    super(reason ?? "Invalid password.")
+    this.name = "AuthInvalidPasswordError"
   }
 }
 
@@ -131,6 +140,46 @@ export async function fetchCurrentUser(): Promise<CurrentUser> {
   if (response.status === 401) throw new AuthUnauthorizedError()
 
   throw new Error(`Unexpected /users/me response status: ${response.status}`)
+}
+
+export async function changePassword(newPassword: string): Promise<void> {
+  let response: Response
+  try {
+    response = await fetch("/api/v1/users/me", {
+      method: "PATCH",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify({ password: newPassword }),
+    })
+  } catch (cause) {
+    throw new AuthNetworkError(cause instanceof Error ? cause.message : "Network error.")
+  }
+
+  if (response.status === 200) return
+  if (response.status === 401) throw new AuthUnauthorizedError()
+  if (response.status === 400) {
+    let reason: string | null = null
+    try {
+      const detail = (await response.json()) as { detail?: unknown }
+      if (typeof detail.detail === "string") reason = detail.detail
+      else if (
+        detail.detail !== null &&
+        typeof detail.detail === "object" &&
+        "reason" in (detail.detail as Record<string, unknown>)
+      ) {
+        const r = (detail.detail as Record<string, unknown>).reason
+        if (typeof r === "string") reason = r
+      }
+    } catch {
+      // body not JSON — fall through with reason = null
+    }
+    throw new AuthInvalidPasswordError(reason)
+  }
+
+  throw new Error(`Unexpected /users/me PATCH response status: ${response.status}`)
 }
 
 // Canonical react-query cache key for the signed-in user. Exported so route

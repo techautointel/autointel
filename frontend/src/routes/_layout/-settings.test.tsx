@@ -58,7 +58,7 @@ afterEach(() => {
 })
 
 describe("SettingsPage (/_layout/settings) — REQ-7", () => {
-  it("renders the heading 'Settings' and the literal placeholder paragraph after the query resolves", async () => {
+  it("renders the heading 'Settings' and the change-password card after the query resolves", async () => {
     const queryClient = makeClient()
     // Prime the currentUser cache so that, even though SettingsPage doesn't
     // use it directly, any incidental reads in render see an authed user.
@@ -66,14 +66,11 @@ describe("SettingsPage (/_layout/settings) — REQ-7", () => {
 
     renderWithProviders(<SettingsPage />, { queryClient })
 
-    // After the GET /api/v1/settings/me query resolves, the heading and the
-    // exact placeholder copy must be in the document. The placeholder string
-    // is asserted verbatim because spec REQ-7 acceptance and the T10
-    // integration test grep for it character-for-character.
     expect(await screen.findByRole("heading", { name: "Settings" })).toBeInTheDocument()
-    expect(
-      await screen.findByText("Settings will appear here as features are added."),
-    ).toBeInTheDocument()
+    expect(await screen.findByRole("heading", { name: "Change password" })).toBeInTheDocument()
+    expect(await screen.findByLabelText("New password")).toBeInTheDocument()
+    expect(await screen.findByLabelText("Confirm new password")).toBeInTheDocument()
+    expect(await screen.findByRole("button", { name: "Update password" })).toBeInTheDocument()
   })
 
   it("fires exactly one GET /api/v1/settings/me with credentials: include on mount", async () => {

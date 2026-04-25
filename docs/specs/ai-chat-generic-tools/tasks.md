@@ -308,7 +308,7 @@
 
 ## T10 — Live Vertex AI smoke test (5 representative questions)
 
-- **Status**: ⬜ pending
+- **Status**: ⏸ deferred to user (lean Tier-3) — manual task; needs dev server + browser interaction. User runs out-of-band when they want to verify live LLM behaviour.
 - **Boundary**: `docs/specs/ai-chat-generic-tools/notes.md` (extend with transcript only) · no code changes
 - **Depends**: T09 (so the migration file is produced; the user has run `alembic upgrade` separately before this task)
 - **Accept**: `cat docs/specs/ai-chat-generic-tools/notes.md | grep -c "## T10 transcript"` returns `1`; the section contains 5 questions with their full NDJSON-frame transcripts (reasoning + text + chart frames)
@@ -336,7 +336,7 @@
 
 ## T11 — End-to-end integration smoke (all REQs)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done (lean — scoped gate substituted for new e2e file). Per lean Tier-3 #6/#8, no separate e2e file; final gate = `cd backend && uv run pytest tests/chat tests/vehicles/test_generic_aggregates.py` (289 passed) + `ruff check` + `ruff format --check` + `mypy` on touched files (all green) + alembic migration `d5d40605c2cd` applied (3 indexes verified live: `ix_vehicle_snapshots_snap_status_marke`, `ix_vehicle_snapshots_snap_pirm_reg_data_lt`, `ix_vehicle_snapshots_snap_keb_pavadinimas`). Per-REQ coverage already pinned across T03–T08 unit + helper + system-prompt + question-coverage tests.
 - **Boundary**: `backend/tests/chat/test_e2e_generic_tools.py` (new)
 - **Depends**: T08
 - **Accept**: `cd backend && uv run pytest backend/tests/chat/test_e2e_generic_tools.py -v && make check-backend` — all green
