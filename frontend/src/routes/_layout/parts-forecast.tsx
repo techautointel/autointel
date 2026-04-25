@@ -24,7 +24,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { createFileRoute } from "@tanstack/react-router"
 import { useState } from "react"
 
-import { AiNarrativePlaceholder } from "@/components/Parts/AiNarrativePlaceholder"
+import { AiNarrativePanel } from "@/components/Parts/AiNarrativePanel"
 import { BrandPartHeatmap } from "@/components/Parts/BrandPartHeatmap"
 import { ForecastWindowToggle } from "@/components/Parts/ForecastWindowToggle"
 import { PartsKpiTiles } from "@/components/Parts/PartsKpiTiles"
@@ -138,7 +138,7 @@ export function PartsForecastPage() {
         <Top15PartsBarChart rows={demand.items} window={window} />
         <PartsRegionalMap rows={demand.items} />
         <BrandPartHeatmap rows={demand.items} />
-        <AiNarrativePlaceholder />
+        <AiNarrativePanel snapshotDate={summary.snapshot_date} />
       </VStack>
     )
   })()

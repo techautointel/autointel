@@ -224,6 +224,15 @@ describe("Parts Forecast route — populated branch", () => {
     mockUrl("/api/v1/vehicles/snapshots/latest", { status: 200, body: SNAPSHOT_PAYLOAD })
     mockUrl("/api/v1/parts/demand/summary", { status: 200, body: SUMMARY_PAYLOAD })
     mockUrl("/api/v1/parts/demand", { status: 200, body: DEMAND_PAYLOAD })
+    // Phase 4: the AI narrative panel fires its own fetch when the
+    // dashboard mounts. Provide a friendly-fallback (503) by default so
+    // the panel renders without needing a real Gemini fixture per test.
+    mockUrl("/api/v1/parts/narrative", {
+      status: 503,
+      body: {
+        detail: "AI narrative temporarily unavailable, dashboard data is still accurate",
+      },
+    })
   })
 
   it("renders the byte-exact header pattern when data is loaded", async () => {
@@ -233,7 +242,7 @@ describe("Parts Forecast route — populated branch", () => {
     })
   })
 
-  it("mounts all 5 widgets (KPI tiles, top-15 bars, regional map, heatmap, AI placeholder)", async () => {
+  it("mounts all 5 widgets (KPI tiles, top-15 bars, regional map, heatmap, AI panel)", async () => {
     mountRoute(makeClient())
     await waitFor(() => {
       expect(screen.getByTestId("kpi-total-fleet")).toBeInTheDocument()
@@ -241,7 +250,7 @@ describe("Parts Forecast route — populated branch", () => {
     expect(screen.getByTestId("widget-top15-parts")).toBeInTheDocument()
     expect(screen.getByTestId("widget-parts-regional-map")).toBeInTheDocument()
     expect(screen.getByTestId("widget-brand-part-heatmap")).toBeInTheDocument()
-    expect(screen.getByTestId("widget-ai-narrative-placeholder")).toBeInTheDocument()
+    expect(screen.getByTestId("widget-ai-narrative")).toBeInTheDocument()
   })
 
   it("supports the 3/6/12-month forecast-window toggle (REQ-13)", async () => {

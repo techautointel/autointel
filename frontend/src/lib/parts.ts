@@ -134,6 +134,31 @@ export interface DemandSummaryResponse {
   top_region: KpiTopRegion | null
 }
 
+// Phase 4 (ai-1-parts-demand-narrative): GET /api/v1/parts/narrative
+//
+// Mirrors the backend `PartsNarrativeResponse` Pydantic model. Three
+// paragraph strings + metadata + a `cache_hit` boolean the panel
+// surfaces subtly. The 503 friendly-fallback path raises
+// `PartsNarrativeUnavailableError` so the panel can render the
+// "narrative unavailable" copy without taking the rest of the
+// dashboard down.
+interface PartsNarrativeResponse {
+  snapshot_date: string
+  generated_at: string
+  top_demand_paragraph: string
+  anomalies_paragraph: string
+  recommendations_paragraph: string
+  model_id: string
+  cache_hit: boolean
+}
+
+export class PartsNarrativeUnavailableError extends Error {
+  constructor() {
+    super("AI narrative temporarily unavailable, dashboard data is still accurate")
+    this.name = "PartsNarrativeUnavailableError"
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Internal fetch helper — same shape as `lib/regional.ts`.
 // ---------------------------------------------------------------------------
@@ -159,6 +184,32 @@ async function fetchJson<T>(url: string): Promise<T> {
   throw new Error(`Unexpected ${url} GET response status: ${response.status}`)
 }
 
+// Variant of `fetchJson` that maps the narrative-specific 503 to the typed
+// `PartsNarrativeUnavailableError` so the panel can render its friendly
+// fallback copy. 404 still surfaces as `PartsEmptyError` (consistent with
+// the rest of the parts dashboard's empty-state copy).
+async function fetchNarrativeJson<T>(url: string): Promise<T> {
+  let response: Response
+  try {
+    response = await fetch(url, {
+      method: "GET",
+      credentials: "include",
+      headers: { Accept: "application/json" },
+    })
+  } catch (cause) {
+    throw new AuthNetworkError(cause instanceof Error ? cause.message : "Network error.")
+  }
+
+  if (response.status === 200) {
+    return (await response.json()) as T
+  }
+  if (response.status === 401) throw new AuthUnauthorizedError()
+  if (response.status === 404) throw new PartsEmptyError()
+  if (response.status === 503) throw new PartsNarrativeUnavailableError()
+
+  throw new Error(`Unexpected ${url} GET response status: ${response.status}`)
+}
+
 // ---------------------------------------------------------------------------
 // Endpoint URL constants — module-level so tests + factories agree.
 // ---------------------------------------------------------------------------
@@ -168,6 +219,7 @@ const URL_PARTS_DEMAND = "/api/v1/parts/demand"
 const URL_PARTS_TOP_BY_REGION = "/api/v1/parts/demand/top-by-region"
 const URL_PARTS_TOP_BY_BRAND = "/api/v1/parts/demand/top-by-brand"
 const URL_PARTS_SUMMARY = "/api/v1/parts/demand/summary"
+const URL_PARTS_NARRATIVE = "/api/v1/parts/narrative"
 
 /**
  * Prefix shared by every parts query. The route's Retry button can
@@ -179,6 +231,15 @@ export const partsQueryKeyPrefix = ["parts"] as const
 function partsRetry(failureCount: number, error: Error): boolean {
   if (error instanceof AuthUnauthorizedError) return false
   if (error instanceof PartsEmptyError) return false
+  return failureCount < 3
+}
+
+function narrativeRetry(failureCount: number, error: Error): boolean {
+  if (error instanceof AuthUnauthorizedError) return false
+  if (error instanceof PartsEmptyError) return false
+  // 503 friendly-fallback — we render the "unavailable" panel copy and
+  // let the user manually retry from the dashboard if they want.
+  if (error instanceof PartsNarrativeUnavailableError) return false
   return failureCount < 3
 }
 
@@ -310,5 +371,23 @@ export function demandSummaryQueryOptions(snapshot_date?: string) {
     queryFn: () => fetchJson<DemandSummaryResponse>(url),
     staleTime: 30_000,
     retry: partsRetry,
+  })
+}
+
+// Phase 4 — narrative query factory.
+//
+// staleTime mirrors the backend's 24h Redis TTL so react-query caches the
+// payload aggressively (the LLM call is expensive). The narrative is
+// keyed by snapshot_date only — frontend filter axes (region, brand)
+// don't fan into the query key yet (Wave 3 global-filters will revisit).
+export function partsNarrativeQueryOptions(snapshot_date?: string) {
+  const url = `${URL_PARTS_NARRATIVE}${buildQuery({ snapshot_date })}`
+  return queryOptions<PartsNarrativeResponse, Error>({
+    queryKey: [...partsQueryKeyPrefix, "narrative", snapshot_date ?? null] as unknown as string[],
+    queryFn: () => fetchNarrativeJson<PartsNarrativeResponse>(url),
+    // 24h staleTime matches the backend Redis TTL — the panel's data is
+    // only ever invalidated by the snapshot rolling forward.
+    staleTime: 24 * 60 * 60_000,
+    retry: narrativeRetry,
   })
 }

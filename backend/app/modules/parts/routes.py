@@ -1,12 +1,13 @@
-"""Parts bounded-context router (T07).
+"""Parts bounded-context router (T07 + Phase 4 narrative).
 
-Five endpoints under prefix ``/parts`` tag ``parts``:
+Six endpoints under prefix ``/parts`` tag ``parts``:
 
 - ``GET /catalog`` — REQ-7: 15-row parts catalog.
 - ``GET /demand`` — REQ-8: ``parts_demand_estimate`` rows (filterable).
 - ``GET /demand/top-by-region`` — REQ-9: top regions for a part.
 - ``GET /demand/top-by-brand`` — REQ-10: top brand+models for a part.
 - ``GET /demand/summary`` — REQ-11: KPI tile data.
+- ``GET /narrative`` — Phase 4: AI-generated 3-paragraph narrative.
 
 Snapshot defaulting follows the canonical
 :func:`app.modules.vehicles.services.resolve_snapshot_date` helper
@@ -21,41 +22,64 @@ routes here translate that to 404.
 The catalog endpoint is the lone exception — it's independent of any
 snapshot, so 200 with the 15-row payload is the only contract.
 
+Phase 4 narrative endpoint adds two NEW byte-exact contracts:
+
+- 404 on empty / unknown snapshot: ``{"detail": "no snapshots ingested yet"}``.
+- 503 on Gemini failure (auth, quota, deadline, internal): the response
+  body matches the constant :data:`_NARRATIVE_503_DETAIL` byte-for-byte.
+
 Auth: every route depends on ``current_active_user`` — same pattern
 the ``vehicles`` routes use.
 """
 
 from __future__ import annotations
 
+import logging
 from datetime import (
     date,  # noqa: TC003 — runtime-resolved by FastAPI for query coercion
 )
 from typing import TYPE_CHECKING
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from google.api_core import exceptions as google_exceptions
+from pydantic_ai.exceptions import (
+    ModelHTTPError,
+    UnexpectedModelBehavior,
+    UserError,
+)
 
 from app.core.db import get_db
+from app.core.redis import get_redis_cache
 from app.modules.auth.deps import current_active_user
+from app.modules.parts import narrative as parts_narrative
 from app.modules.parts import services as parts_services
 from app.modules.parts.schemas import (
     DemandResponse,
     DemandSummaryResponse,
     PartsCatalogResponse,
+    PartsNarrativeResponse,
     TopByBrandResponse,
     TopByRegionResponse,
 )
 from app.modules.vehicles import services as vehicles_services
 
 if TYPE_CHECKING:
+    import redis.asyncio
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from app.modules.auth.models import User
+
+
+logger = logging.getLogger(__name__)
 
 
 router = APIRouter(prefix="/parts", tags=["parts"])
 
 
 _EMPTY_404_DETAIL = "no snapshots ingested yet"
+_NARRATIVE_503_DETAIL = (
+    "AI narrative temporarily unavailable, dashboard data is still accurate"
+)
 
 
 @router.get("/catalog", response_model=PartsCatalogResponse)
@@ -186,3 +210,71 @@ async def get_demand_summary(
             status_code=status.HTTP_404_NOT_FOUND, detail=_EMPTY_404_DETAIL
         )
     return summary
+
+
+# ---------------------------------------------------------------------------
+# Phase 4: GET /api/v1/parts/narrative
+# ---------------------------------------------------------------------------
+
+
+@router.get("/narrative", response_model=PartsNarrativeResponse)
+async def get_narrative(
+    snapshot_date: date | None = None,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+    redis_client: redis.asyncio.Redis = Depends(get_redis_cache),
+) -> PartsNarrativeResponse:
+    """Phase 4 (REQ-1, REQ-6, REQ-7): Gemini-generated 3-paragraph dashboard narrative.
+
+    Snapshot resolution is the same canonical helper the other
+    endpoints use; on empty-state we return the byte-exact 404
+    ``{"detail": "no snapshots ingested yet"}``.
+
+    On any Gemini failure (Vertex AI auth, quota, deadline,
+    UnexpectedModelBehavior, or any unexpected exception during
+    ``agent.run``) we return a byte-exact 503 whose ``detail`` is the
+    module-level :data:`_NARRATIVE_503_DETAIL` constant. The dashboard's
+    deterministic widgets are unaffected — the frontend renders a
+    "narrative unavailable" card next to them.
+
+    The endpoint is cached per snapshot_date for 24h via Redis (REQ-5);
+    cache failures degrade gracefully to a fresh agent invocation.
+    """
+    resolved = await vehicles_services.resolve_snapshot_date(session, snapshot_date)
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=_EMPTY_404_DETAIL
+        )
+
+    # Belt-and-braces: even if a snapshot exists in ``import_log``, the
+    # narrative is meaningless without ``parts_demand_estimate`` rows.
+    # ``demand_summary`` returns ``None`` in that case.
+    summary = await parts_services.demand_summary(session, resolved)
+    if summary is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=_EMPTY_404_DETAIL
+        )
+
+    try:
+        return await parts_narrative.generate_parts_narrative(
+            session,
+            resolved,
+            redis_client=redis_client,
+        )
+    except (
+        google_exceptions.GoogleAPIError,
+        ModelHTTPError,
+        UnexpectedModelBehavior,
+        UserError,
+    ) as exc:
+        logger.warning("parts narrative gemini failure (%s): %s", type(exc).__name__, exc)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=_NARRATIVE_503_DETAIL,
+        ) from exc
+    except Exception as exc:
+        logger.exception("parts narrative unexpected failure")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=_NARRATIVE_503_DETAIL,
+        ) from exc

@@ -7,12 +7,22 @@ byte-identically.
 
 Closed-set fields use ``Literal[...]`` typing matching the
 application-layer whitelists declared in :mod:`app.modules.parts.models`.
+
+Phase 4 (``ai-1-parts-demand-narrative``) extends this module with
+``PartsNarrativeContext`` (the structured input the LLM receives — top
+parts, top regions, totals, anomalies) and ``PartsNarrativeResponse``
+(the 3-paragraph wire payload returned by ``GET /parts/narrative``).
+The agent's structured-output type — :class:`PartsNarrativeAgentOutput`
+— is the strict 3-paragraph subset; the route wraps the agent output
+with metadata (``snapshot_date``, ``generated_at``, ``model_id``,
+``cache_hit``) before returning it to the client.
 """
 
 from __future__ import annotations
 
 from datetime import (
     date,  # noqa: TC003 — runtime-resolved by Pydantic for date-string coercion
+    datetime,  # noqa: TC003 — runtime-resolved for Pydantic ISO-8601 coercion
 )
 from typing import Literal
 
@@ -203,6 +213,127 @@ class DemandSummaryResponse(BaseModel):
     top_region: KpiTopRegion | None
 
 
+# ---------------------------------------------------------------------------
+# Phase 4 (ai-1-parts-demand-narrative): GET /api/v1/parts/narrative
+# ---------------------------------------------------------------------------
+
+
+class PartsNarrativePartTotal(BaseModel):
+    """One ``(part_id, code, name_en, count)`` tuple in the narrative context.
+
+    Phase 4 (REQ-3): the agent receives a SUMMARY of the demand table —
+    NOT raw rows — so the prompt stays small and the LLM cannot peek at
+    individual ``(marke, komercinis_pav, region)`` granularity.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    part_id: int
+    code: str
+    name_en: str
+    count: int
+
+
+class PartsNarrativeRegionTotal(BaseModel):
+    """One ``(region_code, region_name, count)`` row for the narrative."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    region_code: str
+    region_name: str | None
+    count: int
+
+
+class PartsNarrativeAnomaly(BaseModel):
+    """One anomalous part — Phase 4 § Pinned decision #6.
+
+    A part qualifies as an anomaly if EITHER:
+
+    - its ``count`` exceeds 2x ``prev_count``; OR
+    - it appears for the first time (``prev_count`` is ``None``).
+
+    ``multiplier`` is ``count / prev_count`` for the 2x case; ``None``
+    for new-entry rows. The agent uses this field to decide which
+    anomalies are most newsworthy.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    part_id: int
+    code: str
+    name_en: str
+    count: int
+    prev_count: int | None
+    multiplier: float | None
+
+
+class PartsNarrativeTotals(BaseModel):
+    """Snapshot-level scalar totals fed to the narrative agent."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    total_fleet_count: int
+    total_vehicles_overdue: int
+
+
+class PartsNarrativeContext(BaseModel):
+    """Structured input the narrative agent receives.
+
+    Phase 4 (REQ-3): a deterministic SUMMARY of the demand table built by
+    :func:`app.modules.parts.narrative.build_narrative_context`. The agent
+    is instructed (via the system prompt) to PARAPHRASE this context — it
+    must NOT emit numbers; the dashboard's deterministic widgets own the
+    numeric truth (ADR-0029).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    snapshot_date: date
+    prev_snapshot_date: date | None
+    top_parts: list[PartsNarrativePartTotal]
+    top_regions: list[PartsNarrativeRegionTotal]
+    totals: PartsNarrativeTotals
+    prev_totals: PartsNarrativeTotals | None
+    anomalies: list[PartsNarrativeAnomaly]
+
+
+class PartsNarrativeAgentOutput(BaseModel):
+    """Strict 3-paragraph structured output type for the narrative agent.
+
+    Phase 4 (REQ-2): the Pydantic AI agent's ``output_type`` so Gemini's
+    structured-output machinery enforces the 3-paragraph contract at the
+    SDK boundary. The route then wraps this with metadata
+    (``snapshot_date``, ``generated_at``, ``model_id``, ``cache_hit``) to
+    build the wire :class:`PartsNarrativeResponse`.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    top_demand_paragraph: str
+    anomalies_paragraph: str
+    recommendations_paragraph: str
+
+
+class PartsNarrativeResponse(BaseModel):
+    """Wire payload returned by ``GET /api/v1/parts/narrative`` (Phase 4).
+
+    REQ-1: ``snapshot_date`` + ``generated_at`` + 3 paragraph strings +
+    ``model_id`` + ``cache_hit`` boolean. Mirrors the dashboard's
+    deterministic empty-state contract — the route returns 404 byte-exact
+    when no snapshot is available, 503 byte-exact when Gemini fails.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    snapshot_date: date
+    generated_at: datetime
+    top_demand_paragraph: str
+    anomalies_paragraph: str
+    recommendations_paragraph: str
+    model_id: str
+    cache_hit: bool
+
+
 __all__ = [
     "DemandResponse",
     "DemandRow",
@@ -211,6 +342,13 @@ __all__ = [
     "KpiTopRegion",
     "PartItem",
     "PartsCatalogResponse",
+    "PartsNarrativeAgentOutput",
+    "PartsNarrativeAnomaly",
+    "PartsNarrativeContext",
+    "PartsNarrativePartTotal",
+    "PartsNarrativeRegionTotal",
+    "PartsNarrativeResponse",
+    "PartsNarrativeTotals",
     "TopByBrandItem",
     "TopByBrandResponse",
     "TopByRegionItem",
