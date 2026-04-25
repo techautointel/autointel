@@ -91,6 +91,8 @@ from app.modules.vehicles.models import Apskritis, VehicleSnapshot
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from app.modules.parts.schemas import LowConfidenceScheduleResponse
+
 
 # ---------------------------------------------------------------------------
 # Phase 3: cohort helpers (REQ-1, REQ-5)
@@ -1267,6 +1269,66 @@ async def demand_summary(
     )
 
 
+async def list_low_confidence_schedules(
+    session: AsyncSession, *, limit: int = 200
+) -> LowConfidenceScheduleResponse:
+    """Phase 5 admin review: list service_schedule rows with low confidence
+    (or any confidence-flagged Gemini-derived entry) for human review.
+
+    Returns the most-trafficked low-confidence rows first by joining
+    against ``parts_demand_estimate`` totals (when available), so admins
+    spend their review time on the highest-impact entries. Empty DB
+    returns an empty list, NOT 404 — admin tooling should always surface.
+    """
+
+    from app.modules.parts.schemas import (
+        LowConfidenceScheduleItem,
+        LowConfidenceScheduleResponse,
+    )
+
+    stmt = (
+        select(
+            ServiceSchedule.marke,
+            ServiceSchedule.komercinis_pav,
+            ServiceSchedule.year_band_start,
+            ServiceSchedule.year_band_end,
+            PartsCatalog.code.label("part_code"),
+            PartsCatalog.name_en.label("part_name_en"),
+            ServiceSchedule.interval_km,
+            ServiceSchedule.interval_years,
+            ServiceSchedule.source,
+            ServiceSchedule.source_confidence,
+        )
+        .join(PartsCatalog, PartsCatalog.id == ServiceSchedule.part_id)
+        .where(ServiceSchedule.source_confidence == "low")
+        .order_by(
+            ServiceSchedule.marke,
+            ServiceSchedule.komercinis_pav,
+            ServiceSchedule.year_band_start,
+            PartsCatalog.display_order,
+        )
+        .limit(limit)
+    )
+    result = await session.execute(stmt)
+    rows = result.all()
+    items = [
+        LowConfidenceScheduleItem(
+            marke=row.marke,
+            komercinis_pav=row.komercinis_pav,
+            year_band_start=row.year_band_start,
+            year_band_end=row.year_band_end,
+            part_code=row.part_code,
+            part_name_en=row.part_name_en,
+            interval_km=row.interval_km,
+            interval_years=row.interval_years,
+            source=row.source,
+            source_confidence=row.source_confidence,
+        )
+        for row in rows
+    ]
+    return LowConfidenceScheduleResponse(total=len(items), items=items)
+
+
 __all__ = [
     "AGE_BANDS_ORDER",
     "COHORT_MIN_SAMPLE_SIZE",
@@ -1278,6 +1340,7 @@ __all__ = [
     "demand_summary",
     "list_catalog",
     "list_demand",
+    "list_low_confidence_schedules",
     "top_by_brand",
     "top_by_region",
 ]

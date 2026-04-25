@@ -25,6 +25,7 @@ import { createFileRoute } from "@tanstack/react-router"
 import { useState } from "react"
 
 import { AiNarrativePanel } from "@/components/Parts/AiNarrativePanel"
+import { AskAiButton } from "@/components/Parts/AskAiButton"
 import { BrandPartHeatmap } from "@/components/Parts/BrandPartHeatmap"
 import { ForecastWindowToggle } from "@/components/Parts/ForecastWindowToggle"
 import { PartsKpiTiles } from "@/components/Parts/PartsKpiTiles"
@@ -127,9 +128,12 @@ export function PartsForecastPage() {
 
     return (
       <VStack align="stretch" gap={6}>
-        <Heading as="h1" size="2xl" color="ui.text.primary">
-          {PARTS_FORECAST_HEADER(summary.snapshot_date)}
-        </Heading>
+        <HStack justify="space-between" align="center">
+          <Heading as="h1" size="2xl" color="ui.text.primary">
+            {PARTS_FORECAST_HEADER(summary.snapshot_date)}
+          </Heading>
+          <AskAiButton snapshotDate={summary.snapshot_date} />
+        </HStack>
         {/* KPI row — only multi-column section per ADR-0027 KPI exemption */}
         <PartsKpiTiles summary={summary} />
         {/* Forecast-window toggle */}

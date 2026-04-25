@@ -220,6 +220,7 @@ const URL_PARTS_TOP_BY_REGION = "/api/v1/parts/demand/top-by-region"
 const URL_PARTS_TOP_BY_BRAND = "/api/v1/parts/demand/top-by-brand"
 const URL_PARTS_SUMMARY = "/api/v1/parts/demand/summary"
 const URL_PARTS_NARRATIVE = "/api/v1/parts/narrative"
+const URL_PARTS_LOW_CONFIDENCE = "/api/v1/parts/admin/low-confidence-schedules"
 
 /**
  * Prefix shared by every parts query. The route's Retry button can
@@ -389,5 +390,34 @@ export function partsNarrativeQueryOptions(snapshot_date?: string) {
     // only ever invalidated by the snapshot rolling forward.
     staleTime: 24 * 60 * 60_000,
     retry: narrativeRetry,
+  })
+}
+
+// Phase 5 — admin: low-confidence service-schedule entries for review.
+interface LowConfidenceScheduleItem {
+  marke: string
+  komercinis_pav: string
+  year_band_start: number
+  year_band_end: number
+  part_code: string
+  part_name_en: string
+  interval_km: number | null
+  interval_years: number | null
+  source: "manual" | "gemini" | "manual_override"
+  source_confidence: "high" | "medium" | "low"
+}
+
+interface LowConfidenceScheduleResponse {
+  total: number
+  items: LowConfidenceScheduleItem[]
+}
+
+export function lowConfidenceSchedulesQueryOptions(limit = 200) {
+  const url = `${URL_PARTS_LOW_CONFIDENCE}${buildQuery({ limit })}`
+  return queryOptions<LowConfidenceScheduleResponse, Error>({
+    queryKey: [...partsQueryKeyPrefix, "admin", "low-confidence", limit] as unknown as string[],
+    queryFn: () => fetchJson<LowConfidenceScheduleResponse>(url),
+    staleTime: 60_000,
+    retry: partsRetry,
   })
 }

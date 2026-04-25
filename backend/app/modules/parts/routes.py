@@ -56,6 +56,7 @@ from app.modules.parts import services as parts_services
 from app.modules.parts.schemas import (
     DemandResponse,
     DemandSummaryResponse,
+    LowConfidenceScheduleResponse,
     PartsCatalogResponse,
     PartsNarrativeResponse,
     TopByBrandResponse,
@@ -278,3 +279,27 @@ async def get_narrative(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=_NARRATIVE_503_DETAIL,
         ) from exc
+
+
+# ---------------------------------------------------------------------------
+# Phase 5: GET /api/v1/parts/admin/low-confidence-schedules
+# ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/admin/low-confidence-schedules",
+    response_model=LowConfidenceScheduleResponse,
+)
+async def get_low_confidence_schedules(
+    limit: int = Query(200, ge=1, le=500),
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+) -> LowConfidenceScheduleResponse:
+    """Phase 5 admin review: list ``service_schedule`` rows whose
+    ``source_confidence='low'`` so admins can manually curate them.
+
+    Returns 200 with an empty list when no flagged rows exist (admin
+    tooling should always render, even on a clean install). Auth-gated
+    via the standard ``current_active_user`` dependency.
+    """
+    return await parts_services.list_low_confidence_schedules(session, limit=limit)

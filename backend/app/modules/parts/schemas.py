@@ -334,12 +334,40 @@ class PartsNarrativeResponse(BaseModel):
     cache_hit: bool
 
 
+class LowConfidenceScheduleItem(BaseModel):
+    """One service_schedule row flagged for admin review (Phase 5)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    marke: str
+    komercinis_pav: str
+    year_band_start: int
+    year_band_end: int
+    part_code: str
+    part_name_en: str
+    interval_km: int | None
+    interval_years: int | None
+    source: Literal["manual", "gemini", "manual_override"]
+    source_confidence: Literal["high", "medium", "low"]
+
+
+class LowConfidenceScheduleResponse(BaseModel):
+    """Wire payload for ``GET /api/v1/parts/admin/low-confidence-schedules``."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    total: int
+    items: list[LowConfidenceScheduleItem]
+
+
 __all__ = [
     "DemandResponse",
     "DemandRow",
     "DemandSummaryResponse",
     "KpiTopPart",
     "KpiTopRegion",
+    "LowConfidenceScheduleItem",
+    "LowConfidenceScheduleResponse",
     "PartItem",
     "PartsCatalogResponse",
     "PartsNarrativeAgentOutput",
