@@ -1,77 +1,139 @@
-# modules/cloud-run/main.tf
+# Cloud Run module — backend FastAPI service.
 #
-# Skeleton module - NO active resources yet. Real resource wiring lands
-# in a follow-up `cloud-run-bootstrap` spec; this file intentionally
-# contains only commented placeholders so `terraform validate` passes
-# while the infra graph (networking -> cloud-sql -> cloud-run) is
-# scaffolded.
-#
-# Planned resources (to be un-commented in the bootstrap spec):
-#
-# resource "google_cloud_run_v2_service" "backend" {
-#   project  = var.project_id
-#   location = var.region
-#   name     = "autointel-backend-${var.environment}"
-#
-#   template {
-#     service_account = google_service_account.run_sa.email
-#
-#     vpc_access {
-#       connector = var.vpc_connector_id
-#       egress    = "PRIVATE_RANGES_ONLY"
-#     }
-#
-#     volumes {
-#       name = "cloudsql"
-#       cloud_sql_instance {
-#         instances = [var.cloudsql_connection_name]
-#       }
-#     }
-#
-#     containers {
-#       image = var.image
-#
-#       # Plain env vars (non-secret) — map(string) input.
-#       dynamic "env" {
-#         for_each = var.env_vars
-#         content {
-#           name  = env.key
-#           value = env.value
-#         }
-#       }
-#
-#       # Secret env vars — map(string) of env-name -> secret id. Values
-#       # are projected from Secret Manager at runtime; NEVER stored in
-#       # Terraform state as plaintext (see ADR-0016).
-#       dynamic "env" {
-#         for_each = var.secret_refs
-#         content {
-#           name = env.key
-#           value_source {
-#             secret_key_ref {
-#               secret  = env.value
-#               version = "latest"
-#             }
-#           }
-#         }
-#       }
-#
-#       volume_mounts {
-#         name       = "cloudsql"
-#         mount_path = "/cloudsql"
-#       }
-#     }
-#   }
-# }
+# Resources:
+#   - google_service_account "backend" — runtime SA. Granted Secret Manager
+#     read by the secrets module, Vertex AI user for Gemini calls
+#     (ADR-0024 / ADR-0029), and Cloud SQL client.
+#   - google_cloud_run_v2_service "backend" — the FastAPI container.
+#     Listens on 8080 (matches backend/Dockerfile EXPOSE), reaches Cloud SQL
+#     and the worker-VM Redis through the Serverless VPC Access connector.
+#   - google_cloud_run_v2_service_iam_binding "public" — allUsers → invoker
+#     (the app handles auth at the application layer).
 
 locals {
-  # Placeholder to keep this file non-empty and self-documenting while
-  # the module is a skeleton. References the key inputs so readers can
-  # see the intended wiring at a glance.
-  service_name_planned       = "autointel-backend-${var.environment}"
-  image_planned              = var.image
-  env_vars_planned           = var.env_vars
-  secret_refs_planned        = var.secret_refs
-  vpc_connector_planned      = var.vpc_connector_id
-  cloudsql_connection_plan   = var.cloudsql_connection_name
+  service_name = "autointel-${var.environment}-backend"
+  sa_id        = "autointel-${var.environment}-backend"
+}
+
+resource "google_service_account" "backend" {
+  project      = var.project_id
+  account_id   = local.sa_id
+  display_name = "AutoIntel Cloud Run backend (${var.environment})"
+}
+
+resource "google_project_iam_member" "backend_aiplatform" {
+  project = var.project_id
+  role    = "roles/aiplatform.user"
+  member  = "serviceAccount:${google_service_account.backend.email}"
+}
+
+resource "google_project_iam_member" "backend_cloudsql" {
+  project = var.project_id
+  role    = "roles/cloudsql.client"
+  member  = "serviceAccount:${google_service_account.backend.email}"
+}
+
+resource "google_project_iam_member" "backend_logwriter" {
+  project = var.project_id
+  role    = "roles/logging.logWriter"
+  member  = "serviceAccount:${google_service_account.backend.email}"
+}
+
+resource "google_cloud_run_v2_service" "backend" {
+  project  = var.project_id
+  name     = local.service_name
+  location = var.region
+
+  ingress = "INGRESS_TRAFFIC_ALL"
+
+  template {
+    service_account                  = google_service_account.backend.email
+    timeout                          = "300s"
+    max_instance_request_concurrency = 80
+
+    scaling {
+      min_instance_count = 0
+      max_instance_count = 5
+    }
+
+    vpc_access {
+      connector = var.vpc_connector_id
+      egress    = "PRIVATE_RANGES_ONLY"
+    }
+
+    containers {
+      image = var.image
+
+      # Override CMD to use --workers 1 — Cloud Run scales horizontally,
+      # so multi-worker per container just multiplies memory cost.
+      args = ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080", "--workers", "1"]
+
+      ports {
+        container_port = 8080
+      }
+
+      resources {
+        limits = {
+          cpu    = "1"
+          memory = "2Gi"
+        }
+        cpu_idle = true
+      }
+
+      dynamic "env" {
+        for_each = var.env_vars
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
+
+      dynamic "env" {
+        for_each = var.secret_refs
+        content {
+          name = env.key
+          value_source {
+            secret_key_ref {
+              secret  = env.value
+              version = "latest"
+            }
+          }
+        }
+      }
+
+      startup_probe {
+        initial_delay_seconds = 10
+        timeout_seconds       = 5
+        period_seconds        = 10
+        failure_threshold     = 6
+        tcp_socket {
+          port = 8080
+        }
+      }
+
+      liveness_probe {
+        initial_delay_seconds = 30
+        timeout_seconds       = 5
+        period_seconds        = 30
+        failure_threshold     = 3
+        http_get {
+          path = "/api/v1/utils/health-check/"
+          port = 8080
+        }
+      }
+    }
+  }
+
+  traffic {
+    type    = "TRAFFIC_TARGET_ALLOCATION_TYPE_LATEST"
+    percent = 100
+  }
+}
+
+resource "google_cloud_run_v2_service_iam_binding" "public" {
+  project  = google_cloud_run_v2_service.backend.project
+  location = google_cloud_run_v2_service.backend.location
+  name     = google_cloud_run_v2_service.backend.name
+  role     = "roles/run.invoker"
+  members  = ["allUsers"]
 }

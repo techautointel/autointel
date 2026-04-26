@@ -1,0 +1,107 @@
+#!/bin/bash
+# AutoIntel worker VM bootstrap. Runs once on first boot.
+# Updates: see /var/log/autointel-startup.log on the VM.
+
+set -euo pipefail
+
+LOG=/var/log/autointel-startup.log
+exec > >(tee -a "$LOG") 2>&1
+
+echo "=== autointel worker bootstrap $(date -u) ==="
+
+PROJECT_ID="${project_id}"
+IMAGE="${image}"
+ENVIRONMENT="${environment}"
+REDIS_PASSWORD_SECRET="${redis_password_secret_id}"
+ARTIFACT_REGION="${artifact_region}"
+
+export DEBIAN_FRONTEND=noninteractive
+apt-get update
+apt-get install -y --no-install-recommends \
+  ca-certificates curl jq apt-transport-https gnupg
+
+# Install gcloud (for docker auth + secret reads).
+if ! command -v gcloud >/dev/null 2>&1; then
+  echo "deb [signed-by=/usr/share/keyrings/cloud.google.gpg] https://packages.cloud.google.com/apt cloud-sdk main" \
+    > /etc/apt/sources.list.d/google-cloud-sdk.list
+  curl -fsSL https://packages.cloud.google.com/apt/doc/apt-key.gpg \
+    | gpg --dearmor -o /usr/share/keyrings/cloud.google.gpg
+  apt-get update
+  apt-get install -y --no-install-recommends google-cloud-cli
+fi
+
+# Install Docker (Debian 12 official package).
+apt-get install -y --no-install-recommends docker.io
+systemctl enable --now docker
+
+# Configure Docker auth for Artifact Registry via gcloud helper.
+gcloud auth configure-docker "$${ARTIFACT_REGION}-docker.pkg.dev" --quiet
+
+# Pull the Redis password from Secret Manager (one-shot at boot).
+fetch_secret() {
+  local secret_id="$1"
+  gcloud secrets versions access latest --secret="$secret_id" --project="$PROJECT_ID"
+}
+
+REDIS_PASSWORD="$(fetch_secret "$REDIS_PASSWORD_SECRET")"
+
+# Pull container images.
+docker pull redis:7-alpine
+docker pull "$IMAGE"
+
+# Stop any pre-existing containers (idempotent re-run).
+for c in redis worker beat; do
+  docker rm -f "$c" 2>/dev/null || true
+done
+
+# Redis — bound to 0.0.0.0:6379 on host so Cloud Run (via VPC connector)
+# can reach the VM's private IP on tcp/6379. Firewall rule
+# allow-internal already permits 10.8.0.0/28 -> tcp/6379.
+docker run -d --name redis --restart=always \
+  --network=host \
+  redis:7-alpine \
+  redis-server --requirepass "$REDIS_PASSWORD" --appendonly yes --bind 0.0.0.0
+
+# Wait for Redis.
+for _ in $(seq 1 20); do
+  if docker exec redis redis-cli -a "$REDIS_PASSWORD" --no-auth-warning ping 2>/dev/null | grep -q PONG; then
+    echo "redis up"; break
+  fi
+  sleep 1
+done
+
+# /etc/autointel.env — non-secret + REDIS_PASSWORD env vars for worker/beat.
+# Other secrets (DATABASE_URL, REDIS_URL, AUTH_SESSION_SECRET, etc.) are
+# resolved at app startup via SecretManagerProvider using the VM's SA.
+cat > /etc/autointel.env <<ENV
+ENVIRONMENT=$ENVIRONMENT
+GCP_PROJECT_ID=$PROJECT_ID
+VERTEX_AI_PROJECT_ID=$PROJECT_ID
+VERTEX_AI_LOCATION=europe-west4
+REDIS_HOST=127.0.0.1
+REDIS_PORT=6379
+REDIS_PASSWORD=$REDIS_PASSWORD
+REDIS_DB_CACHE=0
+REDIS_DB_CELERY_BROKER=2
+REDIS_DB_CELERY_RESULT=3
+GIT_SHA=$ENVIRONMENT
+LOGFIRE_TRACES_SAMPLE_RATE=0.1
+ENV
+chmod 600 /etc/autointel.env
+
+# Celery worker.
+docker run -d --name worker --restart=always \
+  --network=host \
+  --env-file /etc/autointel.env \
+  "$IMAGE" \
+  celery -A app.core.celery worker --loglevel=info --concurrency=4
+
+# Celery beat (scheduler). --schedule points at /tmp because the image's
+# WORKDIR (/app) is owned by root and not writable to the appuser.
+docker run -d --name beat --restart=always \
+  --network=host \
+  --env-file /etc/autointel.env \
+  "$IMAGE" \
+  celery -A app.core.celery beat --loglevel=info --schedule=/tmp/celerybeat-schedule
+
+echo "=== autointel worker bootstrap done $(date -u) ==="

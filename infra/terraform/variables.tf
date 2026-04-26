@@ -26,3 +26,33 @@ variable "environment" {
     error_message = "environment must be one of: local, staging, production."
   }
 }
+
+variable "backend_image" {
+  type        = string
+  description = "Fully-qualified Artifact Registry URL for the backend container image (e.g. europe-west4-docker.pkg.dev/<project>/autointel/backend:<sha>)."
+}
+
+variable "frontend_url" {
+  type        = string
+  description = "Public URL where the frontend is hosted (used for CORS allow-list + FRONTEND_HOST env on the API)."
+  default     = "http://localhost:5173"
+}
+
+variable "sentry_dsn" {
+  type        = string
+  description = "Sentry DSN to write into Secret Manager (empty string disables Sentry — leaves the secret with empty payload)."
+  default     = ""
+  sensitive   = true
+}
+
+variable "logfire_token" {
+  type        = string
+  description = "Logfire token to write into Secret Manager (empty string disables Logfire)."
+  default     = ""
+  sensitive   = true
+}
+
+variable "landing_image" {
+  type        = string
+  description = "Fully-qualified Artifact Registry URL for the landing-page nginx container."
+}

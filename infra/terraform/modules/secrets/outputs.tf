@@ -1,17 +1,19 @@
-# modules/secrets/outputs.tf
-#
-# Outputs consumed by the cloud-run module at root composition (T07) to
-# wire `secret_refs` (map of env-var-name -> Secret Manager secret id).
-# Value is `{}` while the module is a skeleton; the real
-# `google_secret_manager_secret.managed` for_each will populate the map
-# keyed by secret name in the follow-up spec.
-#
-# Marked sensitive per spec REQ-6 - secret IDs should not leak into
-# plaintext plan output even though they are not the secret values
-# themselves.
+# Secrets module — outputs.
 
 output "secret_ids" {
-  description = "Map of secret name -> Secret Manager secret resource id, keyed by the values supplied in var.secret_names. Empty map while the module is a skeleton."
-  value       = {}
-  sensitive   = true
+  description = "Map of env-var-name -> short Secret Manager id (e.g. DATABASE_URL -> autointel-production-database-url). Consumed by Cloud Run's value_source.secret_key_ref.secret."
+  value = {
+    for name, secret in google_secret_manager_secret.managed :
+    name => secret.secret_id
+  }
+  sensitive = true
+}
+
+output "secret_resource_names" {
+  description = "Map of env-var-name -> full resource name (projects/<project>/secrets/<id>). Useful for gcloud / scripts."
+  value = {
+    for name, secret in google_secret_manager_secret.managed :
+    name => secret.id
+  }
+  sensitive = true
 }

@@ -1,58 +1,98 @@
-# modules/gce-worker/main.tf
+# GCE worker module — single VM hosting Redis + Celery worker + Celery beat.
 #
-# Skeleton module - NO active resources yet. Real resource wiring lands
-# in a follow-up `gce-worker-bootstrap` spec; this file intentionally
-# contains only commented placeholders so `terraform validate` passes
-# while the infra graph (networking -> cloud-sql -> gce-worker) is
-# scaffolded.
-#
-# Planned resources (to be un-commented in the bootstrap spec):
-#
-# resource "google_service_account" "worker_sa" {
-#   project      = var.project_id
-#   account_id   = "autointel-worker-${var.environment}"
-#   display_name = "Autointel Celery/Redis worker (${var.environment})"
-# }
-#
-# resource "google_compute_instance" "worker" {
-#   project      = var.project_id
-#   zone         = var.zone
-#   name         = "autointel-worker-${var.environment}"
-#   machine_type = var.machine_type
-#
-#   boot_disk {
-#     initialize_params {
-#       image = "debian-cloud/debian-12"
-#     }
-#   }
-#
-#   network_interface {
-#     subnetwork = var.subnet_id
-#     # No access_config{} block — worker has no public IP; egress via
-#     # Cloud NAT configured in module.networking.
-#   }
-#
-#   service_account {
-#     email  = google_service_account.worker_sa.email
-#     scopes = ["cloud-platform"]
-#   }
-#
-#   metadata = {
-#     # TODO: startup_script will run Celery+Redis bootstrap (installs
-#     # Docker, pulls worker image, launches Cloud SQL Auth Proxy against
-#     # var.cloudsql_connection_name, then starts the compose stack).
-#     startup-script = var.startup_script
-#   }
-# }
+# Resources:
+#   - google_service_account "worker" — runtime SA for the VM.
+#   - google_project_iam_member — Vertex AI user (Celery tasks call Gemini),
+#     Cloud SQL client (Auth Proxy fallback), Artifact Registry reader,
+#     log writer.
+#   - google_compute_instance "worker" — Debian 12 VM in the regional subnet,
+#     no public IP, NAT egress via networking module's Cloud NAT, runtime
+#     service account, startup script that bootstraps Docker + the three
+#     containers.
 
 locals {
-  # Placeholder to keep this file non-empty and self-documenting while
-  # the module is a skeleton. References the key inputs so readers can
-  # see the intended wiring at a glance.
-  instance_name_planned    = "autointel-worker-${var.environment}"
-  zone_planned             = var.zone
-  machine_type_planned     = var.machine_type
-  subnet_planned           = var.subnet_id
-  startup_script_planned   = var.startup_script
-  cloudsql_connection_plan = var.cloudsql_connection_name
+  instance_name = "autointel-${var.environment}-worker"
+  sa_id         = "autointel-${var.environment}-worker"
+
+  startup_script = templatefile("${path.module}/startup.sh.tftpl", {
+    project_id               = var.project_id
+    image                    = var.image
+    environment              = var.environment
+    redis_password_secret_id = var.redis_password_secret_id
+    artifact_region          = var.artifact_region
+  })
+}
+
+resource "google_service_account" "worker" {
+  project      = var.project_id
+  account_id   = local.sa_id
+  display_name = "AutoIntel Celery/Redis worker (${var.environment})"
+}
+
+resource "google_project_iam_member" "worker_aiplatform" {
+  project = var.project_id
+  role    = "roles/aiplatform.user"
+  member  = "serviceAccount:${google_service_account.worker.email}"
+}
+
+resource "google_project_iam_member" "worker_cloudsql" {
+  project = var.project_id
+  role    = "roles/cloudsql.client"
+  member  = "serviceAccount:${google_service_account.worker.email}"
+}
+
+resource "google_project_iam_member" "worker_artifacts" {
+  project = var.project_id
+  role    = "roles/artifactregistry.reader"
+  member  = "serviceAccount:${google_service_account.worker.email}"
+}
+
+resource "google_project_iam_member" "worker_logwriter" {
+  project = var.project_id
+  role    = "roles/logging.logWriter"
+  member  = "serviceAccount:${google_service_account.worker.email}"
+}
+
+resource "google_compute_instance" "worker" {
+  project      = var.project_id
+  zone         = var.zone
+  name         = local.instance_name
+  machine_type = var.machine_type
+
+  tags = ["autointel-worker"]
+
+  boot_disk {
+    initialize_params {
+      image = "debian-cloud/debian-12"
+      size  = 30
+      type  = "pd-balanced"
+    }
+  }
+
+  network_interface {
+    subnetwork = var.subnet_id
+    # No access_config{} — VM has no public IP. Egress via Cloud NAT.
+  }
+
+  service_account {
+    email  = google_service_account.worker.email
+    scopes = ["cloud-platform"]
+  }
+
+  metadata = {
+    enable-oslogin         = "TRUE"
+    google-logging-enabled = "true"
+  }
+
+  metadata_startup_script = local.startup_script
+
+  shielded_instance_config {
+    enable_secure_boot          = true
+    enable_vtpm                 = true
+    enable_integrity_monitoring = true
+  }
+
+  # Allow stop-start cycles for instance type / metadata changes without
+  # forced replacement.
+  allow_stopping_for_update = true
 }

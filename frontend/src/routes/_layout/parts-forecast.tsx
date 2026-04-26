@@ -97,8 +97,20 @@ export function PartsForecastPage() {
       return <Spinner aria-label={PARTS_FORECAST_LOADING_ARIA_LABEL} />
     }
 
-    // Widget error — error alert + Retry.
+    // Widget error — distinguish empty-state (PartsEmptyError, fired when
+    // /parts/* endpoints return 404 because parts_demand_estimate hasn't
+    // been refreshed for the current snapshot yet) from generic errors.
+    // The empty-state branch covers both the no-ingest case (pointer 404)
+    // and the post-ingest pre-materialization window where the Celery
+    // refresh task hasn't completed yet.
     const widgetQueries = [summaryQuery, demandQuery] as const
+    if (widgetQueries.some((q) => q.error instanceof PartsEmptyError)) {
+      return (
+        <Text color="ui.text.secondary" data-testid="parts-empty-copy">
+          {PARTS_FORECAST_EMPTY_COPY}
+        </Text>
+      )
+    }
     if (widgetQueries.some((q) => q.isError)) {
       return (
         <HStack>

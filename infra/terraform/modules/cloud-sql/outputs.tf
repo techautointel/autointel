@@ -1,27 +1,40 @@
-# modules/cloud-sql/outputs.tf
-#
-# Outputs consumed by cloud-run and gce-worker modules at root composition
-# (T07). Values are `null` while the module is a skeleton; the real Cloud
-# SQL instance resource (`google_sql_database_instance.main`) will populate
-# them in the follow-up bootstrap spec.
-#
-# `connection_name` and `private_ip_address` are marked sensitive per
-# spec REQ-6 — they encode network reachability details that should not
-# leak into plaintext plan output.
+# Cloud SQL module — outputs consumed by cloud-run, secrets, and gce-worker.
 
 output "connection_name" {
-  description = "Cloud SQL instance connection name in the form <project>:<region>:<instance>. Consumed by Cloud Run (sidecar/socket) and GCE worker. Null while the module is a skeleton."
-  value       = null
+  description = "Cloud SQL connection name <project>:<region>:<instance>; passed to Cloud Run vpc_access + Cloud SQL Auth Proxy."
+  value       = google_sql_database_instance.main.connection_name
   sensitive   = true
 }
 
 output "instance_name" {
-  description = "Short name of the Cloud SQL instance (e.g. autointel-staging). Null while the module is a skeleton."
-  value       = null
+  description = "Short name of the Cloud SQL instance."
+  value       = google_sql_database_instance.main.name
 }
 
 output "private_ip_address" {
-  description = "Private IP address assigned to the Cloud SQL instance on the shared VPC. Null while the module is a skeleton."
-  value       = null
+  description = "Private IP address of the Cloud SQL instance on the shared VPC."
+  value       = google_sql_database_instance.main.private_ip_address
+  sensitive   = true
+}
+
+output "database_name" {
+  description = "Name of the application database."
+  value       = google_sql_database.app.name
+}
+
+output "app_user" {
+  description = "Application database user name."
+  value       = google_sql_user.app.name
+}
+
+output "app_password" {
+  description = "Auto-generated password for the application database user. Routed into Secret Manager by the secrets module — never written into a .tf file."
+  value       = random_password.db_password.result
+  sensitive   = true
+}
+
+output "database_url" {
+  description = "Async DSN suitable for SQLAlchemy (asyncpg) — points at the private IP."
+  value       = "postgresql+asyncpg://${google_sql_user.app.name}:${random_password.db_password.result}@${google_sql_database_instance.main.private_ip_address}:5432/${google_sql_database.app.name}"
   sensitive   = true
 }
