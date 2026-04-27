@@ -33,7 +33,9 @@ resource "google_cloud_run_v2_service" "landing" {
     timeout         = "60s"
 
     scaling {
-      min_instance_count = 0
+      # Always-warm. nginx is featherweight so the cost is small,
+      # but min=1 still removes the connection-init blip on first hit.
+      min_instance_count = 1
       max_instance_count = 3
     }
 
@@ -47,9 +49,11 @@ resource "google_cloud_run_v2_service" "landing" {
       resources {
         limits = {
           cpu    = "1"
-          memory = "256Mi"
+          memory = "512Mi" # Cloud Run minimum when cpu_idle=false
         }
-        cpu_idle = true
+        # cpu_idle=false → no throttling between requests; nginx's CPU is
+        # negligible anyway, so the cost delta is tiny.
+        cpu_idle = false
       }
 
       startup_probe {

@@ -1,0 +1,1041 @@
+<!DOCTYPE html>
+<html lang="en"><!-- English version. Lithuanian default at / -->
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="AutoIntel — AI-powered vehicle fleet analytics for the Lithuanian transport sector. 2.3M+ records, 6 dashboards, parts-demand forecasting." />
+  <meta property="og:title" content="AutoIntel — Intelligence for Auto Parts" />
+  <meta property="og:description" content="AI-powered analytics over 2.3M+ Lithuanian vehicle records. Forecast parts demand, drill into regional trends, query the fleet in plain language." />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://autointel.lt" />
+  <link rel="icon" type="image/png" href="/images/logo.png" />
+  <title>AutoIntel — Intelligence for Auto Parts</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <style>
+    /* =========================================================
+       Tokens
+       ========================================================= */
+    :root {
+      --bg-0: #06070d;
+      --bg-1: #0b0e1a;
+      --bg-2: #11152a;
+      --surface: rgba(20, 25, 50, 0.6);
+      --surface-strong: rgba(28, 33, 64, 0.85);
+      --border: rgba(120, 140, 220, 0.18);
+      --border-strong: rgba(140, 160, 240, 0.3);
+      --text: #e6ebff;
+      --text-muted: #8a93b6;
+      --text-soft: #b8c0e0;
+      --primary: #5b8cff;
+      --primary-2: #8b5cf6;
+      --accent: #22d3ee;
+      --pink: #ec4899;
+      --emerald: #10b981;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --grad-hero: linear-gradient(135deg, #5b8cff 0%, #8b5cf6 50%, #ec4899 100%);
+      --grad-card: linear-gradient(135deg, rgba(91, 140, 255, 0.08) 0%, rgba(139, 92, 246, 0.08) 100%);
+      --shadow-card: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 24px 48px -16px rgba(0, 0, 0, 0.55);
+      --shadow-glow: 0 0 80px rgba(91, 140, 255, 0.25);
+      --radius-card: 18px;
+      --radius-pill: 999px;
+      --max-w: 1200px;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      font-feature-settings: 'cv11', 'ss01';
+      color: var(--text);
+      background: var(--bg-0);
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
+    }
+
+    /* Animated gradient bg behind hero */
+    .bg-aurora {
+      position: fixed;
+      inset: 0;
+      z-index: -2;
+      background:
+        radial-gradient(ellipse 1200px 600px at 20% -10%, rgba(91, 140, 255, 0.18), transparent 60%),
+        radial-gradient(ellipse 1000px 500px at 80% 0%, rgba(139, 92, 246, 0.16), transparent 60%),
+        radial-gradient(ellipse 800px 600px at 50% 20%, rgba(34, 211, 238, 0.10), transparent 70%),
+        var(--bg-0);
+    }
+    .bg-grid {
+      position: fixed;
+      inset: 0;
+      z-index: -1;
+      background-image:
+        linear-gradient(rgba(91, 140, 255, 0.06) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(91, 140, 255, 0.06) 1px, transparent 1px);
+      background-size: 56px 56px;
+      mask-image: radial-gradient(ellipse 70% 50% at 50% 0%, #000 50%, transparent 100%);
+      -webkit-mask-image: radial-gradient(ellipse 70% 50% at 50% 0%, #000 50%, transparent 100%);
+    }
+
+    /* =========================================================
+       Layout primitives
+       ========================================================= */
+    .container { max-width: var(--max-w); margin: 0 auto; padding: 0 24px; }
+    .section { padding: 96px 0; }
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 14px;
+      border-radius: var(--radius-pill);
+      background: rgba(91, 140, 255, 0.12);
+      border: 1px solid rgba(91, 140, 255, 0.3);
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #b3c5ff;
+    }
+    .eyebrow .dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 12px var(--accent);
+      animation: pulse 2s ease-in-out infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.4; }
+    }
+
+    h1, h2, h3, h4 { font-weight: 800; letter-spacing: -0.02em; line-height: 1.1; margin: 0; }
+    h1 { font-size: clamp(40px, 5.5vw, 76px); font-weight: 900; }
+    h2 { font-size: clamp(32px, 3.6vw, 48px); }
+    h3 { font-size: 22px; }
+    p { color: var(--text-soft); margin: 0; }
+    .lead { font-size: 19px; color: var(--text-soft); max-width: 640px; }
+
+    .gradient-text {
+      background: var(--grad-hero);
+      -webkit-background-clip: text;
+      background-clip: text;
+      -webkit-text-fill-color: transparent;
+      color: transparent;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 14px 26px;
+      border-radius: 12px;
+      font-size: 15px;
+      font-weight: 600;
+      text-decoration: none;
+      cursor: pointer;
+      transition: transform 120ms ease, box-shadow 120ms ease, background 120ms ease;
+      border: 1px solid transparent;
+    }
+    .btn-primary {
+      background: var(--grad-hero);
+      color: white;
+      box-shadow: 0 10px 32px -8px rgba(91, 140, 255, 0.55);
+    }
+    .btn-primary:hover { transform: translateY(-1px); box-shadow: 0 16px 44px -8px rgba(91, 140, 255, 0.65); }
+    .btn-ghost {
+      background: rgba(255, 255, 255, 0.04);
+      border-color: var(--border);
+      color: var(--text);
+    }
+    .btn-ghost:hover { background: rgba(255, 255, 255, 0.07); border-color: var(--border-strong); }
+
+    /* =========================================================
+       Header
+       ========================================================= */
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: rgba(6, 7, 13, 0.7);
+      backdrop-filter: saturate(180%) blur(12px);
+      -webkit-backdrop-filter: saturate(180%) blur(12px);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 2px 0;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      text-decoration: none;
+      /* Negative vertical margin lets the tall logo overflow the otherwise
+         tight nav without bloating header height. */
+      margin: -8px 0;
+    }
+    .brand img {
+      height: 100px;
+      width: auto;
+      object-fit: contain;
+      /* Recolor source PNG (dark navy + light blue) to a white silhouette
+         with a subtle blue glow so it reads on the dark background. */
+      filter: brightness(0) invert(1) drop-shadow(0 0 18px rgba(91, 140, 255, 0.45));
+    }
+    .nav-links {
+      display: flex;
+      gap: 32px;
+      list-style: none;
+      padding: 0;
+      margin: 0;
+    }
+    .nav-links a {
+      color: var(--text-soft);
+      text-decoration: none;
+      font-size: 14px;
+      font-weight: 500;
+      transition: color 120ms ease;
+    }
+    .nav-links a:hover { color: var(--text); }
+    @media (max-width: 720px) { .nav-links { display: none; } }
+
+    .lang-switch {
+      display: inline-flex;
+      align-items: center;
+      padding: 4px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      margin-right: 12px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .lang-switch a {
+      padding: 4px 10px;
+      border-radius: 999px;
+      color: var(--text-muted);
+      text-decoration: none;
+      transition: color 120ms ease, background 120ms ease;
+    }
+    .lang-switch a.active {
+      background: rgba(91, 140, 255, 0.18);
+      color: var(--text);
+    }
+    .lang-switch a:hover:not(.active) { color: var(--text-soft); }
+
+    /* =========================================================
+       Hero
+       ========================================================= */
+    .hero {
+      padding: 80px 0 64px;
+      text-align: center;
+      position: relative;
+    }
+    .hero h1 { margin-top: 24px; max-width: 900px; margin-left: auto; margin-right: auto; }
+    .hero p.lead {
+      margin: 24px auto 0;
+      text-align: center;
+    }
+    .hero-cta {
+      margin-top: 36px;
+      display: flex;
+      gap: 14px;
+      justify-content: center;
+      flex-wrap: wrap;
+    }
+    .hero-meta {
+      margin-top: 28px;
+      display: flex;
+      gap: 20px;
+      justify-content: center;
+      flex-wrap: wrap;
+      color: var(--text-muted);
+      font-size: 13px;
+    }
+    .hero-meta .check { color: var(--emerald); margin-right: 6px; }
+
+    /* Hero visual — stylized device frame with mock dashboard */
+    .hero-visual {
+      margin-top: 64px;
+      position: relative;
+      max-width: 1100px;
+      margin-left: auto;
+      margin-right: auto;
+    }
+    .device-frame {
+      background: linear-gradient(180deg, var(--surface-strong) 0%, var(--bg-2) 100%);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 12px;
+      box-shadow: var(--shadow-card), var(--shadow-glow);
+      position: relative;
+    }
+    .device-chrome {
+      display: flex;
+      gap: 6px;
+      padding: 4px 8px 12px;
+    }
+    .device-chrome .dot {
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+    }
+    .device-chrome .dot:nth-child(1) { background: #ff5f56; }
+    .device-chrome .dot:nth-child(2) { background: #ffbd2e; }
+    .device-chrome .dot:nth-child(3) { background: #27c93f; }
+    .device-chrome .url {
+      flex: 1;
+      margin-left: 12px;
+      background: rgba(0, 0, 0, 0.3);
+      border-radius: 8px;
+      padding: 4px 12px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 12px;
+      color: var(--text-muted);
+      max-width: 360px;
+    }
+    .mock-dashboard {
+      background: linear-gradient(180deg, #0a0e1f 0%, #0d1126 100%);
+      border-radius: 8px;
+      padding: 24px;
+      display: grid;
+      grid-template-columns: 200px 1fr;
+      gap: 18px;
+      min-height: 460px;
+    }
+    .mock-sidebar {
+      background: rgba(0, 0, 0, 0.25);
+      border-radius: 8px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .mock-nav-item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      color: var(--text-soft);
+    }
+    .mock-nav-item.active {
+      background: rgba(91, 140, 255, 0.15);
+      color: #b3c5ff;
+    }
+    .mock-nav-item svg { width: 14px; height: 14px; opacity: 0.7; }
+
+    .mock-content { display: flex; flex-direction: column; gap: 14px; }
+    .mock-kpi-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+    .mock-kpi {
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+    }
+    .mock-kpi-label { font-size: 10px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.06em; }
+    .mock-kpi-value { font-size: 22px; font-weight: 700; margin-top: 4px; font-variant-numeric: tabular-nums; }
+    .mock-kpi-trend { font-size: 11px; color: var(--emerald); }
+    .mock-chart {
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 16px;
+      flex: 1;
+    }
+    .mock-chart-title { font-size: 12px; color: var(--text-soft); margin-bottom: 10px; }
+
+    /* =========================================================
+       Stats strip
+       ========================================================= */
+    .stats {
+      padding: 48px 0;
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+      background: rgba(91, 140, 255, 0.03);
+    }
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 32px;
+      text-align: center;
+    }
+    .stat-value {
+      font-size: clamp(28px, 3vw, 40px);
+      font-weight: 800;
+      font-variant-numeric: tabular-nums;
+    }
+    .stat-label {
+      font-size: 13px;
+      color: var(--text-muted);
+      margin-top: 4px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+    }
+    @media (max-width: 720px) { .stats-grid { grid-template-columns: repeat(2, 1fr); } }
+
+    /* =========================================================
+       Feature grid
+       ========================================================= */
+    .section-head { text-align: center; max-width: 720px; margin: 0 auto 56px; }
+    .section-head .lead { margin: 16px auto 0; }
+    .features {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 20px;
+    }
+    @media (max-width: 980px) { .features { grid-template-columns: repeat(2, 1fr); } }
+    @media (max-width: 640px) { .features { grid-template-columns: 1fr; } }
+
+    .feature {
+      background: var(--grad-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-card);
+      padding: 28px;
+      transition: transform 150ms ease, border-color 150ms ease;
+    }
+    .feature:hover {
+      transform: translateY(-2px);
+      border-color: var(--border-strong);
+    }
+    .feature-icon {
+      width: 44px;
+      height: 44px;
+      border-radius: 12px;
+      background: rgba(91, 140, 255, 0.12);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 18px;
+    }
+    .feature-icon svg { width: 22px; height: 22px; stroke: var(--primary); }
+    .feature h3 { margin-bottom: 10px; }
+    .feature p { font-size: 15px; color: var(--text-soft); }
+
+    .feature-icon.violet { background: rgba(139, 92, 246, 0.12); }
+    .feature-icon.violet svg { stroke: var(--primary-2); }
+    .feature-icon.cyan { background: rgba(34, 211, 238, 0.12); }
+    .feature-icon.cyan svg { stroke: var(--accent); }
+    .feature-icon.pink { background: rgba(236, 72, 153, 0.12); }
+    .feature-icon.pink svg { stroke: var(--pink); }
+    .feature-icon.emerald { background: rgba(16, 185, 129, 0.12); }
+    .feature-icon.emerald svg { stroke: var(--emerald); }
+    .feature-icon.amber { background: rgba(245, 158, 11, 0.12); }
+    .feature-icon.amber svg { stroke: var(--amber); }
+
+    /* =========================================================
+       Dashboards showcase
+       ========================================================= */
+    .showcase {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 80px;
+      align-items: center;
+      margin-bottom: 96px;
+    }
+    .showcase:last-child { margin-bottom: 0; }
+    .showcase.reverse { direction: rtl; }
+    .showcase.reverse > * { direction: ltr; }
+    @media (max-width: 920px) {
+      .showcase { grid-template-columns: 1fr; gap: 40px; }
+      .showcase.reverse { direction: ltr; }
+    }
+    .showcase h2 { margin-bottom: 16px; }
+    .showcase ul {
+      list-style: none;
+      padding: 0;
+      margin: 24px 0 0;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .showcase li {
+      padding-left: 28px;
+      position: relative;
+      color: var(--text-soft);
+    }
+    .showcase li::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 8px;
+      width: 14px;
+      height: 14px;
+      border-radius: 4px;
+      background: var(--grad-hero);
+    }
+    .showcase li::after {
+      content: "✓";
+      position: absolute;
+      left: 2px;
+      top: 5px;
+      color: white;
+      font-size: 10px;
+      font-weight: bold;
+    }
+    .showcase-visual {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-card);
+      padding: 24px;
+      box-shadow: var(--shadow-card);
+    }
+
+    /* =========================================================
+       AI section
+       ========================================================= */
+    .ai-card {
+      background: linear-gradient(135deg, rgba(91, 140, 255, 0.08), rgba(139, 92, 246, 0.06), rgba(236, 72, 153, 0.06));
+      border: 1px solid rgba(139, 92, 246, 0.25);
+      border-radius: 24px;
+      padding: 56px;
+      position: relative;
+      overflow: hidden;
+    }
+    .ai-card::before {
+      content: "";
+      position: absolute;
+      width: 400px;
+      height: 400px;
+      border-radius: 50%;
+      background: radial-gradient(circle, rgba(139, 92, 246, 0.18), transparent 70%);
+      top: -100px;
+      right: -100px;
+      pointer-events: none;
+    }
+    .ai-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 64px;
+      align-items: center;
+      position: relative;
+    }
+    @media (max-width: 920px) { .ai-grid { grid-template-columns: 1fr; gap: 32px; } }
+
+    .ai-chat-mock {
+      background: rgba(0, 0, 0, 0.3);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 13px;
+    }
+    .chat-msg { margin-bottom: 14px; }
+    .chat-msg.user {
+      background: rgba(91, 140, 255, 0.14);
+      border: 1px solid rgba(91, 140, 255, 0.3);
+      border-radius: 10px;
+      padding: 10px 12px;
+      color: #cdd8ff;
+    }
+    .chat-msg.ai {
+      color: var(--text-soft);
+      padding: 6px 0;
+    }
+    .chat-msg.ai .label {
+      color: var(--accent);
+      font-weight: 600;
+      margin-bottom: 6px;
+      display: block;
+    }
+    .typing-dot {
+      display: inline-block;
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--accent);
+      margin: 0 2px;
+      animation: blink 1.4s infinite both;
+    }
+    .typing-dot:nth-child(2) { animation-delay: 0.2s; }
+    .typing-dot:nth-child(3) { animation-delay: 0.4s; }
+    @keyframes blink {
+      0%, 80%, 100% { opacity: 0.3; }
+      40% { opacity: 1; }
+    }
+
+    /* =========================================================
+       Tech strip
+       ========================================================= */
+    .tech-strip {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 36px;
+      align-items: center;
+      padding: 32px 0;
+      opacity: 0.85;
+    }
+    .tech-pill {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 13px;
+      color: var(--text-muted);
+      padding: 8px 16px;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.02);
+    }
+
+    /* =========================================================
+       CTA + Footer
+       ========================================================= */
+    .cta {
+      text-align: center;
+      padding: 96px 0;
+    }
+    .cta-card {
+      background: linear-gradient(135deg, rgba(91, 140, 255, 0.10), rgba(236, 72, 153, 0.10));
+      border: 1px solid var(--border-strong);
+      border-radius: 28px;
+      padding: 64px 32px;
+      box-shadow: var(--shadow-glow);
+    }
+    .cta h2 { font-size: clamp(28px, 3.4vw, 44px); margin-bottom: 16px; }
+    .cta p { font-size: 17px; max-width: 560px; margin: 0 auto 32px; }
+
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 40px 0 28px;
+      text-align: center;
+      color: var(--text-muted);
+      font-size: 13px;
+    }
+    footer a { color: var(--text-soft); text-decoration: none; }
+    footer a:hover { color: var(--text); }
+    .footer-meta { margin-top: 8px; font-size: 12px; }
+
+    /* EU funding disclosure — small, dim, but legible (~10.5px / 60% opacity).
+       Text is in Lithuanian per programme requirements. */
+    .eu-disclosure {
+      max-width: 880px;
+      margin: 28px auto 0;
+      padding: 18px 16px 0;
+      border-top: 1px solid var(--border);
+      font-size: 10.5px;
+      line-height: 1.55;
+      color: rgba(180, 188, 215, 0.55);
+      text-align: left;
+    }
+    .eu-disclosure p { margin: 0 0 6px; color: inherit; font-size: inherit; }
+    .eu-disclosure p + p { margin-top: 6px; }
+    .eu-disclosure strong { color: rgba(200, 208, 235, 0.75); font-weight: 600; }
+  </style>
+</head>
+<body>
+  <div class="bg-aurora"></div>
+  <div class="bg-grid"></div>
+
+  <header>
+    <nav class="nav container">
+      <a href="#" class="brand" aria-label="AutoIntel">
+        <img src="/images/logo.png" alt="AutoIntel" />
+      </a>
+      <ul class="nav-links">
+        <li><a href="#features">Features</a></li>
+        <li><a href="#dashboards">Dashboards</a></li>
+        <li><a href="#ai">AI</a></li>
+        <li><a href="#stack">Stack</a></li>
+      </ul>
+      <span class="lang-switch" aria-label="Language">
+        <a href="/">LT</a>
+        <a href="/en/" class="active">EN</a>
+      </span>
+      <a class="btn btn-primary" href="https://app.autointel.lt/login">Sign in →</a>
+    </nav>
+  </header>
+
+  <!-- =========================================================
+       HERO
+       ========================================================= -->
+  <section class="hero container">
+    <span class="eyebrow"><span class="dot"></span> AI-Powered Fleet Intelligence</span>
+    <h1>Turn 2.3 million<br /><span class="gradient-text">vehicle records</span> into decisions.</h1>
+    <p class="lead">AutoIntel is an AI-native analytics platform built on the open Lithuanian transport registry. Forecast parts demand, drill into regional fleet trends, and query your market in plain language — all in one place.</p>
+    <div class="hero-cta">
+      <a class="btn btn-primary" href="https://app.autointel.lt/login">Launch the app →</a>
+      <a class="btn btn-ghost" href="#dashboards">See what's inside</a>
+    </div>
+    <div class="hero-meta">
+      <span><span class="check">✓</span> Real Lithuanian fleet data</span>
+      <span><span class="check">✓</span> Gemini-powered AI</span>
+      <span><span class="check">✓</span> Production-grade infra</span>
+    </div>
+
+    <div class="hero-visual">
+      <div class="device-frame">
+        <div class="device-chrome">
+          <div class="dot"></div>
+          <div class="dot"></div>
+          <div class="dot"></div>
+          <div class="url">app.autointel.lt/fleet-overview</div>
+        </div>
+        <div class="mock-dashboard">
+          <aside class="mock-sidebar">
+            <div class="mock-nav-item active">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12l9-9 9 9M5 10v10h14V10"/></svg>
+              Fleet Overview
+            </div>
+            <div class="mock-nav-item">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 12h18M12 3v18"/></svg>
+              Brand &amp; Model
+            </div>
+            <div class="mock-nav-item">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 21V7l9-4 9 4v14M9 21V11h6v10"/></svg>
+              Regional
+            </div>
+            <div class="mock-nav-item">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 18l4-6 4 4 6-8 4 4"/></svg>
+              Fuel &amp; Emissions
+            </div>
+            <div class="mock-nav-item">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+              Age &amp; Mileage
+            </div>
+            <div class="mock-nav-item">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 010 18M12 3a14 14 0 000 18"/></svg>
+              Import Origins
+            </div>
+            <div class="mock-nav-item">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2v6h6M6 2h8l6 6v14H6z"/></svg>
+              Parts Forecast
+            </div>
+          </aside>
+          <div class="mock-content">
+            <div class="mock-kpi-row">
+              <div class="mock-kpi">
+                <div class="mock-kpi-label">Total fleet</div>
+                <div class="mock-kpi-value">2,333,665</div>
+                <div class="mock-kpi-trend">↑ 1.2% YoY</div>
+              </div>
+              <div class="mock-kpi">
+                <div class="mock-kpi-label">Avg age</div>
+                <div class="mock-kpi-value">14.6y</div>
+                <div class="mock-kpi-trend" style="color:var(--amber)">↑ 0.3y</div>
+              </div>
+              <div class="mock-kpi">
+                <div class="mock-kpi-label">EV share</div>
+                <div class="mock-kpi-value">2.4%</div>
+                <div class="mock-kpi-trend">↑ 0.8pp</div>
+              </div>
+              <div class="mock-kpi">
+                <div class="mock-kpi-label">Domestic origin</div>
+                <div class="mock-kpi-value">7.1%</div>
+                <div class="mock-kpi-trend" style="color:var(--text-muted)">→ stable</div>
+              </div>
+            </div>
+            <div class="mock-chart">
+              <div class="mock-chart-title">Monthly registrations · trailing 24 months</div>
+              <svg viewBox="0 0 700 160" preserveAspectRatio="none" style="width:100%;height:140px">
+                <defs>
+                  <linearGradient id="g1" x1="0" x2="0" y1="0" y2="1">
+                    <stop offset="0%" stop-color="#5b8cff" stop-opacity="0.5"/>
+                    <stop offset="100%" stop-color="#5b8cff" stop-opacity="0"/>
+                  </linearGradient>
+                  <linearGradient id="g2" x1="0" x2="1" y1="0" y2="0">
+                    <stop offset="0%" stop-color="#5b8cff"/>
+                    <stop offset="50%" stop-color="#8b5cf6"/>
+                    <stop offset="100%" stop-color="#ec4899"/>
+                  </linearGradient>
+                </defs>
+                <path d="M0 130 L30 110 L60 120 L90 90 L120 100 L150 75 L180 85 L210 60 L240 70 L270 50 L300 45 L330 65 L360 40 L390 55 L420 35 L450 60 L480 30 L510 50 L540 25 L570 45 L600 20 L630 35 L660 18 L700 28 L700 160 L0 160 Z" fill="url(#g1)"/>
+                <path d="M0 130 L30 110 L60 120 L90 90 L120 100 L150 75 L180 85 L210 60 L240 70 L270 50 L300 45 L330 65 L360 40 L390 55 L420 35 L450 60 L480 30 L510 50 L540 25 L570 45 L600 20 L630 35 L660 18 L700 28" fill="none" stroke="url(#g2)" stroke-width="2.5"/>
+              </svg>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- =========================================================
+       STATS
+       ========================================================= -->
+  <section class="stats">
+    <div class="container stats-grid">
+      <div>
+        <div class="stat-value gradient-text">2.3M+</div>
+        <div class="stat-label">Vehicle records</div>
+      </div>
+      <div>
+        <div class="stat-value gradient-text">9</div>
+        <div class="stat-label">Analytical surfaces</div>
+      </div>
+      <div>
+        <div class="stat-value gradient-text">10</div>
+        <div class="stat-label">Apskritis regions</div>
+      </div>
+      <div>
+        <div class="stat-value gradient-text">12mo</div>
+        <div class="stat-label">Demand horizon</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- =========================================================
+       FEATURES GRID
+       ========================================================= -->
+  <section id="features" class="section container">
+    <div class="section-head">
+      <span class="eyebrow">Capabilities</span>
+      <h2 style="margin-top:16px">Everything you need to <span class="gradient-text">read the market</span></h2>
+      <p class="lead">Six pre-built dashboards, a full-fleet table view, AI-driven parts forecasting, and a chat agent that knows your data — purpose-built for the Lithuanian aftermarket.</p>
+    </div>
+
+    <div class="features">
+      <div class="feature">
+        <div class="feature-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18M5 21V8l7-4 7 4v13M9 21v-8h6v8"/></svg>
+        </div>
+        <h3>Fleet Overview</h3>
+        <p>Top-line KPIs, registration trends, and brand leaders at a glance. The pulse-check page for the entire 2.3M-vehicle dataset.</p>
+      </div>
+      <div class="feature">
+        <div class="feature-icon violet">
+          <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/></svg>
+        </div>
+        <h3>Brand &amp; Model Analysis</h3>
+        <p>Heatmaps, percentage-stack trends, and granular drilldowns across every <em>marke</em> &times; <em>komercinis_pav</em> combination on the road.</p>
+      </div>
+      <div class="feature">
+        <div class="feature-icon cyan">
+          <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2C8 6 6 9 6 12a6 6 0 0012 0c0-3-2-6-6-10z"/><circle cx="12" cy="12" r="2"/></svg>
+        </div>
+        <h3>Regional Distribution</h3>
+        <p>Apskritis-level maps, fleet density, and migration patterns — drill down to any of Lithuania's 10 administrative regions.</p>
+      </div>
+      <div class="feature">
+        <div class="feature-icon emerald">
+          <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h2l3-9 4 18 3-9h6"/></svg>
+        </div>
+        <h3>Fuel &amp; Emissions</h3>
+        <p>EV adoption curves, Euro-standard distribution, and fuel-mix shifts — track the pace of the transition vehicle by vehicle.</p>
+      </div>
+      <div class="feature">
+        <div class="feature-icon amber">
+          <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+        </div>
+        <h3>Age &amp; Mileage</h3>
+        <p>Histograms by production year, body type, and registration cohort. Asterisk-flagged provenance so derived values stay honest.</p>
+      </div>
+      <div class="feature">
+        <div class="feature-icon pink">
+          <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 010 18M12 3a14 14 0 000 18"/></svg>
+        </div>
+        <h3>Import Origins</h3>
+        <p>Domestic vs. EU vs. Non-EU bloc breakdowns, brand-by-origin matrix, and avg-age-by-origin to spot import-channel patterns.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- =========================================================
+       DASHBOARDS DEEP-DIVE
+       ========================================================= -->
+  <section id="dashboards" class="section container">
+    <div class="section-head">
+      <span class="eyebrow">Dashboards</span>
+      <h2 style="margin-top:16px">Built like the platforms <span class="gradient-text">you already use</span></h2>
+      <p class="lead">Single-graph-per-row layouts, theme-locked colors, tabular-numerals everywhere — every screen is built to the same design rubric so cross-comparing pages takes zero translation.</p>
+    </div>
+
+    <!-- Showcase 1: Fleet Database -->
+    <div class="showcase">
+      <div>
+        <span class="eyebrow">Fleet Database</span>
+        <h2 style="margin-top:14px">Query 2.3M vehicles<br />in real time.</h2>
+        <p style="margin-top:14px">The classic spreadsheet view — but server-side filtered, paginated, and searched across <code style="background:rgba(0,0,0,.3);padding:2px 6px;border-radius:4px;font-size:90%">marke</code> + <code style="background:rgba(0,0,0,.3);padding:2px 6px;border-radius:4px;font-size:90%">komercinis_pav</code> with one keystroke.</p>
+        <ul>
+          <li>Click-through faceted filters via the canonical <em>FilterModal</em> pattern</li>
+          <li>Multi-axis sort, paginated at the database edge</li>
+          <li>Fuzzy ILIKE across brand + model in milliseconds</li>
+          <li>URL-encoded filter state — share a query as a link</li>
+        </ul>
+      </div>
+      <div class="showcase-visual">
+        <div style="font-family:'JetBrains Mono',monospace;font-size:11px;color:var(--text-muted);margin-bottom:12px">/api/v1/vehicles?brand=BMW&amp;fuel_category=diesel&amp;page=1</div>
+        <div style="display:grid;grid-template-columns:1fr 1fr 80px 80px;gap:8px;font-size:11px;font-weight:600;color:var(--text-muted);text-transform:uppercase;letter-spacing:.06em;margin-bottom:8px;padding-bottom:8px;border-bottom:1px solid var(--border)">
+          <div>Brand</div><div>Model</div><div style="text-align:right">Year</div><div style="text-align:right">Count</div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:6px;font-size:13px;font-variant-numeric:tabular-nums">
+          <div style="display:grid;grid-template-columns:1fr 1fr 80px 80px;gap:8px"><span>BMW</span><span style="color:var(--text-soft)">320d</span><span style="text-align:right;color:var(--text-soft)">2018</span><span style="text-align:right">12,408</span></div>
+          <div style="display:grid;grid-template-columns:1fr 1fr 80px 80px;gap:8px"><span>BMW</span><span style="color:var(--text-soft)">520d</span><span style="text-align:right;color:var(--text-soft)">2017</span><span style="text-align:right">9,317</span></div>
+          <div style="display:grid;grid-template-columns:1fr 1fr 80px 80px;gap:8px"><span>BMW</span><span style="color:var(--text-soft)">X5</span><span style="text-align:right;color:var(--text-soft)">2019</span><span style="text-align:right">7,881</span></div>
+          <div style="display:grid;grid-template-columns:1fr 1fr 80px 80px;gap:8px"><span>BMW</span><span style="color:var(--text-soft)">318d</span><span style="text-align:right;color:var(--text-soft)">2016</span><span style="text-align:right">6,544</span></div>
+          <div style="display:grid;grid-template-columns:1fr 1fr 80px 80px;gap:8px"><span>BMW</span><span style="color:var(--text-soft)">X3</span><span style="text-align:right;color:var(--text-soft)">2018</span><span style="text-align:right">5,990</span></div>
+          <div style="display:grid;grid-template-columns:1fr 1fr 80px 80px;gap:8px"><span>BMW</span><span style="color:var(--text-soft)">525d</span><span style="text-align:right;color:var(--text-soft)">2015</span><span style="text-align:right">4,472</span></div>
+        </div>
+        <div style="margin-top:14px;padding-top:10px;border-top:1px solid var(--border);display:flex;justify-content:space-between;font-size:11px;color:var(--text-muted)">
+          <span>Showing 1–6 of 142,803</span><span>Page 1 / 23,801</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Showcase 2: AI Parts Forecast -->
+    <div class="showcase reverse">
+      <div>
+        <span class="eyebrow">AI Parts Forecast</span>
+        <h2 style="margin-top:14px">Predict demand with<br /><span class="gradient-text">grounded confidence.</span></h2>
+        <p style="margin-top:14px">A two-stage architecture: Gemini supplies a cached service-schedule knowledge base; a deterministic SQL projection scores every vehicle in your fleet against that knowledge — never the other way around.</p>
+        <ul>
+          <li>3-, 6-, and 12-month demand windows pre-computed</li>
+          <li>80% confidence intervals from cohort percentile bands</li>
+          <li>Mileage projection by age &times; fuel &times; region cohort</li>
+          <li>Admin review for low-confidence schedule rows</li>
+        </ul>
+      </div>
+      <div class="showcase-visual">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:18px">
+          <div style="font-size:13px;color:var(--text-muted)">Brake pads · BMW 320d · 12-month demand</div>
+          <span class="eyebrow" style="font-size:10px">80% CI</span>
+        </div>
+        <div style="position:relative;height:160px;margin-bottom:8px">
+          <svg viewBox="0 0 600 160" style="width:100%;height:100%" preserveAspectRatio="none">
+            <defs>
+              <linearGradient id="ci" x1="0" x2="0" y1="0" y2="1">
+                <stop offset="0%" stop-color="#8b5cf6" stop-opacity="0.35"/>
+                <stop offset="100%" stop-color="#8b5cf6" stop-opacity="0.06"/>
+              </linearGradient>
+            </defs>
+            <!-- CI band -->
+            <path d="M0 80 L50 70 L100 65 L150 55 L200 50 L250 40 L300 35 L350 25 L400 20 L450 18 L500 15 L550 12 L600 10
+                     L600 50 L550 55 L500 60 L450 64 L400 68 L350 75 L300 82 L250 90 L200 98 L150 105 L100 112 L50 118 L0 120 Z"
+                  fill="url(#ci)"/>
+            <!-- median line -->
+            <path d="M0 100 L50 92 L100 86 L150 76 L200 70 L250 60 L300 55 L350 45 L400 40 L450 38 L500 35 L550 33 L600 30"
+                  fill="none" stroke="#8b5cf6" stroke-width="2.5"/>
+            <!-- p10/p90 dashed -->
+            <path d="M0 120 L50 118 L100 112 L150 105 L200 98 L250 90 L300 82 L350 75 L400 68 L450 64 L500 60 L550 55 L600 50"
+                  fill="none" stroke="#8b5cf6" stroke-width="1" stroke-dasharray="3 3" opacity="0.5"/>
+            <path d="M0 80 L50 70 L100 65 L150 55 L200 50 L250 40 L300 35 L350 25 L400 20 L450 18 L500 15 L550 12 L600 10"
+                  fill="none" stroke="#8b5cf6" stroke-width="1" stroke-dasharray="3 3" opacity="0.5"/>
+          </svg>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px;font-size:11px;color:var(--text-muted)">
+          <div><div style="color:var(--text-soft);font-size:18px;font-weight:700;font-variant-numeric:tabular-nums">2,140</div>3-mo p50</div>
+          <div><div style="color:var(--text-soft);font-size:18px;font-weight:700;font-variant-numeric:tabular-nums">5,820</div>6-mo p50</div>
+          <div><div style="color:var(--text-soft);font-size:18px;font-weight:700;font-variant-numeric:tabular-nums">12,340</div>12-mo p50</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Showcase 3: Real product (login + sidebar screenshot) -->
+    <div class="showcase">
+      <div>
+        <span class="eyebrow">Live product</span>
+        <h2 style="margin-top:14px">Production-grade<br />from day one.</h2>
+        <p style="margin-top:14px">Built on the modular-monolith pattern and deployed to Google Cloud — Cloud Run for the API, Cloud SQL for state, GCE for the worker stack, Secret Manager for everything sensitive.</p>
+        <ul>
+          <li>Argon2id sessions, server-side, Postgres-backed</li>
+          <li>VPC-private database; no public surface</li>
+          <li>Sentry + Logfire wired end-to-end</li>
+          <li>Single-tenant, ready for multi-tenant the day you need it</li>
+        </ul>
+      </div>
+      <div class="showcase-visual" style="padding:0;overflow:hidden">
+        <img src="/images/login.png" alt="AutoIntel login" style="width:100%;display:block;border-radius:18px"/>
+      </div>
+    </div>
+  </section>
+
+  <!-- =========================================================
+       AI SECTION
+       ========================================================= -->
+  <section id="ai" class="section container">
+    <div class="ai-card">
+      <div class="ai-grid">
+        <div>
+          <span class="eyebrow">AI Assistant</span>
+          <h2 style="margin-top:18px">Ask your fleet<br /><span class="gradient-text">in plain language.</span></h2>
+          <p style="margin-top:18px;color:var(--text-soft);font-size:17px">A Pydantic AI agent over Gemini Pro — grounded on your tables, with read-only SQL tools the model can call to fetch fresh numbers. Never invents data; cites every claim back to the row count it computed.</p>
+          <div style="margin-top:32px;display:flex;gap:12px;flex-wrap:wrap">
+            <a class="btn btn-primary" href="https://app.autointel.lt/login">Try the chat →</a>
+            <a class="btn btn-ghost" href="#stack">How it works</a>
+          </div>
+        </div>
+        <div class="ai-chat-mock">
+          <div class="chat-msg user">How many EVs registered in Vilnius county in 2024?</div>
+          <div class="chat-msg ai">
+            <span class="label">▸ AutoIntel</span>
+            In Vilnius county there were <strong style="color:var(--text)">3,847 EVs</strong> registered in 2024 — up <strong style="color:var(--emerald)">+38% YoY</strong> from 2,790 in 2023. Tesla Model Y leads with 612 units (16%), followed by VW ID.4 (288).
+          </div>
+          <div class="chat-msg user">Top 3 brands by 12-month brake-pad demand?</div>
+          <div class="chat-msg ai">
+            <span class="label">▸ AutoIntel</span>
+            <span style="color:var(--text-muted)">Computing across 2.3M vehicles<span class="typing-dot"></span><span class="typing-dot"></span><span class="typing-dot"></span></span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- =========================================================
+       TECH STACK
+       ========================================================= -->
+  <section id="stack" class="section container" style="padding-top:32px">
+    <div class="section-head">
+      <span class="eyebrow">Engineering</span>
+      <h2 style="margin-top:16px">Modern stack, <span class="gradient-text">no shortcuts</span></h2>
+      <p class="lead">Spec-driven, agent-implemented, ADR-tracked. Every architectural decision is committed to the repository as a versioned record.</p>
+    </div>
+    <div class="tech-strip">
+      <span class="tech-pill">FastAPI</span>
+      <span class="tech-pill">Postgres 16</span>
+      <span class="tech-pill">Redis 7</span>
+      <span class="tech-pill">Celery</span>
+      <span class="tech-pill">React 18</span>
+      <span class="tech-pill">TanStack Router</span>
+      <span class="tech-pill">Chakra UI v3</span>
+      <span class="tech-pill">Recharts</span>
+      <span class="tech-pill">Pydantic AI</span>
+      <span class="tech-pill">Vertex AI · Gemini</span>
+      <span class="tech-pill">Cloud Run</span>
+      <span class="tech-pill">Cloud SQL</span>
+      <span class="tech-pill">Terraform</span>
+      <span class="tech-pill">Sentry · Logfire</span>
+    </div>
+  </section>
+
+  <!-- =========================================================
+       CTA
+       ========================================================= -->
+  <section class="cta container">
+    <div class="cta-card">
+      <span class="eyebrow">Ready when you are</span>
+      <h2 style="margin-top:16px">Start exploring the<br /><span class="gradient-text">Lithuanian aftermarket.</span></h2>
+      <p>Sign in to see live KPIs, drill into any region or brand, and put the AI assistant to work on your hardest demand questions.</p>
+      <a class="btn btn-primary" href="https://app.autointel.lt/login" style="font-size:16px;padding:16px 32px">Launch AutoIntel →</a>
+    </div>
+  </section>
+
+  <!-- =========================================================
+       FOOTER
+       ========================================================= -->
+  <footer>
+    <div class="container">
+      <div>
+        <a href="https://app.autointel.lt/login">app.autointel.lt</a>
+        &nbsp;·&nbsp;
+        <a href="mailto:tech@autointel.lt">tech@autointel.lt</a>
+      </div>
+      <div class="footer-meta">
+        © <script>document.write(new Date().getFullYear())</script> AutoIntel · Built on open Lithuanian transport-registry data
+      </div>
+
+      <div class="eu-disclosure" lang="lt">
+        <p>UAB „Girena“ pradėjo įgyvendinti projektą „Girena duomenys“ Nr. 02-045-K-0031.</p>
+        <p>Projektą bendrai finansuoja Europos Sąjunga.</p>
+        <p>Projekto biudžetas: <strong>139.998,80&nbsp;Eur</strong>, iš jų projektui skiriamos finansavimo lėšos – ES fondų lėšos sudaro iki <strong>69.999,40&nbsp;Eur</strong>.</p>
+        <p>Projekto veiklų vykdymo pradžia – <strong>2024-10-01</strong>. Projekto veiklų vykdymo pabaiga – <strong>2026-03-31</strong>.</p>
+        <p>Projekto tikslas – naudojant atvirus duomenis sukurti naujus inovatyvius sprendimus ir skaitmenines paslaugas.</p>
+        <p>Projektas orientuotas į atvirų duomenų naudojimą, skatinant inovacijas ir efektyvumą transporto sektoriuje. Transporto sektoriuje trūko išsamios informacijos apie populiariausių transporto priemonių ir jų detalių poreikį, dėl to sunku efektyviai planuoti tiekimą ir pasiūlą. Investavimas į atvirų duomenų analizės įrankių sukūrimą ir panaudojimą gali žymiai pagerinti transporto priemonių ir jų detalių poreikio supratimą, taip sumažinant paslaugų suteikimo laiką, didinant pasiūlos atitiktį rinkos poreikiams ir optimizuojant išteklių naudojimą transporto sektoriuje.</p>
+        <p style="margin-top:10px"><strong>AUTOINTEL.lt</strong> · UAB „GIRENA“</p>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

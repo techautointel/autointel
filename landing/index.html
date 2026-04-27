@@ -1,15 +1,17 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="lt"><!-- Numatytoji lietuviška versija. Angliška versija — /en -->
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="description" content="AutoIntel — AI-powered vehicle fleet analytics for the Lithuanian transport sector. 2.3M+ records, 6 dashboards, parts-demand forecasting." />
-  <meta property="og:title" content="AutoIntel — Intelligence for Auto Parts" />
-  <meta property="og:description" content="AI-powered analytics over 2.3M+ Lithuanian vehicle records. Forecast parts demand, drill into regional trends, query the fleet in plain language." />
+  <meta name="description" content="AutoIntel — DI pagrįsta autoparko analitikos platforma Lietuvos transporto sektoriui. 2,3 mln. įrašų, 6 skydeliai, atsarginių dalių paklausos prognozė." />
+  <meta property="og:title" content="AutoIntel — Intelektas atsarginėms dalims" />
+  <meta property="og:description" content="DI pagrįsta analitika 2,3 mln. Lietuvos transporto priemonių įrašų. Prognozuokite atsarginių dalių paklausą, gilinkitės į regionines tendencijas, klauskite rinkos paprasta kalba." />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://autointel.lt" />
+  <link rel="alternate" hreflang="lt" href="https://autointel.lt/" />
+  <link rel="alternate" hreflang="en" href="https://autointel.lt/en/" />
   <link rel="icon" type="image/png" href="/images/logo.png" />
-  <title>AutoIntel — Intelligence for Auto Parts</title>
+  <title>AutoIntel — Intelektas atsarginėms dalims</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
@@ -57,7 +59,6 @@
       overflow-x: hidden;
     }
 
-    /* Animated gradient bg behind hero */
     .bg-aurora {
       position: fixed;
       inset: 0;
@@ -80,9 +81,6 @@
       -webkit-mask-image: radial-gradient(ellipse 70% 50% at 50% 0%, #000 50%, transparent 100%);
     }
 
-    /* =========================================================
-       Layout primitives
-       ========================================================= */
     .container { max-width: var(--max-w); margin: 0 auto; padding: 0 24px; }
     .section { padding: 96px 0; }
     .eyebrow {
@@ -107,10 +105,7 @@
       box-shadow: 0 0 12px var(--accent);
       animation: pulse 2s ease-in-out infinite;
     }
-    @keyframes pulse {
-      0%, 100% { opacity: 1; }
-      50% { opacity: 0.4; }
-    }
+    @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
 
     h1, h2, h3, h4 { font-weight: 800; letter-spacing: -0.02em; line-height: 1.1; margin: 0; }
     h1 { font-size: clamp(40px, 5.5vw, 76px); font-weight: 900; }
@@ -153,9 +148,6 @@
     }
     .btn-ghost:hover { background: rgba(255, 255, 255, 0.07); border-color: var(--border-strong); }
 
-    /* =========================================================
-       Header
-       ========================================================= */
     header {
       position: sticky;
       top: 0;
@@ -169,20 +161,27 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 16px 0;
+      padding: 2px 0;
     }
     .brand {
       display: flex;
       align-items: center;
-      gap: 10px;
       text-decoration: none;
-      color: var(--text);
-      font-weight: 800;
-      font-size: 18px;
-      letter-spacing: -0.01em;
+      /* Negative vertical margin lets the 100px logo overflow the otherwise
+         tight nav without pushing other rows. The header still has its
+         own 1px border + sticky bg so the visual line stays clean. */
+      margin: -8px 0;
     }
-    .brand img { width: 28px; height: 28px; }
-    .brand .accent { color: var(--primary); }
+    .brand img {
+      height: 100px;
+      width: auto;
+      object-fit: contain;
+      /* The source PNG is dark navy + light blue on transparent bg —
+         designed for light cards. On the dark landing we recolor it to a
+         white silhouette via filter, then add a subtle blue glow so it
+         still reads as branded rather than flat. */
+      filter: brightness(0) invert(1) drop-shadow(0 0 18px rgba(91, 140, 255, 0.45));
+    }
     .nav-links {
       display: flex;
       gap: 32px;
@@ -200,45 +199,38 @@
     .nav-links a:hover { color: var(--text); }
     @media (max-width: 720px) { .nav-links { display: none; } }
 
-    /* =========================================================
-       Hero
-       ========================================================= */
-    .hero {
-      padding: 80px 0 64px;
-      text-align: center;
-      position: relative;
+    .lang-switch {
+      display: inline-flex;
+      align-items: center;
+      padding: 4px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      margin-right: 12px;
+      font-size: 12px;
+      font-weight: 600;
     }
-    .hero h1 { margin-top: 24px; max-width: 900px; margin-left: auto; margin-right: auto; }
-    .hero p.lead {
-      margin: 24px auto 0;
-      text-align: center;
-    }
-    .hero-cta {
-      margin-top: 36px;
-      display: flex;
-      gap: 14px;
-      justify-content: center;
-      flex-wrap: wrap;
-    }
-    .hero-meta {
-      margin-top: 28px;
-      display: flex;
-      gap: 20px;
-      justify-content: center;
-      flex-wrap: wrap;
+    .lang-switch a {
+      padding: 4px 10px;
+      border-radius: 999px;
       color: var(--text-muted);
-      font-size: 13px;
+      text-decoration: none;
+      transition: color 120ms ease, background 120ms ease;
     }
+    .lang-switch a.active {
+      background: rgba(91, 140, 255, 0.18);
+      color: var(--text);
+    }
+    .lang-switch a:hover:not(.active) { color: var(--text-soft); }
+
+    .hero { padding: 80px 0 64px; text-align: center; position: relative; }
+    .hero h1 { margin-top: 24px; max-width: 900px; margin-left: auto; margin-right: auto; }
+    .hero p.lead { margin: 24px auto 0; text-align: center; }
+    .hero-cta { margin-top: 36px; display: flex; gap: 14px; justify-content: center; flex-wrap: wrap; }
+    .hero-meta { margin-top: 28px; display: flex; gap: 20px; justify-content: center; flex-wrap: wrap; color: var(--text-muted); font-size: 13px; }
     .hero-meta .check { color: var(--emerald); margin-right: 6px; }
 
-    /* Hero visual — stylized device frame with mock dashboard */
-    .hero-visual {
-      margin-top: 64px;
-      position: relative;
-      max-width: 1100px;
-      margin-left: auto;
-      margin-right: auto;
-    }
+    .hero-visual { margin-top: 64px; position: relative; max-width: 1100px; margin-left: auto; margin-right: auto; }
     .device-frame {
       background: linear-gradient(180deg, var(--surface-strong) 0%, var(--bg-2) 100%);
       border: 1px solid var(--border);
@@ -247,16 +239,8 @@
       box-shadow: var(--shadow-card), var(--shadow-glow);
       position: relative;
     }
-    .device-chrome {
-      display: flex;
-      gap: 6px;
-      padding: 4px 8px 12px;
-    }
-    .device-chrome .dot {
-      width: 12px;
-      height: 12px;
-      border-radius: 50%;
-    }
+    .device-chrome { display: flex; gap: 6px; padding: 4px 8px 12px; }
+    .device-chrome .dot { width: 12px; height: 12px; border-radius: 50%; }
     .device-chrome .dot:nth-child(1) { background: #ff5f56; }
     .device-chrome .dot:nth-child(2) { background: #ffbd2e; }
     .device-chrome .dot:nth-child(3) { background: #27c93f; }
@@ -297,10 +281,7 @@
       font-size: 12px;
       color: var(--text-soft);
     }
-    .mock-nav-item.active {
-      background: rgba(91, 140, 255, 0.15);
-      color: #b3c5ff;
-    }
+    .mock-nav-item.active { background: rgba(91, 140, 255, 0.15); color: #b3c5ff; }
     .mock-nav-item svg { width: 14px; height: 14px; opacity: 0.7; }
 
     .mock-content { display: flex; flex-direction: column; gap: 14px; }
@@ -323,45 +304,20 @@
     }
     .mock-chart-title { font-size: 12px; color: var(--text-soft); margin-bottom: 10px; }
 
-    /* =========================================================
-       Stats strip
-       ========================================================= */
     .stats {
       padding: 48px 0;
       border-top: 1px solid var(--border);
       border-bottom: 1px solid var(--border);
       background: rgba(91, 140, 255, 0.03);
     }
-    .stats-grid {
-      display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 32px;
-      text-align: center;
-    }
-    .stat-value {
-      font-size: clamp(28px, 3vw, 40px);
-      font-weight: 800;
-      font-variant-numeric: tabular-nums;
-    }
-    .stat-label {
-      font-size: 13px;
-      color: var(--text-muted);
-      margin-top: 4px;
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-    }
+    .stats-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 32px; text-align: center; }
+    .stat-value { font-size: clamp(28px, 3vw, 40px); font-weight: 800; font-variant-numeric: tabular-nums; }
+    .stat-label { font-size: 13px; color: var(--text-muted); margin-top: 4px; text-transform: uppercase; letter-spacing: 0.06em; }
     @media (max-width: 720px) { .stats-grid { grid-template-columns: repeat(2, 1fr); } }
 
-    /* =========================================================
-       Feature grid
-       ========================================================= */
     .section-head { text-align: center; max-width: 720px; margin: 0 auto 56px; }
     .section-head .lead { margin: 16px auto 0; }
-    .features {
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 20px;
-    }
+    .features { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
     @media (max-width: 980px) { .features { grid-template-columns: repeat(2, 1fr); } }
     @media (max-width: 640px) { .features { grid-template-columns: 1fr; } }
 
@@ -372,10 +328,7 @@
       padding: 28px;
       transition: transform 150ms ease, border-color 150ms ease;
     }
-    .feature:hover {
-      transform: translateY(-2px);
-      border-color: var(--border-strong);
-    }
+    .feature:hover { transform: translateY(-2px); border-color: var(--border-strong); }
     .feature-icon {
       width: 44px;
       height: 44px;
@@ -401,16 +354,7 @@
     .feature-icon.amber { background: rgba(245, 158, 11, 0.12); }
     .feature-icon.amber svg { stroke: var(--amber); }
 
-    /* =========================================================
-       Dashboards showcase
-       ========================================================= */
-    .showcase {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 80px;
-      align-items: center;
-      margin-bottom: 96px;
-    }
+    .showcase { display: grid; grid-template-columns: 1fr 1fr; gap: 80px; align-items: center; margin-bottom: 96px; }
     .showcase:last-child { margin-bottom: 0; }
     .showcase.reverse { direction: rtl; }
     .showcase.reverse > * { direction: ltr; }
@@ -419,19 +363,8 @@
       .showcase.reverse { direction: ltr; }
     }
     .showcase h2 { margin-bottom: 16px; }
-    .showcase ul {
-      list-style: none;
-      padding: 0;
-      margin: 24px 0 0;
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-    }
-    .showcase li {
-      padding-left: 28px;
-      position: relative;
-      color: var(--text-soft);
-    }
+    .showcase ul { list-style: none; padding: 0; margin: 24px 0 0; display: flex; flex-direction: column; gap: 10px; }
+    .showcase li { padding-left: 28px; position: relative; color: var(--text-soft); }
     .showcase li::before {
       content: "";
       position: absolute;
@@ -459,9 +392,6 @@
       box-shadow: var(--shadow-card);
     }
 
-    /* =========================================================
-       AI section
-       ========================================================= */
     .ai-card {
       background: linear-gradient(135deg, rgba(91, 140, 255, 0.08), rgba(139, 92, 246, 0.06), rgba(236, 72, 153, 0.06));
       border: 1px solid rgba(139, 92, 246, 0.25);
@@ -481,13 +411,7 @@
       right: -100px;
       pointer-events: none;
     }
-    .ai-grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 64px;
-      align-items: center;
-      position: relative;
-    }
+    .ai-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 64px; align-items: center; position: relative; }
     @media (max-width: 920px) { .ai-grid { grid-template-columns: 1fr; gap: 32px; } }
 
     .ai-chat-mock {
@@ -506,16 +430,8 @@
       padding: 10px 12px;
       color: #cdd8ff;
     }
-    .chat-msg.ai {
-      color: var(--text-soft);
-      padding: 6px 0;
-    }
-    .chat-msg.ai .label {
-      color: var(--accent);
-      font-weight: 600;
-      margin-bottom: 6px;
-      display: block;
-    }
+    .chat-msg.ai { color: var(--text-soft); padding: 6px 0; }
+    .chat-msg.ai .label { color: var(--accent); font-weight: 600; margin-bottom: 6px; display: block; }
     .typing-dot {
       display: inline-block;
       width: 6px;
@@ -527,23 +443,9 @@
     }
     .typing-dot:nth-child(2) { animation-delay: 0.2s; }
     .typing-dot:nth-child(3) { animation-delay: 0.4s; }
-    @keyframes blink {
-      0%, 80%, 100% { opacity: 0.3; }
-      40% { opacity: 1; }
-    }
+    @keyframes blink { 0%, 80%, 100% { opacity: 0.3; } 40% { opacity: 1; } }
 
-    /* =========================================================
-       Tech strip
-       ========================================================= */
-    .tech-strip {
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: center;
-      gap: 36px;
-      align-items: center;
-      padding: 32px 0;
-      opacity: 0.85;
-    }
+    .tech-strip { display: flex; flex-wrap: wrap; justify-content: center; gap: 36px; align-items: center; padding: 32px 0; opacity: 0.85; }
     .tech-pill {
       font-family: 'JetBrains Mono', monospace;
       font-size: 13px;
@@ -554,13 +456,7 @@
       background: rgba(255, 255, 255, 0.02);
     }
 
-    /* =========================================================
-       CTA + Footer
-       ========================================================= */
-    .cta {
-      text-align: center;
-      padding: 96px 0;
-    }
+    .cta { text-align: center; padding: 96px 0; }
     .cta-card {
       background: linear-gradient(135deg, rgba(91, 140, 255, 0.10), rgba(236, 72, 153, 0.10));
       border: 1px solid var(--border-strong);
@@ -582,8 +478,6 @@
     footer a:hover { color: var(--text); }
     .footer-meta { margin-top: 8px; font-size: 12px; }
 
-    /* EU funding disclosure — small, dim, but legible (~10.5px / 60% opacity).
-       Text is in Lithuanian per programme requirements. */
     .eu-disclosure {
       max-width: 880px;
       margin: 28px auto 0;
@@ -605,35 +499,36 @@
 
   <header>
     <nav class="nav container">
-      <a href="#" class="brand">
+      <a href="#" class="brand" aria-label="AutoIntel">
         <img src="/images/logo.png" alt="AutoIntel" />
-        <span>Auto<span class="accent">Intel</span></span>
       </a>
       <ul class="nav-links">
-        <li><a href="#features">Features</a></li>
-        <li><a href="#dashboards">Dashboards</a></li>
-        <li><a href="#ai">AI</a></li>
-        <li><a href="#stack">Stack</a></li>
+        <li><a href="#features">Funkcijos</a></li>
+        <li><a href="#dashboards">Skydeliai</a></li>
+        <li><a href="#ai">DI</a></li>
+        <li><a href="#stack">Technologijos</a></li>
       </ul>
-      <a class="btn btn-primary" href="https://app.autointel.lt/login">Sign in →</a>
+      <span class="lang-switch" aria-label="Kalba">
+        <a href="/" class="active">LT</a>
+        <a href="/en/">EN</a>
+      </span>
+      <a class="btn btn-primary" href="https://app.autointel.lt/login">Prisijungti →</a>
     </nav>
   </header>
 
-  <!-- =========================================================
-       HERO
-       ========================================================= -->
+  <!-- HERO -->
   <section class="hero container">
-    <span class="eyebrow"><span class="dot"></span> AI-Powered Fleet Intelligence</span>
-    <h1>Turn 2.3 million<br /><span class="gradient-text">vehicle records</span> into decisions.</h1>
-    <p class="lead">AutoIntel is an AI-native analytics platform built on the open Lithuanian transport registry. Forecast parts demand, drill into regional fleet trends, and query your market in plain language — all in one place.</p>
+    <span class="eyebrow"><span class="dot"></span> DI pagrįsta autoparko analitika</span>
+    <h1>Paverskite 2,3 mln.<br /><span class="gradient-text">transporto priemonių įrašų</span> sprendimais.</h1>
+    <p class="lead">AutoIntel — DI pagrindu sukurta analitikos platforma, paremta atvirais Lietuvos transporto registro duomenimis. Prognozuokite atsarginių dalių paklausą, gilinkitės į regionines tendencijas ir užduokite klausimus apie rinką paprasta kalba — viskas vienoje vietoje.</p>
     <div class="hero-cta">
-      <a class="btn btn-primary" href="https://app.autointel.lt/login">Launch the app →</a>
-      <a class="btn btn-ghost" href="#dashboards">See what's inside</a>
+      <a class="btn btn-primary" href="https://app.autointel.lt/login">Atidaryti aplikaciją →</a>
+      <a class="btn btn-ghost" href="#dashboards">Pamatykite, kas viduje</a>
     </div>
     <div class="hero-meta">
-      <span><span class="check">✓</span> Real Lithuanian fleet data</span>
-      <span><span class="check">✓</span> Gemini-powered AI</span>
-      <span><span class="check">✓</span> Production-grade infra</span>
+      <span><span class="check">✓</span> Tikri Lietuvos autoparko duomenys</span>
+      <span><span class="check">✓</span> Gemini varomas DI</span>
+      <span><span class="check">✓</span> Pramoninio lygio infrastruktūra</span>
     </div>
 
     <div class="hero-visual">
@@ -648,58 +543,58 @@
           <aside class="mock-sidebar">
             <div class="mock-nav-item active">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12l9-9 9 9M5 10v10h14V10"/></svg>
-              Fleet Overview
+              Autoparko apžvalga
             </div>
             <div class="mock-nav-item">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 12h18M12 3v18"/></svg>
-              Brand &amp; Model
+              Markės ir modeliai
             </div>
             <div class="mock-nav-item">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 21V7l9-4 9 4v14M9 21V11h6v10"/></svg>
-              Regional
+              Regionai
             </div>
             <div class="mock-nav-item">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 18l4-6 4 4 6-8 4 4"/></svg>
-              Fuel &amp; Emissions
+              Kuras ir emisijos
             </div>
             <div class="mock-nav-item">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
-              Age &amp; Mileage
+              Amžius ir rida
             </div>
             <div class="mock-nav-item">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 010 18M12 3a14 14 0 000 18"/></svg>
-              Import Origins
+              Importo kilmė
             </div>
             <div class="mock-nav-item">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2v6h6M6 2h8l6 6v14H6z"/></svg>
-              Parts Forecast
+              Dalių prognozė
             </div>
           </aside>
           <div class="mock-content">
             <div class="mock-kpi-row">
               <div class="mock-kpi">
-                <div class="mock-kpi-label">Total fleet</div>
-                <div class="mock-kpi-value">2,333,665</div>
-                <div class="mock-kpi-trend">↑ 1.2% YoY</div>
+                <div class="mock-kpi-label">Bendras autoparkas</div>
+                <div class="mock-kpi-value">2 333 665</div>
+                <div class="mock-kpi-trend">↑ 1,2% lyginant su 2024</div>
               </div>
               <div class="mock-kpi">
-                <div class="mock-kpi-label">Avg age</div>
-                <div class="mock-kpi-value">14.6y</div>
-                <div class="mock-kpi-trend" style="color:var(--amber)">↑ 0.3y</div>
+                <div class="mock-kpi-label">Vid. amžius</div>
+                <div class="mock-kpi-value">14,6 m.</div>
+                <div class="mock-kpi-trend" style="color:var(--amber)">↑ 0,3 m.</div>
               </div>
               <div class="mock-kpi">
-                <div class="mock-kpi-label">EV share</div>
-                <div class="mock-kpi-value">2.4%</div>
-                <div class="mock-kpi-trend">↑ 0.8pp</div>
+                <div class="mock-kpi-label">EV dalis</div>
+                <div class="mock-kpi-value">2,4%</div>
+                <div class="mock-kpi-trend">↑ 0,8 pp</div>
               </div>
               <div class="mock-kpi">
-                <div class="mock-kpi-label">Domestic origin</div>
-                <div class="mock-kpi-value">7.1%</div>
-                <div class="mock-kpi-trend" style="color:var(--text-muted)">→ stable</div>
+                <div class="mock-kpi-label">Vidaus kilmės</div>
+                <div class="mock-kpi-value">7,1%</div>
+                <div class="mock-kpi-trend" style="color:var(--text-muted)">→ stabili</div>
               </div>
             </div>
             <div class="mock-chart">
-              <div class="mock-chart-title">Monthly registrations · trailing 24 months</div>
+              <div class="mock-chart-title">Mėnesinės registracijos · paskutiniai 24 mėn.</div>
               <svg viewBox="0 0 700 160" preserveAspectRatio="none" style="width:100%;height:140px">
                 <defs>
                   <linearGradient id="g1" x1="0" x2="0" y1="0" y2="1">
@@ -722,38 +617,34 @@
     </div>
   </section>
 
-  <!-- =========================================================
-       STATS
-       ========================================================= -->
+  <!-- STATS -->
   <section class="stats">
     <div class="container stats-grid">
       <div>
-        <div class="stat-value gradient-text">2.3M+</div>
-        <div class="stat-label">Vehicle records</div>
+        <div class="stat-value gradient-text">2,3 mln.+</div>
+        <div class="stat-label">Transporto priemonių įrašų</div>
       </div>
       <div>
         <div class="stat-value gradient-text">9</div>
-        <div class="stat-label">Analytical surfaces</div>
+        <div class="stat-label">Analitinės skiltys</div>
       </div>
       <div>
         <div class="stat-value gradient-text">10</div>
-        <div class="stat-label">Apskritis regions</div>
+        <div class="stat-label">Apskričių</div>
       </div>
       <div>
-        <div class="stat-value gradient-text">12mo</div>
-        <div class="stat-label">Demand horizon</div>
+        <div class="stat-value gradient-text">12 mėn.</div>
+        <div class="stat-label">Prognozės horizontas</div>
       </div>
     </div>
   </section>
 
-  <!-- =========================================================
-       FEATURES GRID
-       ========================================================= -->
+  <!-- FEATURES -->
   <section id="features" class="section container">
     <div class="section-head">
-      <span class="eyebrow">Capabilities</span>
-      <h2 style="margin-top:16px">Everything you need to <span class="gradient-text">read the market</span></h2>
-      <p class="lead">Six pre-built dashboards, a full-fleet table view, AI-driven parts forecasting, and a chat agent that knows your data — purpose-built for the Lithuanian aftermarket.</p>
+      <span class="eyebrow">Galimybės</span>
+      <h2 style="margin-top:16px">Viskas, ko reikia, kad <span class="gradient-text">jaustumėte rinką</span></h2>
+      <p class="lead">Šeši paruošti skydeliai, viso autoparko lentelinė peržiūra, DI varoma atsarginių dalių prognozė ir pokalbių agentas, kuris pažįsta jūsų duomenis — sukurta būtent Lietuvos antrinei rinkai.</p>
     </div>
 
     <div class="features">
@@ -761,85 +652,83 @@
         <div class="feature-icon">
           <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18M5 21V8l7-4 7 4v13M9 21v-8h6v8"/></svg>
         </div>
-        <h3>Fleet Overview</h3>
-        <p>Top-line KPIs, registration trends, and brand leaders at a glance. The pulse-check page for the entire 2.3M-vehicle dataset.</p>
+        <h3>Autoparko apžvalga</h3>
+        <p>Pagrindiniai rodikliai, registracijų tendencijos ir lyderiaujančios markės iš pirmo žvilgsnio. Pulso patikrinimas viso 2,3 mln. autoparko duomenims.</p>
       </div>
       <div class="feature">
         <div class="feature-icon violet">
           <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/></svg>
         </div>
-        <h3>Brand &amp; Model Analysis</h3>
-        <p>Heatmaps, percentage-stack trends, and granular drilldowns across every <em>marke</em> &times; <em>komercinis_pav</em> combination on the road.</p>
+        <h3>Markių ir modelių analizė</h3>
+        <p>Šilumos žemėlapiai, procentinių dalių tendencijos ir detalūs įžvalgos kiekvienam <em>markė</em> &times; <em>komercinis pavadinimas</em> deriniui keliuose.</p>
       </div>
       <div class="feature">
         <div class="feature-icon cyan">
           <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2C8 6 6 9 6 12a6 6 0 0012 0c0-3-2-6-6-10z"/><circle cx="12" cy="12" r="2"/></svg>
         </div>
-        <h3>Regional Distribution</h3>
-        <p>Apskritis-level maps, fleet density, and migration patterns — drill down to any of Lithuania's 10 administrative regions.</p>
+        <h3>Regioninis pasiskirstymas</h3>
+        <p>Apskričių lygio žemėlapiai, autoparko tankumas ir migracijos modeliai — gilinkitės į bet kurią iš 10 Lietuvos apskričių.</p>
       </div>
       <div class="feature">
         <div class="feature-icon emerald">
           <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h2l3-9 4 18 3-9h6"/></svg>
         </div>
-        <h3>Fuel &amp; Emissions</h3>
-        <p>EV adoption curves, Euro-standard distribution, and fuel-mix shifts — track the pace of the transition vehicle by vehicle.</p>
+        <h3>Kuras ir emisijos</h3>
+        <p>Elektromobilių augimo kreivės, Euro standartų pasiskirstymas ir kuro mišinio pokyčiai — sekite perėjimo prie švarios energetikos tempą po vieną transporto priemonę.</p>
       </div>
       <div class="feature">
         <div class="feature-icon amber">
           <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
         </div>
-        <h3>Age &amp; Mileage</h3>
-        <p>Histograms by production year, body type, and registration cohort. Asterisk-flagged provenance so derived values stay honest.</p>
+        <h3>Amžius ir rida</h3>
+        <p>Histogramos pagal pagaminimo metus, kėbulo tipą ir registracijos kohortą. Žvaigždute pažymėta kilmė — kad išvestinės reikšmės išliktų sąžiningos.</p>
       </div>
       <div class="feature">
         <div class="feature-icon pink">
           <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 010 18M12 3a14 14 0 000 18"/></svg>
         </div>
-        <h3>Import Origins</h3>
-        <p>Domestic vs. EU vs. Non-EU bloc breakdowns, brand-by-origin matrix, and avg-age-by-origin to spot import-channel patterns.</p>
+        <h3>Importo kilmė</h3>
+        <p>Vidaus / ES / ne ES blokų suskaidymas, markių pagal kilmę matrica ir vidutinis amžius pagal kilmę — pamatysite importo kanalų modelius.</p>
       </div>
     </div>
   </section>
 
-  <!-- =========================================================
-       DASHBOARDS DEEP-DIVE
-       ========================================================= -->
+  <!-- DASHBOARDS DEEP-DIVE -->
   <section id="dashboards" class="section container">
     <div class="section-head">
-      <span class="eyebrow">Dashboards</span>
-      <h2 style="margin-top:16px">Built like the platforms <span class="gradient-text">you already use</span></h2>
-      <p class="lead">Single-graph-per-row layouts, theme-locked colors, tabular-numerals everywhere — every screen is built to the same design rubric so cross-comparing pages takes zero translation.</p>
+      <span class="eyebrow">Skydeliai</span>
+      <h2 style="margin-top:16px">Sukurta kaip platformos, <span class="gradient-text">kurias jau pažįstate</span></h2>
+      <p class="lead">Vienas grafikas vienoje eilutėje, temos pagrindu užfiksuotos spalvos, lentelinis skaitmenų formatas visur — kiekvienas ekranas pastatytas pagal tą pačią dizaino taisyklių sistemą, todėl puslapių palyginimas nereikalauja papildomo aiškinimo.</p>
     </div>
 
     <!-- Showcase 1: Fleet Database -->
     <div class="showcase">
       <div>
-        <span class="eyebrow">Fleet Database</span>
-        <h2 style="margin-top:14px">Query 2.3M vehicles<br />in real time.</h2>
-        <p style="margin-top:14px">The classic spreadsheet view — but server-side filtered, paginated, and searched across <code style="background:rgba(0,0,0,.3);padding:2px 6px;border-radius:4px;font-size:90%">marke</code> + <code style="background:rgba(0,0,0,.3);padding:2px 6px;border-radius:4px;font-size:90%">komercinis_pav</code> with one keystroke.</p>
+        <span class="eyebrow">Autoparko duomenų bazė</span>
+        <h2 style="margin-top:14px">Apklauskite 2,3 mln.<br />transporto priemonių realiu laiku.</h2>
+        <p style="margin-top:14px">Klasikinė lentelės peržiūra — bet su serverio pusės filtravimu, puslapiavimu ir paieška per <code style="background:rgba(0,0,0,.3);padding:2px 6px;border-radius:4px;font-size:90%">marke</code> + <code style="background:rgba(0,0,0,.3);padding:2px 6px;border-radius:4px;font-size:90%">komercinis_pav</code> vienu klavišo paspaudimu.</p>
         <ul>
-          <li>Click-through faceted filters via the canonical <em>FilterModal</em> pattern</li>
-          <li>Multi-axis sort, paginated at the database edge</li>
-          <li>Fuzzy ILIKE across brand + model in milliseconds</li>
-          <li>URL-encoded filter state — share a query as a link</li>
+          <li>Spaudžiami filtrai per kanoninį <em>FilterModal</em> šabloną</li>
+          <li>Kelių stulpelių rūšiavimas, puslapiavimas duomenų bazės pusėje</li>
+          <li>Nepilna ILIKE paieška per markę + modelį per milisekundes</li>
+          <li>URL koduota filtrų būsena — dalykitės užklausa kaip nuoroda</li>
         </ul>
       </div>
       <div class="showcase-visual">
         <div style="font-family:'JetBrains Mono',monospace;font-size:11px;color:var(--text-muted);margin-bottom:12px">/api/v1/vehicles?brand=BMW&amp;fuel_category=diesel&amp;page=1</div>
         <div style="display:grid;grid-template-columns:1fr 1fr 80px 80px;gap:8px;font-size:11px;font-weight:600;color:var(--text-muted);text-transform:uppercase;letter-spacing:.06em;margin-bottom:8px;padding-bottom:8px;border-bottom:1px solid var(--border)">
-          <div>Brand</div><div>Model</div><div style="text-align:right">Year</div><div style="text-align:right">Count</div>
+          <div>Markė</div><div>Modelis</div><div style="text-align:right">Metai</div><div style="text-align:right">Kiekis</div>
         </div>
         <div style="display:flex;flex-direction:column;gap:6px;font-size:13px;font-variant-numeric:tabular-nums">
-          <div style="display:grid;grid-template-columns:1fr 1fr 80px 80px;gap:8px"><span>BMW</span><span style="color:var(--text-soft)">320d</span><span style="text-align:right;color:var(--text-soft)">2018</span><span style="text-align:right">12,408</span></div>
-          <div style="display:grid;grid-template-columns:1fr 1fr 80px 80px;gap:8px"><span>BMW</span><span style="color:var(--text-soft)">520d</span><span style="text-align:right;color:var(--text-soft)">2017</span><span style="text-align:right">9,317</span></div>
-          <div style="display:grid;grid-template-columns:1fr 1fr 80px 80px;gap:8px"><span>BMW</span><span style="color:var(--text-soft)">X5</span><span style="text-align:right;color:var(--text-soft)">2019</span><span style="text-align:right">7,881</span></div>
-          <div style="display:grid;grid-template-columns:1fr 1fr 80px 80px;gap:8px"><span>BMW</span><span style="color:var(--text-soft)">318d</span><span style="text-align:right;color:var(--text-soft)">2016</span><span style="text-align:right">6,544</span></div>
-          <div style="display:grid;grid-template-columns:1fr 1fr 80px 80px;gap:8px"><span>BMW</span><span style="color:var(--text-soft)">X3</span><span style="text-align:right;color:var(--text-soft)">2018</span><span style="text-align:right">5,990</span></div>
-          <div style="display:grid;grid-template-columns:1fr 1fr 80px 80px;gap:8px"><span>BMW</span><span style="color:var(--text-soft)">525d</span><span style="text-align:right;color:var(--text-soft)">2015</span><span style="text-align:right">4,472</span></div>
+          <div style="display:grid;grid-template-columns:1fr 1fr 80px 80px;gap:8px"><span>BMW</span><span style="color:var(--text-soft)">320d</span><span style="text-align:right;color:var(--text-soft)">2018</span><span style="text-align:right">12 408</span></div>
+          <div style="display:grid;grid-template-columns:1fr 1fr 80px 80px;gap:8px"><span>BMW</span><span style="color:var(--text-soft)">520d</span><span style="text-align:right;color:var(--text-soft)">2017</span><span style="text-align:right">9 317</span></div>
+          <div style="display:grid;grid-template-columns:1fr 1fr 80px 80px;gap:8px"><span>BMW</span><span style="color:var(--text-soft)">X5</span><span style="text-align:right;color:var(--text-soft)">2019</span><span style="text-align:right">7 881</span></div>
+          <div style="display:grid;grid-template-columns:1fr 1fr 80px 80px;gap:8px"><span>BMW</span><span style="color:var(--text-soft)">318d</span><span style="text-align:right;color:var(--text-soft)">2016</span><span style="text-align:right">6 544</span></div>
+          <div style="display:grid;grid-template-columns:1fr 1fr 80px 80px;gap:8px"><span>BMW</span><span style="color:var(--text-soft)">X3</span><span style="text-align:right;color:var(--text-soft)">2018</span><span style="text-align:right">5 990</span></div>
+          <div style="display:grid;grid-template-columns:1fr 1fr 80px 80px;gap:8px"><span>BMW</span><span style="color:var(--text-soft)">525d</span><span style="text-align:right;color:var(--text-soft)">2015</span><span style="text-align:right">4 472</span></div>
         </div>
         <div style="margin-top:14px;padding-top:10px;border-top:1px solid var(--border);display:flex;justify-content:space-between;font-size:11px;color:var(--text-muted)">
-          <span>Showing 1–6 of 142,803</span><span>Page 1 / 23,801</span>
+          <span>Rodoma 1–6 iš 142 803</span><span>Puslapis 1 / 23 801</span>
         </div>
       </div>
     </div>
@@ -847,20 +736,20 @@
     <!-- Showcase 2: AI Parts Forecast -->
     <div class="showcase reverse">
       <div>
-        <span class="eyebrow">AI Parts Forecast</span>
-        <h2 style="margin-top:14px">Predict demand with<br /><span class="gradient-text">grounded confidence.</span></h2>
-        <p style="margin-top:14px">A two-stage architecture: Gemini supplies a cached service-schedule knowledge base; a deterministic SQL projection scores every vehicle in your fleet against that knowledge — never the other way around.</p>
+        <span class="eyebrow">DI dalių prognozė</span>
+        <h2 style="margin-top:14px">Prognozuokite paklausą su<br /><span class="gradient-text">duomenimis pagrįstu pasitikėjimu.</span></h2>
+        <p style="margin-top:14px">Dviejų pakopų architektūra: Gemini pateikia talpyklintą atsarginių dalių aptarnavimo grafiko žinių bazę; deterministinė SQL projekcija įvertina kiekvieną jūsų autoparko transporto priemonę pagal tas žinias — niekada atvirkščiai.</p>
         <ul>
-          <li>3-, 6-, and 12-month demand windows pre-computed</li>
-          <li>80% confidence intervals from cohort percentile bands</li>
-          <li>Mileage projection by age &times; fuel &times; region cohort</li>
-          <li>Admin review for low-confidence schedule rows</li>
+          <li>3, 6 ir 12 mėnesių paklausos langai iš anksto apskaičiuoti</li>
+          <li>80% pasitikėjimo intervalai iš kohortų procentilių juostų</li>
+          <li>Ridos prognozė pagal amžių &times; kurą &times; regiono kohortą</li>
+          <li>Administratoriaus peržiūra mažo pasitikėjimo grafiko eilutėms</li>
         </ul>
       </div>
       <div class="showcase-visual">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:18px">
-          <div style="font-size:13px;color:var(--text-muted)">Brake pads · BMW 320d · 12-month demand</div>
-          <span class="eyebrow" style="font-size:10px">80% CI</span>
+          <div style="font-size:13px;color:var(--text-muted)">Stabdžių kaladėlės · BMW 320d · 12 mėn. paklausa</div>
+          <span class="eyebrow" style="font-size:10px">80% PI</span>
         </div>
         <div style="position:relative;height:160px;margin-bottom:8px">
           <svg viewBox="0 0 600 160" style="width:100%;height:100%" preserveAspectRatio="none">
@@ -870,14 +759,11 @@
                 <stop offset="100%" stop-color="#8b5cf6" stop-opacity="0.06"/>
               </linearGradient>
             </defs>
-            <!-- CI band -->
             <path d="M0 80 L50 70 L100 65 L150 55 L200 50 L250 40 L300 35 L350 25 L400 20 L450 18 L500 15 L550 12 L600 10
                      L600 50 L550 55 L500 60 L450 64 L400 68 L350 75 L300 82 L250 90 L200 98 L150 105 L100 112 L50 118 L0 120 Z"
                   fill="url(#ci)"/>
-            <!-- median line -->
             <path d="M0 100 L50 92 L100 86 L150 76 L200 70 L250 60 L300 55 L350 45 L400 40 L450 38 L500 35 L550 33 L600 30"
                   fill="none" stroke="#8b5cf6" stroke-width="2.5"/>
-            <!-- p10/p90 dashed -->
             <path d="M0 120 L50 118 L100 112 L150 105 L200 98 L250 90 L300 82 L350 75 L400 68 L450 64 L500 60 L550 55 L600 50"
                   fill="none" stroke="#8b5cf6" stroke-width="1" stroke-dasharray="3 3" opacity="0.5"/>
             <path d="M0 80 L50 70 L100 65 L150 55 L200 50 L250 40 L300 35 L350 25 L400 20 L450 18 L500 15 L550 12 L600 10"
@@ -885,71 +771,67 @@
           </svg>
         </div>
         <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px;font-size:11px;color:var(--text-muted)">
-          <div><div style="color:var(--text-soft);font-size:18px;font-weight:700;font-variant-numeric:tabular-nums">2,140</div>3-mo p50</div>
-          <div><div style="color:var(--text-soft);font-size:18px;font-weight:700;font-variant-numeric:tabular-nums">5,820</div>6-mo p50</div>
-          <div><div style="color:var(--text-soft);font-size:18px;font-weight:700;font-variant-numeric:tabular-nums">12,340</div>12-mo p50</div>
+          <div><div style="color:var(--text-soft);font-size:18px;font-weight:700;font-variant-numeric:tabular-nums">2 140</div>3 mėn. p50</div>
+          <div><div style="color:var(--text-soft);font-size:18px;font-weight:700;font-variant-numeric:tabular-nums">5 820</div>6 mėn. p50</div>
+          <div><div style="color:var(--text-soft);font-size:18px;font-weight:700;font-variant-numeric:tabular-nums">12 340</div>12 mėn. p50</div>
         </div>
       </div>
     </div>
 
-    <!-- Showcase 3: Real product (login + sidebar screenshot) -->
+    <!-- Showcase 3: Live product -->
     <div class="showcase">
       <div>
-        <span class="eyebrow">Live product</span>
-        <h2 style="margin-top:14px">Production-grade<br />from day one.</h2>
-        <p style="margin-top:14px">Built on the modular-monolith pattern and deployed to Google Cloud — Cloud Run for the API, Cloud SQL for state, GCE for the worker stack, Secret Manager for everything sensitive.</p>
+        <span class="eyebrow">Veikiantis produktas</span>
+        <h2 style="margin-top:14px">Pramoninio lygio<br />nuo pirmos dienos.</h2>
+        <p style="margin-top:14px">Sukurta pagal modulinio monolito modelį ir įdiegta Google Cloud platformoje — Cloud Run programų sąsajai, Cloud SQL būsenai, GCE darbuotojų aplinkai, Secret Manager visiems jautriems duomenims.</p>
         <ul>
-          <li>Argon2id sessions, server-side, Postgres-backed</li>
-          <li>VPC-private database; no public surface</li>
-          <li>Sentry + Logfire wired end-to-end</li>
-          <li>Single-tenant, ready for multi-tenant the day you need it</li>
+          <li>Argon2id sesijos, serverio pusėje, saugomos Postgres</li>
+          <li>VPC-private duomenų bazė; jokio viešo paviršiaus</li>
+          <li>Sentry + Logfire integruoti per visą sistemą</li>
+          <li>Vieno kliento, pasiruošę kelių klientų režimui prireikus</li>
         </ul>
       </div>
       <div class="showcase-visual" style="padding:0;overflow:hidden">
-        <img src="/images/login.png" alt="AutoIntel login" style="width:100%;display:block;border-radius:18px"/>
+        <img src="/images/login.png" alt="AutoIntel prisijungimas" style="width:100%;display:block;border-radius:18px"/>
       </div>
     </div>
   </section>
 
-  <!-- =========================================================
-       AI SECTION
-       ========================================================= -->
+  <!-- AI -->
   <section id="ai" class="section container">
     <div class="ai-card">
       <div class="ai-grid">
         <div>
-          <span class="eyebrow">AI Assistant</span>
-          <h2 style="margin-top:18px">Ask your fleet<br /><span class="gradient-text">in plain language.</span></h2>
-          <p style="margin-top:18px;color:var(--text-soft);font-size:17px">A Pydantic AI agent over Gemini Pro — grounded on your tables, with read-only SQL tools the model can call to fetch fresh numbers. Never invents data; cites every claim back to the row count it computed.</p>
+          <span class="eyebrow">DI asistentas</span>
+          <h2 style="margin-top:18px">Klauskite savo autoparko<br /><span class="gradient-text">paprasta kalba.</span></h2>
+          <p style="margin-top:18px;color:var(--text-soft);font-size:17px">Pydantic AI agentas, varomas Gemini Pro — paremtas jūsų lentelėmis, su tik skaitymo SQL įrankiais, kuriuos modelis gali iškviesti, kad gautų šviežius skaičius. Niekada nesugalvoja duomenų; kiekvieną teiginį pagrindžia tiksliu eilučių skaičiumi.</p>
           <div style="margin-top:32px;display:flex;gap:12px;flex-wrap:wrap">
-            <a class="btn btn-primary" href="https://app.autointel.lt/login">Try the chat →</a>
-            <a class="btn btn-ghost" href="#stack">How it works</a>
+            <a class="btn btn-primary" href="https://app.autointel.lt/login">Išbandyti pokalbį →</a>
+            <a class="btn btn-ghost" href="#stack">Kaip tai veikia</a>
           </div>
         </div>
         <div class="ai-chat-mock">
-          <div class="chat-msg user">How many EVs registered in Vilnius county in 2024?</div>
+          <div class="chat-msg user">Kiek elektromobilių užregistruota Vilniaus apskrityje 2024 m.?</div>
           <div class="chat-msg ai">
             <span class="label">▸ AutoIntel</span>
-            In Vilnius county there were <strong style="color:var(--text)">3,847 EVs</strong> registered in 2024 — up <strong style="color:var(--emerald)">+38% YoY</strong> from 2,790 in 2023. Tesla Model Y leads with 612 units (16%), followed by VW ID.4 (288).
+            Vilniaus apskrityje 2024 m. užregistruota <strong style="color:var(--text)">3 847 elektromobilių</strong> — <strong style="color:var(--emerald)">+38% lyginant su 2023 m.</strong> (2 790). Pirmauja Tesla Model Y su 612 vienetų (16%), antroje vietoje VW ID.4 (288).
           </div>
-          <div class="chat-msg user">Top 3 brands by 12-month brake-pad demand?</div>
+          <div class="chat-msg user">Trys populiariausios markės pagal 12 mėn. stabdžių kaladėlių poreikį?</div>
           <div class="chat-msg ai">
             <span class="label">▸ AutoIntel</span>
-            <span style="color:var(--text-muted)">Computing across 2.3M vehicles<span class="typing-dot"></span><span class="typing-dot"></span><span class="typing-dot"></span></span>
+            <span style="color:var(--text-muted)">Skaičiuojama per 2,3 mln. transporto priemonių<span class="typing-dot"></span><span class="typing-dot"></span><span class="typing-dot"></span></span>
           </div>
         </div>
       </div>
     </div>
   </section>
 
-  <!-- =========================================================
-       TECH STACK
-       ========================================================= -->
+  <!-- TECH STACK -->
   <section id="stack" class="section container" style="padding-top:32px">
     <div class="section-head">
-      <span class="eyebrow">Engineering</span>
-      <h2 style="margin-top:16px">Modern stack, <span class="gradient-text">no shortcuts</span></h2>
-      <p class="lead">Spec-driven, agent-implemented, ADR-tracked. Every architectural decision is committed to the repository as a versioned record.</p>
+      <span class="eyebrow">Inžinerija</span>
+      <h2 style="margin-top:16px">Šiuolaikinis stack'as, <span class="gradient-text">jokių kompromisų</span></h2>
+      <p class="lead">Specifikacijomis pagrįstas, agentų implementuotas, ADR sekamas. Kiekvienas architektūrinis sprendimas įrašomas į projekto saugyklą kaip versionuotas dokumentas.</p>
     </div>
     <div class="tech-strip">
       <span class="tech-pill">FastAPI</span>
@@ -969,21 +851,16 @@
     </div>
   </section>
 
-  <!-- =========================================================
-       CTA
-       ========================================================= -->
+  <!-- CTA -->
   <section class="cta container">
     <div class="cta-card">
-      <span class="eyebrow">Ready when you are</span>
-      <h2 style="margin-top:16px">Start exploring the<br /><span class="gradient-text">Lithuanian aftermarket.</span></h2>
-      <p>Sign in to see live KPIs, drill into any region or brand, and put the AI assistant to work on your hardest demand questions.</p>
-      <a class="btn btn-primary" href="https://app.autointel.lt/login" style="font-size:16px;padding:16px 32px">Launch AutoIntel →</a>
+      <span class="eyebrow">Pasiruošę, kai esate jūs</span>
+      <h2 style="margin-top:16px">Pradėkite tyrinėti<br /><span class="gradient-text">Lietuvos antrinę rinką.</span></h2>
+      <p>Prisijunkite ir pamatysite gyvus rodiklius, gilinkitės į bet kurią apskritį ar markę, paleiskite DI asistentą prie sunkiausių paklausos klausimų.</p>
+      <a class="btn btn-primary" href="https://app.autointel.lt/login" style="font-size:16px;padding:16px 32px">Atidaryti AutoIntel →</a>
     </div>
   </section>
 
-  <!-- =========================================================
-       FOOTER
-       ========================================================= -->
   <footer>
     <div class="container">
       <div>
@@ -992,7 +869,7 @@
         <a href="mailto:tech@autointel.lt">tech@autointel.lt</a>
       </div>
       <div class="footer-meta">
-        © <script>document.write(new Date().getFullYear())</script> AutoIntel · Built on open Lithuanian transport-registry data
+        © <script>document.write(new Date().getFullYear())</script> AutoIntel · Sukurta naudojant atvirus Lietuvos transporto registro duomenis
       </div>
 
       <div class="eu-disclosure" lang="lt">

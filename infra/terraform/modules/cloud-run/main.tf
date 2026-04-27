@@ -52,7 +52,10 @@ resource "google_cloud_run_v2_service" "backend" {
     max_instance_request_concurrency = 80
 
     scaling {
-      min_instance_count = 0
+      # min=1 + cpu_idle=false below = always-warm instance with CPU
+      # fully allocated; eliminates cold starts at the cost of one
+      # vCPU billed 24/7. Bump max if you expect bursty traffic.
+      min_instance_count = 1
       max_instance_count = 5
     }
 
@@ -77,7 +80,10 @@ resource "google_cloud_run_v2_service" "backend" {
           cpu    = "1"
           memory = "2Gi"
         }
-        cpu_idle = true
+        # cpu_idle=false keeps CPU fully allocated even between requests so
+        # the FastAPI worker stays hot (no Python re-import / DB-pool
+        # warm-up on the next request). Pair with scaling.min=1 above.
+        cpu_idle = false
       }
 
       dynamic "env" {

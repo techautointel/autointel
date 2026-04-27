@@ -1,0 +1,323 @@
+- generic [active] [ref=e1]:
+  - banner [ref=e4]:
+    - navigation [ref=e5]:
+      - link "AutoIntel" [ref=e6] [cursor=pointer]:
+        - /url: "#"
+        - img "AutoIntel" [ref=e7]
+      - list [ref=e8]:
+        - listitem [ref=e9]:
+          - link "Funkcijos" [ref=e10] [cursor=pointer]:
+            - /url: "#features"
+        - listitem [ref=e11]:
+          - link "Skydeliai" [ref=e12] [cursor=pointer]:
+            - /url: "#dashboards"
+        - listitem [ref=e13]:
+          - link "DI" [ref=e14] [cursor=pointer]:
+            - /url: "#ai"
+        - listitem [ref=e15]:
+          - link "Technologijos" [ref=e16] [cursor=pointer]:
+            - /url: "#stack"
+      - generic "Kalba" [ref=e17]:
+        - link "LT" [ref=e18] [cursor=pointer]:
+          - /url: /
+        - link "EN" [ref=e19] [cursor=pointer]:
+          - /url: /en/
+      - link "Prisijungti →" [ref=e20] [cursor=pointer]:
+        - /url: https://app.autointel.lt/login
+  - generic [ref=e21]:
+    - generic [ref=e22]: DI pagrįsta autoparko analitika
+    - heading "Paverskite 2,3 mln. transporto priemonių įrašų sprendimais." [level=1] [ref=e24]:
+      - text: Paverskite 2,3 mln.
+      - text: transporto priemonių įrašų sprendimais.
+    - paragraph [ref=e25]: AutoIntel — DI pagrindu sukurta analitikos platforma, paremta atvirais Lietuvos transporto registro duomenimis. Prognozuokite atsarginių dalių paklausą, gilinkitės į regionines tendencijas ir užduokite klausimus apie rinką paprasta kalba — viskas vienoje vietoje.
+    - generic [ref=e26]:
+      - link "Atidaryti aplikaciją →" [ref=e27] [cursor=pointer]:
+        - /url: https://app.autointel.lt/login
+      - link "Pamatykite, kas viduje" [ref=e28] [cursor=pointer]:
+        - /url: "#dashboards"
+    - generic [ref=e29]:
+      - generic [ref=e30]: ✓ Tikri Lietuvos autoparko duomenys
+      - generic [ref=e31]: ✓ Gemini varomas DI
+      - generic [ref=e32]: ✓ Pramoninio lygio infrastruktūra
+    - generic [ref=e34]:
+      - generic [ref=e39]: app.autointel.lt/fleet-overview
+      - generic [ref=e40]:
+        - complementary [ref=e41]:
+          - generic [ref=e42]:
+            - img [ref=e43]
+            - text: Autoparko apžvalga
+          - generic [ref=e45]:
+            - img [ref=e46]
+            - text: Markės ir modeliai
+          - generic [ref=e49]:
+            - img [ref=e50]
+            - text: Regionai
+          - generic [ref=e52]:
+            - img [ref=e53]
+            - text: Kuras ir emisijos
+          - generic [ref=e55]:
+            - img [ref=e56]
+            - text: Amžius ir rida
+          - generic [ref=e59]:
+            - img [ref=e60]
+            - text: Importo kilmė
+          - generic [ref=e63]:
+            - img [ref=e64]
+            - text: Dalių prognozė
+        - generic [ref=e66]:
+          - generic [ref=e67]:
+            - generic [ref=e68]:
+              - generic [ref=e69]: Bendras autoparkas
+              - generic [ref=e70]: 2 333 665
+              - generic [ref=e71]: ↑ 1,2% lyginant su 2024
+            - generic [ref=e72]:
+              - generic [ref=e73]: Vid. amžius
+              - generic [ref=e74]: 14,6 m.
+              - generic [ref=e75]: ↑ 0,3 m.
+            - generic [ref=e76]:
+              - generic [ref=e77]: EV dalis
+              - generic [ref=e78]: 2,4%
+              - generic [ref=e79]: ↑ 0,8 pp
+            - generic [ref=e80]:
+              - generic [ref=e81]: Vidaus kilmės
+              - generic [ref=e82]: 7,1%
+              - generic [ref=e83]: → stabili
+          - generic [ref=e84]:
+            - generic [ref=e85]: Mėnesinės registracijos · paskutiniai 24 mėn.
+            - img [ref=e86]
+  - generic [ref=e90]:
+    - generic [ref=e91]:
+      - generic [ref=e92]: 2,3 mln.+
+      - generic [ref=e93]: Transporto priemonių įrašų
+    - generic [ref=e94]:
+      - generic [ref=e95]: "9"
+      - generic [ref=e96]: Analitinės skiltys
+    - generic [ref=e97]:
+      - generic [ref=e98]: "10"
+      - generic [ref=e99]: Apskričių
+    - generic [ref=e100]:
+      - generic [ref=e101]: 12 mėn.
+      - generic [ref=e102]: Prognozės horizontas
+  - generic [ref=e103]:
+    - generic [ref=e104]:
+      - generic [ref=e105]: Galimybės
+      - heading "Viskas, ko reikia, kad jaustumėte rinką" [level=2] [ref=e106]
+      - paragraph [ref=e107]: Šeši paruošti skydeliai, viso autoparko lentelinė peržiūra, DI varoma atsarginių dalių prognozė ir pokalbių agentas, kuris pažįsta jūsų duomenis — sukurta būtent Lietuvos antrinei rinkai.
+    - generic [ref=e108]:
+      - generic [ref=e109]:
+        - img [ref=e111]
+        - heading "Autoparko apžvalga" [level=3] [ref=e113]
+        - paragraph [ref=e114]: Pagrindiniai rodikliai, registracijų tendencijos ir lyderiaujančios markės iš pirmo žvilgsnio. Pulso patikrinimas viso 2,3 mln. autoparko duomenims.
+      - generic [ref=e115]:
+        - img [ref=e117]
+        - heading "Markių ir modelių analizė" [level=3] [ref=e120]
+        - paragraph [ref=e121]:
+          - text: Šilumos žemėlapiai, procentinių dalių tendencijos ir detalūs įžvalgos kiekvienam
+          - emphasis [ref=e122]: markė
+          - text: ×
+          - emphasis [ref=e123]: komercinis pavadinimas
+          - text: deriniui keliuose.
+      - generic [ref=e124]:
+        - img [ref=e126]
+        - heading "Regioninis pasiskirstymas" [level=3] [ref=e129]
+        - paragraph [ref=e130]: Apskričių lygio žemėlapiai, autoparko tankumas ir migracijos modeliai — gilinkitės į bet kurią iš 10 Lietuvos apskričių.
+      - generic [ref=e131]:
+        - img [ref=e133]
+        - heading "Kuras ir emisijos" [level=3] [ref=e135]
+        - paragraph [ref=e136]: Elektromobilių augimo kreivės, Euro standartų pasiskirstymas ir kuro mišinio pokyčiai — sekite perėjimo prie švarios energetikos tempą po vieną transporto priemonę.
+      - generic [ref=e137]:
+        - img [ref=e139]
+        - heading "Amžius ir rida" [level=3] [ref=e142]
+        - paragraph [ref=e143]: Histogramos pagal pagaminimo metus, kėbulo tipą ir registracijos kohortą. Žvaigždute pažymėta kilmė — kad išvestinės reikšmės išliktų sąžiningos.
+      - generic [ref=e144]:
+        - img [ref=e146]
+        - heading "Importo kilmė" [level=3] [ref=e149]
+        - paragraph [ref=e150]: Vidaus / ES / ne ES blokų suskaidymas, markių pagal kilmę matrica ir vidutinis amžius pagal kilmę — pamatysite importo kanalų modelius.
+  - generic [ref=e151]:
+    - generic [ref=e152]:
+      - generic [ref=e153]: Skydeliai
+      - heading "Sukurta kaip platformos, kurias jau pažįstate" [level=2] [ref=e154]
+      - paragraph [ref=e155]: Vienas grafikas vienoje eilutėje, temos pagrindu užfiksuotos spalvos, lentelinis skaitmenų formatas visur — kiekvienas ekranas pastatytas pagal tą pačią dizaino taisyklių sistemą, todėl puslapių palyginimas nereikalauja papildomo aiškinimo.
+    - generic [ref=e156]:
+      - generic [ref=e157]:
+        - generic [ref=e158]: Autoparko duomenų bazė
+        - heading "Apklauskite 2,3 mln. transporto priemonių realiu laiku." [level=2] [ref=e159]:
+          - text: Apklauskite 2,3 mln.
+          - text: transporto priemonių realiu laiku.
+        - paragraph [ref=e160]:
+          - text: Klasikinė lentelės peržiūra — bet su serverio pusės filtravimu, puslapiavimu ir paieška per
+          - code [ref=e161]: marke
+          - text: +
+          - code [ref=e162]: komercinis_pav
+          - text: vienu klavišo paspaudimu.
+        - list [ref=e163]:
+          - listitem [ref=e164]:
+            - text: Spaudžiami filtrai per kanoninį
+            - emphasis [ref=e165]: FilterModal
+            - text: šabloną ✓
+          - listitem [ref=e166]: Kelių stulpelių rūšiavimas, puslapiavimas duomenų bazės pusėje ✓
+          - listitem [ref=e167]: Nepilna ILIKE paieška per markę + modelį per milisekundes ✓
+          - listitem [ref=e168]: URL koduota filtrų būsena — dalykitės užklausa kaip nuoroda ✓
+      - generic [ref=e169]:
+        - generic [ref=e170]: /api/v1/vehicles?brand=BMW&fuel_category=diesel&page=1
+        - generic [ref=e171]:
+          - generic [ref=e172]: Markė
+          - generic [ref=e173]: Modelis
+          - generic [ref=e174]: Metai
+          - generic [ref=e175]: Kiekis
+        - generic [ref=e176]:
+          - generic [ref=e177]:
+            - generic [ref=e178]: BMW
+            - generic [ref=e179]: 320d
+            - generic [ref=e180]: "2018"
+            - generic [ref=e181]: 12 408
+          - generic [ref=e182]:
+            - generic [ref=e183]: BMW
+            - generic [ref=e184]: 520d
+            - generic [ref=e185]: "2017"
+            - generic [ref=e186]: 9 317
+          - generic [ref=e187]:
+            - generic [ref=e188]: BMW
+            - generic [ref=e189]: X5
+            - generic [ref=e190]: "2019"
+            - generic [ref=e191]: 7 881
+          - generic [ref=e192]:
+            - generic [ref=e193]: BMW
+            - generic [ref=e194]: 318d
+            - generic [ref=e195]: "2016"
+            - generic [ref=e196]: 6 544
+          - generic [ref=e197]:
+            - generic [ref=e198]: BMW
+            - generic [ref=e199]: X3
+            - generic [ref=e200]: "2018"
+            - generic [ref=e201]: 5 990
+          - generic [ref=e202]:
+            - generic [ref=e203]: BMW
+            - generic [ref=e204]: 525d
+            - generic [ref=e205]: "2015"
+            - generic [ref=e206]: 4 472
+        - generic [ref=e207]:
+          - generic [ref=e208]: Rodoma 1–6 iš 142 803
+          - generic [ref=e209]: Puslapis 1 / 23 801
+    - generic [ref=e210]:
+      - generic [ref=e211]:
+        - generic [ref=e212]: DI dalių prognozė
+        - heading "Prognozuokite paklausą su duomenimis pagrįstu pasitikėjimu." [level=2] [ref=e213]:
+          - text: Prognozuokite paklausą su
+          - text: duomenimis pagrįstu pasitikėjimu.
+        - paragraph [ref=e214]: "Dviejų pakopų architektūra: Gemini pateikia talpyklintą atsarginių dalių aptarnavimo grafiko žinių bazę; deterministinė SQL projekcija įvertina kiekvieną jūsų autoparko transporto priemonę pagal tas žinias — niekada atvirkščiai."
+        - list [ref=e215]:
+          - listitem [ref=e216]: 3, 6 ir 12 mėnesių paklausos langai iš anksto apskaičiuoti ✓
+          - listitem [ref=e217]: 80% pasitikėjimo intervalai iš kohortų procentilių juostų ✓
+          - listitem [ref=e218]: Ridos prognozė pagal amžių × kurą × regiono kohortą ✓
+          - listitem [ref=e219]: Administratoriaus peržiūra mažo pasitikėjimo grafiko eilutėms ✓
+      - generic [ref=e220]:
+        - generic [ref=e221]:
+          - generic [ref=e222]: Stabdžių kaladėlės · BMW 320d · 12 mėn. paklausa
+          - generic [ref=e223]: 80% PI
+        - img [ref=e225]
+        - generic [ref=e230]:
+          - generic [ref=e231]:
+            - generic [ref=e232]: 2 140
+            - text: 3 mėn. p50
+          - generic [ref=e233]:
+            - generic [ref=e234]: 5 820
+            - text: 6 mėn. p50
+          - generic [ref=e235]:
+            - generic [ref=e236]: 12 340
+            - text: 12 mėn. p50
+    - generic [ref=e237]:
+      - generic [ref=e238]:
+        - generic [ref=e239]: Veikiantis produktas
+        - heading "Pramoninio lygio nuo pirmos dienos." [level=2] [ref=e240]:
+          - text: Pramoninio lygio
+          - text: nuo pirmos dienos.
+        - paragraph [ref=e241]: Sukurta pagal modulinio monolito modelį ir įdiegta Google Cloud platformoje — Cloud Run programų sąsajai, Cloud SQL būsenai, GCE darbuotojų aplinkai, Secret Manager visiems jautriems duomenims.
+        - list [ref=e242]:
+          - listitem [ref=e243]: Argon2id sesijos, serverio pusėje, saugomos Postgres ✓
+          - listitem [ref=e244]: VPC-private duomenų bazė; jokio viešo paviršiaus ✓
+          - listitem [ref=e245]: Sentry + Logfire integruoti per visą sistemą ✓
+          - listitem [ref=e246]: Vieno kliento, pasiruošę kelių klientų režimui prireikus ✓
+      - img "AutoIntel prisijungimas" [ref=e248]
+  - generic [ref=e251]:
+    - generic [ref=e252]:
+      - generic [ref=e253]: DI asistentas
+      - heading "Klauskite savo autoparko paprasta kalba." [level=2] [ref=e254]:
+        - text: Klauskite savo autoparko
+        - text: paprasta kalba.
+      - paragraph [ref=e255]: Pydantic AI agentas, varomas Gemini Pro — paremtas jūsų lentelėmis, su tik skaitymo SQL įrankiais, kuriuos modelis gali iškviesti, kad gautų šviežius skaičius. Niekada nesugalvoja duomenų; kiekvieną teiginį pagrindžia tiksliu eilučių skaičiumi.
+      - generic [ref=e256]:
+        - link "Išbandyti pokalbį →" [ref=e257] [cursor=pointer]:
+          - /url: https://app.autointel.lt/login
+        - link "Kaip tai veikia" [ref=e258] [cursor=pointer]:
+          - /url: "#stack"
+    - generic [ref=e259]:
+      - generic [ref=e260]: Kiek elektromobilių užregistruota Vilniaus apskrityje 2024 m.?
+      - generic [ref=e261]:
+        - generic [ref=e262]: ▸ AutoIntel
+        - text: Vilniaus apskrityje 2024 m. užregistruota
+        - strong [ref=e263]: 3 847 elektromobilių
+        - text: —
+        - strong [ref=e264]: +38% lyginant su 2023 m.
+        - text: (2 790). Pirmauja Tesla Model Y su 612 vienetų (16%), antroje vietoje VW ID.4 (288).
+      - generic [ref=e265]: Trys populiariausios markės pagal 12 mėn. stabdžių kaladėlių poreikį?
+      - generic [ref=e266]:
+        - generic [ref=e267]: ▸ AutoIntel
+        - generic [ref=e268]: Skaičiuojama per 2,3 mln. transporto priemonių
+  - generic [ref=e272]:
+    - generic [ref=e273]:
+      - generic [ref=e274]: Inžinerija
+      - heading "Šiuolaikinis stack'as, jokių kompromisų" [level=2] [ref=e275]
+      - paragraph [ref=e276]: Specifikacijomis pagrįstas, agentų implementuotas, ADR sekamas. Kiekvienas architektūrinis sprendimas įrašomas į projekto saugyklą kaip versionuotas dokumentas.
+    - generic [ref=e277]:
+      - generic [ref=e278]: FastAPI
+      - generic [ref=e279]: Postgres 16
+      - generic [ref=e280]: Redis 7
+      - generic [ref=e281]: Celery
+      - generic [ref=e282]: React 18
+      - generic [ref=e283]: TanStack Router
+      - generic [ref=e284]: Chakra UI v3
+      - generic [ref=e285]: Recharts
+      - generic [ref=e286]: Pydantic AI
+      - generic [ref=e287]: Vertex AI · Gemini
+      - generic [ref=e288]: Cloud Run
+      - generic [ref=e289]: Cloud SQL
+      - generic [ref=e290]: Terraform
+      - generic [ref=e291]: Sentry · Logfire
+  - generic [ref=e293]:
+    - generic [ref=e294]: Pasiruošę, kai esate jūs
+    - heading "Pradėkite tyrinėti Lietuvos antrinę rinką." [level=2] [ref=e295]:
+      - text: Pradėkite tyrinėti
+      - text: Lietuvos antrinę rinką.
+    - paragraph [ref=e296]: Prisijunkite ir pamatysite gyvus rodiklius, gilinkitės į bet kurią apskritį ar markę, paleiskite DI asistentą prie sunkiausių paklausos klausimų.
+    - link "Atidaryti AutoIntel →" [ref=e297] [cursor=pointer]:
+      - /url: https://app.autointel.lt/login
+  - contentinfo [ref=e298]:
+    - generic [ref=e299]:
+      - generic [ref=e300]:
+        - link "app.autointel.lt" [ref=e301] [cursor=pointer]:
+          - /url: https://app.autointel.lt/login
+        - text: ·
+        - link "tech@autointel.lt" [ref=e302] [cursor=pointer]:
+          - /url: mailto:tech@autointel.lt
+      - generic [ref=e303]: © 2026 AutoIntel · Sukurta naudojant atvirus Lietuvos transporto registro duomenis
+      - generic [ref=e304]:
+        - paragraph [ref=e305]: UAB „Girena“ pradėjo įgyvendinti projektą „Girena duomenys“ Nr. 02-045-K-0031.
+        - paragraph [ref=e306]: Projektą bendrai finansuoja Europos Sąjunga.
+        - paragraph [ref=e307]:
+          - text: "Projekto biudžetas:"
+          - strong [ref=e308]: 139.998,80 Eur
+          - text: ", iš jų projektui skiriamos finansavimo lėšos – ES fondų lėšos sudaro iki"
+          - strong [ref=e309]: 69.999,40 Eur
+          - text: .
+        - paragraph [ref=e310]:
+          - text: Projekto veiklų vykdymo pradžia –
+          - strong [ref=e311]: 2024-10-01
+          - text: . Projekto veiklų vykdymo pabaiga –
+          - strong [ref=e312]: 2026-03-31
+          - text: .
+        - paragraph [ref=e313]: Projekto tikslas – naudojant atvirus duomenis sukurti naujus inovatyvius sprendimus ir skaitmenines paslaugas.
+        - paragraph [ref=e314]: Projektas orientuotas į atvirų duomenų naudojimą, skatinant inovacijas ir efektyvumą transporto sektoriuje. Transporto sektoriuje trūko išsamios informacijos apie populiariausių transporto priemonių ir jų detalių poreikį, dėl to sunku efektyviai planuoti tiekimą ir pasiūlą. Investavimas į atvirų duomenų analizės įrankių sukūrimą ir panaudojimą gali žymiai pagerinti transporto priemonių ir jų detalių poreikio supratimą, taip sumažinant paslaugų suteikimo laiką, didinant pasiūlos atitiktį rinkos poreikiams ir optimizuojant išteklių naudojimą transporto sektoriuje.
+        - paragraph [ref=e315]:
+          - strong [ref=e316]: AUTOINTEL.lt
+          - text: · UAB „GIRENA“

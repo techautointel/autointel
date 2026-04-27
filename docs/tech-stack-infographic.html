@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Autointel — Tech Stack</title>
+<style>
+  :root {
+    --bg: #0b1020;
+    --panel: #131a33;
+    --panel-2: #1a2347;
+    --border: #2a3666;
+    --text: #e7ecff;
+    --muted: #9aa6d6;
+    --accent: #7aa2ff;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif; }
+  .page { max-width: 1280px; margin: 0 auto; padding: 48px 56px 64px; }
+  header { display: flex; align-items: center; justify-content: space-between;
+    border-bottom: 1px solid var(--border); padding-bottom: 20px; margin-bottom: 32px; gap: 24px; }
+  .brand { display: flex; align-items: center; gap: 16px; }
+  .brand img { width: 56px; height: 56px; object-fit: contain; border-radius: 12px; }
+  h1 { font-size: 34px; margin: 0; letter-spacing: -0.02em; }
+  h1 .sub { color: var(--muted); font-weight: 400; font-size: 18px; margin-left: 12px; }
+  .tag { color: var(--muted); font-size: 13px; }
+  .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+  .col { display: flex; flex-direction: column; gap: 20px; }
+  .section { background: var(--panel); border: 1px solid var(--border);
+    border-radius: 14px; padding: 18px 20px 16px; }
+  .section h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.12em;
+    color: var(--accent); margin: 0 0 14px; }
+  .items { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 12px; }
+  .item { display: flex; flex-direction: column; align-items: center; justify-content: center;
+    text-align: center; gap: 8px; background: var(--panel-2); border: 1px solid var(--border);
+    border-radius: 10px; padding: 14px 8px; min-height: 92px; }
+  .item img, .item .badge { width: 34px; height: 34px; }
+  .item .name { font-size: 13px; font-weight: 600; color: var(--text); line-height: 1.2; }
+  .item .role { font-size: 11px; color: var(--muted); }
+  .badge { display: flex; align-items: center; justify-content: center;
+    border-radius: 8px; font-weight: 800; font-size: 14px; letter-spacing: -0.02em;
+    color: #0b1020; }
+  footer { margin-top: 32px; color: var(--muted); font-size: 12px; display: flex;
+    justify-content: space-between; }
+  @media print {
+    html, body { background: #fff; color: #111; }
+    .section { background: #fafbff; border-color: #d6deff; }
+    .item { background: #fff; border-color: #d6deff; }
+    h1 .sub, .tag, .item .role, footer { color: #555; }
+    .section h2 { color: #2c46a8; }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <header>
+    <div class="brand">
+      <img src="../frontend/public/logo.png" alt="Autointel logo" />
+      <h1>Autointel <span class="sub">Technical stack</span></h1>
+    </div>
+    <div class="tag">Lithuanian transport-sector open-data analytics</div>
+  </header>
+
+  <div class="grid">
+    <div class="col">
+
+      <section class="section">
+        <h2>Backend</h2>
+        <div class="items">
+          <div class="item"><img alt="Python" src="https://cdn.simpleicons.org/python/3776AB" /><div class="name">Python 3.12</div><div class="role">language</div></div>
+          <div class="item"><img alt="FastAPI" src="https://cdn.simpleicons.org/fastapi/009688" /><div class="name">FastAPI</div><div class="role">web framework</div></div>
+          <div class="item"><img alt="SQLAlchemy" src="https://cdn.simpleicons.org/sqlalchemy/D71F00" /><div class="name">SQLAlchemy 2.x</div><div class="role">ORM</div></div>
+          <div class="item"><div class="badge" style="background:#7E57C2">A</div><div class="name">Alembic</div><div class="role">migrations</div></div>
+          <div class="item"><div class="badge" style="background:#DE5FE9">uv</div><div class="name">uv</div><div class="role">package mgr</div></div>
+          <div class="item"><img alt="Pydantic" src="https://cdn.simpleicons.org/pydantic/E92063" /><div class="name">Pydantic</div><div class="role">validation</div></div>
+        </div>
+      </section>
+
+      <section class="section">
+        <h2>Frontend</h2>
+        <div class="items">
+          <div class="item"><img alt="React" src="https://cdn.simpleicons.org/react/61DAFB" /><div class="name">React 18</div><div class="role">UI lib</div></div>
+          <div class="item"><img alt="TypeScript" src="https://cdn.simpleicons.org/typescript/3178C6" /><div class="name">TypeScript</div><div class="role">language</div></div>
+          <div class="item"><img alt="Vite" src="https://cdn.simpleicons.org/vite/646CFF" /><div class="name">Vite</div><div class="role">build tool</div></div>
+          <div class="item"><img alt="Chakra UI" src="https://cdn.simpleicons.org/chakraui/319795" /><div class="name">Chakra UI v3</div><div class="role">components</div></div>
+          <div class="item"><div class="badge" style="background:#FF7A59">TR</div><div class="name">TanStack Router</div><div class="role">routing</div></div>
+          <div class="item"><div class="badge" style="background:#22C55E">RC</div><div class="name">Recharts</div><div class="role">charts</div></div>
+        </div>
+      </section>
+
+      <section class="section">
+        <h2>Data &amp; Background</h2>
+        <div class="items">
+          <div class="item"><img alt="PostgreSQL" src="https://cdn.simpleicons.org/postgresql/4169E1" /><div class="name">Postgres 16</div><div class="role">primary DB</div></div>
+          <div class="item"><img alt="Redis" src="https://cdn.simpleicons.org/redis/DC382D" /><div class="name">Redis 7</div><div class="role">cache + broker</div></div>
+          <div class="item"><img alt="Celery" src="https://cdn.simpleicons.org/celery/37814A" /><div class="name">Celery</div><div class="role">job queue</div></div>
+        </div>
+      </section>
+
+      <section class="section">
+        <h2>Auth &amp; Security</h2>
+        <div class="items">
+          <div class="item"><div class="badge" style="background:#F59E0B">FU</div><div class="name">fastapi-users</div><div class="role">sessions</div></div>
+          <div class="item"><div class="badge" style="background:#EF4444">A2</div><div class="name">Argon2id</div><div class="role">password hash</div></div>
+        </div>
+      </section>
+
+    </div>
+
+    <div class="col">
+
+      <section class="section">
+        <h2>Code Quality &amp; Tests</h2>
+        <div class="items">
+          <div class="item"><img alt="Ruff" src="https://cdn.simpleicons.org/ruff/D7FF64" /><div class="name">Ruff</div><div class="role">lint + format</div></div>
+          <div class="item"><div class="badge" style="background:#1E40AF;color:#fff">my</div><div class="name">mypy</div><div class="role">type check</div></div>
+          <div class="item"><img alt="pytest" src="https://cdn.simpleicons.org/pytest/0A9EDC" /><div class="name">pytest</div><div class="role">backend tests</div></div>
+          <div class="item"><img alt="Vitest" src="https://cdn.simpleicons.org/vitest/6E9F18" /><div class="name">Vitest</div><div class="role">frontend tests</div></div>
+          <div class="item"><img alt="ESLint" src="https://cdn.simpleicons.org/eslint/4B32C3" /><div class="name">ESLint</div><div class="role">JS lint</div></div>
+          <div class="item"><img alt="Prettier" src="https://cdn.simpleicons.org/prettier/F7B93E" /><div class="name">Prettier</div><div class="role">formatter</div></div>
+        </div>
+      </section>
+
+      <section class="section">
+        <h2>Infrastructure</h2>
+        <div class="items">
+          <div class="item"><img alt="Google Cloud" src="https://cdn.simpleicons.org/googlecloud/4285F4" /><div class="name">Google Cloud</div><div class="role">europe-west4</div></div>
+          <div class="item"><div class="badge" style="background:#4285F4;color:#fff">CR</div><div class="name">Cloud Run</div><div class="role">API</div></div>
+          <div class="item"><div class="badge" style="background:#4285F4;color:#fff">SQL</div><div class="name">Cloud SQL</div><div class="role">Postgres</div></div>
+          <div class="item"><div class="badge" style="background:#4285F4;color:#fff">GCE</div><div class="name">GCE VM</div><div class="role">Celery + Redis</div></div>
+          <div class="item"><img alt="Docker" src="https://cdn.simpleicons.org/docker/2496ED" /><div class="name">Docker</div><div class="role">containers</div></div>
+          <div class="item"><img alt="Terraform" src="https://cdn.simpleicons.org/terraform/7B42BC" /><div class="name">Terraform</div><div class="role">IaC</div></div>
+        </div>
+      </section>
+
+      <section class="section">
+        <h2>Browser Automation &amp; HTTP</h2>
+        <div class="items">
+          <div class="item"><img alt="Playwright" src="https://cdn.simpleicons.org/playwright/2EAD33" /><div class="name">Playwright</div><div class="role">e2e + probe</div></div>
+          <div class="item"><img alt="Firefox" src="https://cdn.simpleicons.org/firefoxbrowser/FF7139" /><div class="name">Camoufox</div><div class="role">stealth Firefox</div></div>
+          <div class="item"><div class="badge" style="background:#0E7C66;color:#fff">HX</div><div class="name">HTTPX</div><div class="role">async HTTP client</div></div>
+        </div>
+      </section>
+
+      <section class="section">
+        <h2>AI</h2>
+        <div class="items">
+          <div class="item"><img alt="Vertex AI" src="https://cdn.simpleicons.org/googlecloud/4285F4" /><div class="name">Vertex AI</div><div class="role">model host</div></div>
+          <div class="item"><img alt="Gemini" src="https://cdn.simpleicons.org/googlegemini/8E75B2" /><div class="name">Gemini Pro</div><div class="role">LLM</div></div>
+          <div class="item"><div class="badge" style="background:#E92063;color:#fff">PA</div><div class="name">Pydantic AI</div><div class="role">agent layer</div></div>
+        </div>
+      </section>
+
+      <section class="section">
+        <h2>Observability</h2>
+        <div class="items">
+          <div class="item"><img alt="Sentry" src="https://cdn.simpleicons.org/sentry/362D59" /><div class="name">Sentry</div><div class="role">errors</div></div>
+          <div class="item"><div class="badge" style="background:#FF6B35;color:#fff">LF</div><div class="name">Logfire</div><div class="role">tracing + logs</div></div>
+        </div>
+      </section>
+
+    </div>
+  </div>
+
+  <footer>
+    <span>Generated 2026-05-03 · single-page reference</span>
+    <span>Print to PDF for sharing · logos via simpleicons.org</span>
+  </footer>
+</div>
+</body>
+</html>

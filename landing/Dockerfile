@@ -12,6 +12,7 @@ RUN rm /etc/nginx/conf.d/default.conf
 
 COPY landing/nginx.conf /etc/nginx/conf.d/default.conf
 COPY landing/index.html /usr/share/nginx/html/index.html
+COPY landing/en /usr/share/nginx/html/en
 COPY landing/images /usr/share/nginx/html/images
 
 # Cloud Run sends $PORT (typically 8080); nginx must bind there. The

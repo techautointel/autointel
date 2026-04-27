@@ -1,0 +1,412 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Autointel — Database Relationships</title>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
+<style>
+  :root {
+    --bg: #0b1020;
+    --panel: #131a33;
+    --panel-2: #1a2347;
+    --border: #2a3666;
+    --text: #e7ecff;
+    --muted: #9aa6d6;
+    --accent: #7aa2ff;
+    --auth: #f59e0b;
+    --settings: #22c55e;
+    --vehicles: #4285F4;
+    --parts: #e92063;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif; }
+  .page { max-width: 1400px; margin: 0 auto; padding: 48px 56px 64px; }
+  header { display: flex; align-items: center; justify-content: space-between;
+    border-bottom: 1px solid var(--border); padding-bottom: 20px; margin-bottom: 32px; gap: 24px; }
+  .brand { display: flex; align-items: center; gap: 16px; }
+  .brand img { width: 56px; height: 56px; object-fit: contain; border-radius: 12px; }
+  h1 { font-size: 32px; margin: 0; letter-spacing: -0.02em; }
+  h1 .sub { color: var(--muted); font-weight: 400; font-size: 18px; margin-left: 12px; }
+  .tag { color: var(--muted); font-size: 13px; }
+
+  .diagram { background: #ffffff; border-radius: 14px; padding: 24px;
+    border: 1px solid var(--border); overflow: auto; }
+  .legend { margin-top: 32px; display: grid; grid-template-columns: repeat(2, 1fr); gap: 20px; }
+  .group { background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
+    padding: 18px 20px; }
+  .group h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.12em;
+    margin: 0 0 6px; display: flex; align-items: center; gap: 10px; }
+  .group h2 .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+  .group .blurb { font-size: 13px; color: var(--muted); margin-bottom: 14px; line-height: 1.5; }
+  .tbl { font-size: 13px; padding: 8px 10px; background: var(--panel-2);
+    border: 1px solid var(--border); border-radius: 8px; margin-bottom: 6px;
+    display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+  .tbl code { color: var(--text); font-weight: 600; }
+  .tbl .role { color: var(--muted); font-size: 12px; text-align: right; }
+
+  .group.auth h2 .dot { background: var(--auth); }
+  .group.settings h2 .dot { background: var(--settings); }
+  .group.vehicles h2 .dot { background: var(--vehicles); }
+  .group.parts h2 .dot { background: var(--parts); }
+
+  .relations { margin-top: 24px; background: var(--panel); border: 1px solid var(--border);
+    border-radius: 14px; padding: 18px 20px; font-size: 13px; }
+  .relations h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.12em;
+    color: var(--accent); margin: 0 0 12px; }
+  .relations ul { margin: 0; padding-left: 20px; line-height: 1.8; color: var(--muted); }
+  .relations code { color: var(--text); }
+  .key { color: #fbbf24; }
+  .cascade { color: #f87171; }
+
+  footer { margin-top: 32px; color: var(--muted); font-size: 12px; display: flex;
+    justify-content: space-between; }
+</style>
+</head>
+<body>
+<div class="page">
+  <header>
+    <div class="brand">
+      <img src="../frontend/public/logo.png" alt="Autointel logo" />
+      <h1>Autointel <span class="sub">Database relationships</span></h1>
+    </div>
+    <div class="tag">Postgres 16 · 19 tables · 4 bounded contexts</div>
+  </header>
+
+  <div class="diagram">
+    <pre class="mermaid">
+erDiagram
+    USERS ||--o{ SESSION_TOKENS : "has many"
+    USERS ||--o| USER_SETTINGS : "has one"
+
+    PARTS_CATALOG ||--o{ SERVICE_SCHEDULE : "intervals for"
+    PARTS_CATALOG ||--o{ PARTS_DEMAND_ESTIMATE : "demand per part"
+
+    APSKRITIS                ||--o{ VEHICLE_SNAPSHOTS : "county FK"
+    DEGALAI                  ||--o{ VEHICLE_SNAPSHOTS : "fuel-type FK"
+    DEGALU_REZIMAS           ||--o{ VEHICLE_SNAPSHOTS : "fuel-mode FK"
+    KATEGORIJA_KLASE         ||--o{ VEHICLE_SNAPSHOTS : "category FK"
+    VAIRAS_DESINEJE          ||--o{ VEHICLE_SNAPSHOTS : "RHD FK"
+    DAE_STATUSAS             ||--o{ VEHICLE_SNAPSHOTS : "DAE FK"
+    VALD_TIPAS               ||--o{ VEHICLE_SNAPSHOTS : "holder-type FK"
+    PAVARU_DEZES_TIPAS       ||--o{ VEHICLE_SNAPSHOTS : "gearbox FK"
+    UZBAIGTUMO_PAKOPA        ||--o{ VEHICLE_SNAPSHOTS : "completion FK"
+    HIBRIDINES_TP_KATEGORIJA ||--o{ VEHICLE_SNAPSHOTS : "hybrid FK"
+    ELEKTRINE_TP             ||--o{ VEHICLE_SNAPSHOTS : "EV-flag FK"
+    SPEC_KODAS               ||--o{ VEHICLE_SNAPSHOTS : "spec-code FK"
+    VALD_GIM_DAT_INT         ||--o{ VEHICLE_SNAPSHOTS : "holder-DOB FK"
+
+    USERS {
+        uuid id PK
+        string email UK
+        string hashed_password
+        bool is_active
+        bool is_superuser
+        bool is_verified
+        timestamptz created_at
+    }
+    SESSION_TOKENS {
+        string token PK
+        uuid user_id FK
+        timestamptz created_at
+    }
+    USER_SETTINGS {
+        uuid user_id PK "FK to users.id, cascade"
+        jsonb settings
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    VEHICLE_SNAPSHOTS {
+        date snapshot_date PK
+        bytea row_hash PK
+        bytea soft_identity_hash
+        bool is_anonymized
+        int soft_identity_collision_count
+        int apskritis_id FK
+        int degalai_id FK
+        int degalu_rezimas_id FK
+        int kategorija_klase_id FK
+        int vairas_desineje_id FK
+        int dae_statusas_id FK
+        int vald_tipas_id FK
+        int pavaru_dezes_tipas_id FK
+        int uzbaigtumo_pakopa_id FK
+        int hibridines_tp_kategorija_id FK
+        int elektrine_tp_id FK
+        int spec_kodas_id FK
+        int vald_gim_dat_int_id FK
+        int vehicle_age_years "derived"
+        text vehicle_age_years_source "derived"
+        text fuel_category "derived"
+        text fuel_category_source "derived"
+        int years_on_lt_roads "derived"
+        bool imported_as_used "derived"
+        string marke
+        string komercinis_pav
+        string gamintojo_pav
+        string gamintojo_pav_baz
+        string tipas
+        string variantas
+        string versija
+        string es_tipo_patvirtinimo_nr
+        string nac_tipo_patvirtinimo_nr
+        string individual_patvirtinimo_nr
+        string interpoliacija
+        string kategorija_pilnai
+        string keb_kodas
+        string keb_pavadinimas
+        string spec_pavadinimas
+        string keb_kodas_es
+        string eko_naujoves_kodas
+        string tersalu_lygis
+        string tersalu_norm_akto_nr
+        string spalva
+        string kilmes_salis
+        string savivaldybe
+        bigint nuosava_mase
+        bigint nuosava_mase_baz
+        bigint maks_mase
+        bigint maks_mase_f2
+        bigint maks_mase_f5
+        bigint bandomoji_mase
+        bigint darbinis_turis
+        bigint galia
+        bigint sukiu_sk
+        bigint co2_kiekis
+        bigint co2_kiekis_wltp
+        bigint elektr_energ_sanaud_nedc
+        bigint elektr_energ_sanaud_wltp_h
+        bigint elektrine_rida_nedc
+        bigint elektrine_rida_wltp_h
+        bigint ratu_baze
+        bigint tv_plotis1
+        bigint tv_plotis2
+        bigint maks_greitis
+        bigint sedimu_vietu_sk
+        bigint stovimu_vietu_sk
+        bigint gamybos_metai
+        bigint modelio_metai
+        bigint rida
+        float galia_elektr
+        float co2_sumazejimas_nedc
+        float co2_sumazejimas_wltp
+        float elektr_energ_sanaud_wltp_e
+        float elektrine_rida_wltp_e
+        float galios_mases_sant
+        date pirm_reg_data
+        date pirm_reg_data_lt
+        date galiojimo_laik
+        date paskutines_reg_data
+    }
+
+    IMPORT_LOG {
+        int id PK
+        date snapshot_date
+        string source_file_path
+        int row_count_in
+        int row_count_loaded
+        int row_count_skipped
+        timestamptz started_at
+        timestamptz finished_at
+        string status "running, succeeded, failed"
+        string error_summary
+    }
+
+    PARTS_CATALOG {
+        int id PK
+        text code UK
+        text name_en
+        text category "consumable or wear"
+        int display_order UK
+    }
+    SERVICE_SCHEDULE {
+        text marke PK
+        text komercinis_pav PK
+        int year_band_start PK
+        int year_band_end PK
+        int part_id PK "FK to parts_catalog.id"
+        int interval_km
+        int interval_years
+        text source_confidence "high, medium, low"
+        text source "manual, gemini, manual_override"
+    }
+    PARTS_DEMAND_ESTIMATE {
+        date snapshot_date PK
+        text marke PK
+        text komercinis_pav PK
+        text region_code PK
+        int part_id PK "FK to parts_catalog.id"
+        int eligible_now
+        int projected_3mo
+        int projected_6mo
+        int projected_12mo
+        int confidence_lower
+        int confidence_upper
+    }
+
+    APSKRITIS {
+        int id PK
+        string code UK
+        string description_en
+        string description_lt
+        int sort_order
+    }
+    DEGALAI {
+        int id PK
+        string code UK
+        string description_en
+        string description_lt
+        int sort_order
+    }
+    DEGALU_REZIMAS {
+        int id PK
+        string code UK
+        string description_en
+        string description_lt
+        int sort_order
+    }
+    KATEGORIJA_KLASE {
+        int id PK
+        string code UK
+        string description_en
+        string description_lt
+        int sort_order
+    }
+    VAIRAS_DESINEJE {
+        int id PK
+        string code UK
+        string description_en
+        string description_lt
+        int sort_order
+    }
+    DAE_STATUSAS {
+        int id PK
+        string code UK
+        string description_en
+        string description_lt
+        int sort_order
+    }
+    VALD_TIPAS {
+        int id PK
+        string code UK
+        string description_en
+        string description_lt
+        int sort_order
+    }
+    PAVARU_DEZES_TIPAS {
+        int id PK
+        string code UK
+        string description_en
+        string description_lt
+        int sort_order
+    }
+    UZBAIGTUMO_PAKOPA {
+        int id PK
+        string code UK
+        string description_en
+        string description_lt
+        int sort_order
+    }
+    HIBRIDINES_TP_KATEGORIJA {
+        int id PK
+        string code UK
+        string description_en
+        string description_lt
+        int sort_order
+    }
+    ELEKTRINE_TP {
+        int id PK
+        string code UK
+        string description_en
+        string description_lt
+        int sort_order
+    }
+    SPEC_KODAS {
+        int id PK
+        string code UK
+        string description_en
+        string description_lt
+        int sort_order
+    }
+    VALD_GIM_DAT_INT {
+        int id PK
+        string code UK
+        string description_en
+        string description_lt
+        int sort_order
+    }
+    </pre>
+    <p style="margin: 16px 4px 0; color: #555; font-size: 13px;">
+      All 13 lookup tables share the same uniform 5-column shape: <code>id (PK) · code (unique) · description_en · description_lt · sort_order</code>. Each is referenced by a nullable FK column on <code>vehicle_snapshots</code>.
+    </p>
+  </div>
+
+  <div class="legend">
+    <section class="group auth">
+      <h2><span class="dot"></span>Auth</h2>
+      <div class="blurb">fastapi-users + DatabaseStrategy session tokens. UUID PKs.</div>
+      <div class="tbl"><code>users</code><span class="role">user account</span></div>
+      <div class="tbl"><code>session_tokens</code><span class="role">cookie session store</span></div>
+    </section>
+
+    <section class="group settings">
+      <h2><span class="dot"></span>Settings</h2>
+      <div class="blurb">Per-user 0..1 JSONB blob, schema-versioned.</div>
+      <div class="tbl"><code>user_settings</code><span class="role">opaque preferences blob</span></div>
+    </section>
+
+    <section class="group vehicles">
+      <h2><span class="dot"></span>Vehicles (15 tables)</h2>
+      <div class="blurb">
+        Append-only fact table namespaced by snapshot_date · 13 lookup tables for low-cardinality enums · per-ingest audit log.
+      </div>
+      <div class="tbl"><code>vehicle_snapshots</code><span class="role">~80-col fact, PK (snapshot_date, row_hash)</span></div>
+      <div class="tbl"><code>import_log</code><span class="role">per-run audit + status</span></div>
+      <div class="tbl"><code>apskritis · degalai · degalu_rezimas</code><span class="role">county · fuel · fuel-mode</span></div>
+      <div class="tbl"><code>kategorija_klase · vairas_desineje</code><span class="role">vehicle category · RHD flag</span></div>
+      <div class="tbl"><code>dae_statusas · vald_tipas</code><span class="role">DAE status · holder type</span></div>
+      <div class="tbl"><code>pavaru_dezes_tipas · uzbaigtumo_pakopa</code><span class="role">gearbox · completion stage</span></div>
+      <div class="tbl"><code>hibridines_tp_kategorija · elektrine_tp</code><span class="role">hybrid cat · EV flag</span></div>
+      <div class="tbl"><code>spec_kodas · vald_gim_dat_int</code><span class="role">special-purpose · holder-DOB band</span></div>
+    </section>
+
+    <section class="group parts">
+      <h2><span class="dot"></span>Parts (3 tables)</h2>
+      <div class="blurb">
+        Manually-curated catalog + service intervals · materialized demand estimate refreshed per ingest finalize.
+      </div>
+      <div class="tbl"><code>parts_catalog</code><span class="role">15-row reference (10 consumable + 5 wear)</span></div>
+      <div class="tbl"><code>service_schedule</code><span class="role">~450 manual rows · source: manual|gemini|manual_override</span></div>
+      <div class="tbl"><code>parts_demand_estimate</code><span class="role">materialized fact (snapshot, marke, model, region, part)</span></div>
+    </section>
+  </div>
+
+  <div class="relations">
+    <h2>Foreign-key &amp; cardinality contracts</h2>
+    <ul>
+      <li><code>session_tokens.user_id → users.id</code> · <span class="cascade">ON DELETE CASCADE</span> · 1 user → many sessions</li>
+      <li><code>user_settings.user_id → users.id</code> · <span class="cascade">ON DELETE CASCADE</span> · PK = FK enforces 0..1 per user</li>
+      <li><code>vehicle_snapshots.{lookup}_id → {lookup}.id</code> · 13 nullable FKs, one per lookup table</li>
+      <li><code>service_schedule.part_id → parts_catalog.id</code> · part of composite PK <span class="key">(marke, komercinis_pav, year_band_start, year_band_end, part_id)</span></li>
+      <li><code>parts_demand_estimate.part_id → parts_catalog.id</code> · part of composite PK <span class="key">(snapshot_date, marke, komercinis_pav, region_code, part_id)</span></li>
+      <li><code>vehicle_snapshots</code> composite PK <span class="key">(snapshot_date, row_hash)</span> · <code>INSERT … ON CONFLICT DO NOTHING</code> makes re-ingest idempotent</li>
+      <li><code>import_log.status</code> is a Postgres-native enum: <code>running | succeeded | failed</code></li>
+      <li>Cross-snapshot vehicle tracking via <code>soft_identity_hash</code> + composite index <code>ix_vehicle_snapshots_soft_id_snap</code></li>
+    </ul>
+  </div>
+
+  <footer>
+    <span>Generated 2026-05-03 · derived from backend/app/modules/*/models.py</span>
+    <span>Mermaid ER · open in browser, print to PDF for sharing</span>
+  </footer>
+</div>
+<script>
+  mermaid.initialize({
+    startOnLoad: true,
+    theme: 'default',
+    er: { layoutDirection: 'LR', useMaxWidth: true, fontSize: 12 }
+  });
+</script>
+</body>
+</html>
