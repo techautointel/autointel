@@ -368,7 +368,7 @@
 
 ## T15 — Frontend: 4 breakdown charts (REQ-14) — one graph per row
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/components/Analytics/EVCharging/charts/ChargingByOperatorChart.tsx` (create)
   - `frontend/src/components/Analytics/EVCharging/charts/ChargingByMunicipalityChart.tsx` (create)

@@ -1,14 +1,14 @@
-// T11 + T12 + T13 + T14: EV Charging dashboard shell.
+// T11 + T12 + T13 + T14 + T15: EV Charging dashboard shell.
 //
 // T11 stubbed the panel as a single placeholder card. T12 wired the KPI
 // tile row at the top of the panel via
 // `useQuery(evStatsSummaryQueryOptions())`. T13 mounts the clustered
 // stations map under the "Stations Map" section heading. T14 adds the
 // filterable stations table + EvFilterModal under the "Stations" section
-// heading (REQ-13, ADR-0026).
+// heading (REQ-13, ADR-0026). T15 mounts the 4 breakdown charts
+// vertically below the table (REQ-14, ADR-0027 one-graph-per-row).
 //
-// Breakdown charts (T15) and the station detail drawer (T16) land in
-// follow-up tasks.
+// The station detail drawer (T16) lands in a follow-up task.
 //
 // Component-shape decisions:
 //
@@ -34,7 +34,13 @@ import { useMemo, useState } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { Card, Text, VStack } from "@chakra-ui/react"
 
-import { evStationsQueryOptions, evStatsSummaryQueryOptions } from "@/lib/evCharging"
+import {
+  evStationsQueryOptions,
+  evStatsByConnectorTypeQueryOptions,
+  evStatsByMunicipalityQueryOptions,
+  evStatsByOperatorQueryOptions,
+  evStatsSummaryQueryOptions,
+} from "@/lib/evCharging"
 
 import {
   EvFilterModal,
@@ -45,6 +51,10 @@ import {
 import { EvKpiTiles } from "./EvKpiTiles"
 import { StationsMap } from "./StationsMap"
 import { StationsTable } from "./StationsTable"
+import { AcVsDcChart } from "./charts/AcVsDcChart"
+import { ChargingByMunicipalityChart } from "./charts/ChargingByMunicipalityChart"
+import { ChargingByOperatorChart } from "./charts/ChargingByOperatorChart"
+import { ConnectorTypesChart } from "./charts/ConnectorTypesChart"
 
 export function EVChargingPanel() {
   const [filterSpec, setFilterSpec] = useState<EvFilterSpec>({})
@@ -57,6 +67,9 @@ export function EVChargingPanel() {
 
   const { data: summary } = useQuery(evStatsSummaryQueryOptions())
   const { data: stationsPage } = useQuery(evStationsQueryOptions(stationsQuery))
+  const { data: byOperator } = useQuery(evStatsByOperatorQueryOptions())
+  const { data: byMunicipality } = useQuery(evStatsByMunicipalityQueryOptions())
+  const { data: byConnectorType } = useQuery(evStatsByConnectorTypeQueryOptions())
 
   // Until T16 wires per-connector latest statuses, the panel passes an
   // empty array per station. `markerColors` collapses no-status +
@@ -143,6 +156,15 @@ export function EVChargingPanel() {
         onApply={handleApplyFilter}
         onClose={() => setModalOpen(false)}
       />
+      {/*
+        T15: 4 breakdown charts, one graph per row at full container
+        width per ADR-0027. NO `SimpleGrid columns={...}` for the chart
+        row — vertical stacking inside the panel's outer VStack.
+      */}
+      {byOperator ? <ChargingByOperatorChart data={byOperator} /> : null}
+      {byMunicipality ? <ChargingByMunicipalityChart data={byMunicipality} /> : null}
+      {summary ? <AcVsDcChart data={summary} /> : null}
+      {byConnectorType ? <ConnectorTypesChart data={byConnectorType} /> : null}
       <Card.Root bg="ui.surface" borderWidth="1px" borderColor="ui.border" borderRadius="card">
         <Card.Body p={8}>
           <Text color="ui.text.primary">EV Charging dashboard</Text>

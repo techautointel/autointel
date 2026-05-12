@@ -1387,3 +1387,93 @@ and the pre-existing failure is escalated to the parent agent.
 - Attempt count: 1 (RED → GREEN on first implementation pass; one
   prettier reformat + one knip-driven export tightening to clear the
   full `make check-frontend` gate).
+
+### T15 notes
+
+- **What landed**: 4 Recharts-based breakdown charts for the EV
+  dashboard (REQ-14), wired into `EVChargingPanel.tsx` per ADR-0027
+  one-graph-per-row layout. Charts stack vertically inside the panel's
+  outer `<VStack>`; NO `SimpleGrid` columns for the chart row.
+- **Chart shape decisions**:
+  - `ChargingByOperatorChart`: horizontal `<BarChart layout="vertical">`
+    of top-15 + "Other" rollup. Categorical axis = operator name on Y,
+    numeric axis = `connector_count` on X. Mirrors the precedent
+    set by `BrandsChart` (horizontal bars play well with long category
+    labels).
+  - `ChargingByMunicipalityChart`: same shape as the operator chart —
+    horizontal bar with top-15 + Other folding. **Chose bar over
+    choropleth** per the task brief recommendation: a choropleth would
+    require either an additional Leaflet `GeoJSON` overlay (bundling
+    risk + non-trivial styling work) or a separate SVG-of-Lithuania
+    component (data engineering cost out of T15 scope). The bar chart
+    fits the one-graph-per-row layout uniformly with the sibling
+    charts. Spec leaves this open ("v1 ships a point-marker clustered
+    map" Non-goal §3 explicitly out-rules municipality choropleth).
+  - `AcVsDcChart`: 2-slice donut `<PieChart>` (inner radius 60, outer
+    100). AC slice = `ui.primary`, DC slice = `ui.secondary` (both
+    theme tokens). Sourced from `EvStatsSummary.ac_count` /
+    `dc_count` — re-uses the existing `evStatsSummaryQueryOptions()`
+    consumed by the KPI tiles (no additional `/stats/by-current-type`
+    endpoint needed).
+  - `ConnectorTypesChart`: vertical `<BarChart>` (category on X, count
+    on Y) of `/stats/by-connector-type` — small fixed set (Type 2,
+    CCS, CHAdeMO) so no Other rollup needed.
+- **Top-N + Other fold helper**: inlined per-chart rather than hoisted
+  to a shared util. Boundary excluded a new file; the function is
+  ~6 LoC and lives at the top of the two top-N charts. Promote to a
+  shared `charts/_topNFold.ts` helper in a follow-up task if a third
+  consumer needs it.
+- **Token discipline (CLAUDE.md hard rules) confirmed**:
+  - Every fill / stroke / axis tick sourced from
+    `system.token.var("colors.ui.*")` — NO hex literals anywhere.
+    Bar fills: `ui.primary`. Pie slices: `ui.primary` / `ui.secondary`.
+    Axis ticks: `ui.text.secondary`. Grid + axis lines: `ui.border`.
+    Legend text: `ui.text.primary`.
+  - All 4 cards wrap in `<Card.Root cursor="default">` (rule (d) —
+    charts are non-clickable).
+  - All numeric formatting via `Intl.NumberFormat("en-US")`.
+- **Tooltip formatter signature**: Recharts'
+  `Tooltip.formatter` type requires accepting
+  `value: number | string | ReadonlyArray<...> | undefined`. First
+  attempt used `(v: number | string) => ...` and tripped tsc with a
+  variance error. Hoisted a `formatTooltipValue(value)` helper per
+  chart (matches the `RegionOriginMixDonut` pattern). Logged here so
+  future chart-component implementers don't re-litigate.
+- **Cursor assertion**: Chakra v3's `cursor="default"` emits the
+  declaration via an emotion-generated CSS class, not inline `style`.
+  The probe test in jsdom confirmed `window.getComputedStyle(el).cursor`
+  resolves to `"default"`. Tests assert via `getComputedStyle` not
+  `el.style.cursor`. This pattern is reusable for future
+  Chakra-prop-on-Card tests.
+- **"Other" rollup text appears multiple times in the DOM**: Recharts
+  renders the Y-axis tick label AND a `<text>` element on the bar
+  itself when category labels are short, so `getByText("Other")`
+  throws `TestingLibraryElementError: Found multiple elements`. Tests
+  use `getAllByText("Other").length > 0` for the fold assertion.
+- **Boundary compliance**: only the 9 task-listed files touched
+  (4 chart components + 4 test files + `EVChargingPanel.tsx`). No
+  shared chart helper extracted (Boundary excluded it).
+- **Gate results** (`make check-frontend`, EXIT=0):
+  - eslint: pass
+  - prettier --check: pass (one auto-format run on the 4 chart
+    component files after first iteration)
+  - tsc --noEmit: pass (after the tooltip-formatter type fix)
+  - knip: pass
+  - vitest run --coverage: 118 test files / 1045 tests / 2 skipped.
+    20 new T15 tests contribute to that total (5 per chart).
+- **Files touched** (line counts):
+  - CREATE `frontend/src/components/Analytics/EVCharging/charts/ChargingByOperatorChart.tsx` (113 LoC)
+  - CREATE `frontend/src/components/Analytics/EVCharging/charts/ChargingByOperatorChart.test.tsx` (133 LoC)
+  - CREATE `frontend/src/components/Analytics/EVCharging/charts/ChargingByMunicipalityChart.tsx` (110 LoC)
+  - CREATE `frontend/src/components/Analytics/EVCharging/charts/ChargingByMunicipalityChart.test.tsx` (134 LoC)
+  - CREATE `frontend/src/components/Analytics/EVCharging/charts/AcVsDcChart.tsx` (101 LoC)
+  - CREATE `frontend/src/components/Analytics/EVCharging/charts/AcVsDcChart.test.tsx` (133 LoC)
+  - CREATE `frontend/src/components/Analytics/EVCharging/charts/ConnectorTypesChart.tsx` (95 LoC)
+  - CREATE `frontend/src/components/Analytics/EVCharging/charts/ConnectorTypesChart.test.tsx` (132 LoC)
+  - MODIFY `frontend/src/components/Analytics/EVCharging/EVChargingPanel.tsx`
+    (175 LoC, +22 from T14: 4 new query hooks, 4 new chart mounts
+    below the table, updated header comment)
+- Attempt count: 1 (RED → GREEN on first implementation pass; one
+  prettier reformat + one tsc-type-fix for the Recharts tooltip
+  formatter signature + one cursor-assertion swap from `style.cursor`
+  to `getComputedStyle().cursor`).
