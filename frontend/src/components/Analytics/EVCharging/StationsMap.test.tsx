@@ -222,4 +222,47 @@ describe("StationsMap", () => {
     const src = await fs.readFile(path.join(here, "StationsMap.tsx"), "utf8")
     expect(src).not.toMatch(/#[0-9a-fA-F]{3,8}\b/)
   })
+
+  // --- Tdesign-1 Fix 5 — leaflet marker accessible names -----------------
+  // axe-core flagged 100 marker nodes as missing accessible names. The
+  // divIcon now wraps the dot in a `role="img"` span with an
+  // `aria-label="EV station <operator_name | site_id>"` so screen readers
+  // can identify each pin individually.
+  it("each marker carries role='img' + an EV-station aria-label (operator name fallback site_id)", () => {
+    const { container } = renderWithProviders(
+      <StationsMap
+        stations={stationsFixture}
+        latestStatusesByStationId={latestStatusesByStationId}
+        onStationSelect={vi.fn()}
+      />,
+    )
+    const station1Marker = container.querySelector("[data-station-id='1']") as HTMLElement | null
+    expect(station1Marker).not.toBeNull()
+    expect(station1Marker?.getAttribute("role")).toBe("img")
+    // Operator name preferred over site_id when present.
+    expect(station1Marker?.getAttribute("aria-label")).toBe("EV station Ignitis ON")
+
+    const station2Marker = container.querySelector("[data-station-id='2']") as HTMLElement | null
+    expect(station2Marker?.getAttribute("role")).toBe("img")
+    expect(station2Marker?.getAttribute("aria-label")).toBe("EV station ELMO")
+  })
+
+  // --- Tdesign-1 Fix 1 — map.invalidateSize() on resize ------------------
+  // Source-file assertion (the InvalidateOnResize child runs against the
+  // real Leaflet map instance, which jsdom does not size; asserting the
+  // source contract gives us a deterministic gate).
+  it("source declares an InvalidateOnResize child that mounts inside <MapContainer>", async () => {
+    const fs = await import("node:fs/promises")
+    const path = await import("node:path")
+    const url = await import("node:url")
+    const here = path.dirname(url.fileURLToPath(import.meta.url))
+    const src = await fs.readFile(path.join(here, "StationsMap.tsx"), "utf8")
+    // The component function exists.
+    expect(src).toMatch(/function InvalidateOnResize\(\)/)
+    // It calls invalidateSize on mount and via ResizeObserver.
+    expect(src).toMatch(/new ResizeObserver\(\(\) => map\.invalidateSize\(\)\)/)
+    expect(src).toMatch(/map\.invalidateSize\(\)/)
+    // It is mounted inside the JSX tree of <MapContainer>.
+    expect(src).toMatch(/<InvalidateOnResize \/>/)
+  })
 })

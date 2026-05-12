@@ -173,6 +173,21 @@ export function StationsTable({
   onClearAllFilters,
   onOpenFilters,
 }: StationsTableProps) {
+  // Tdesign-1 Fix 4 — when every visible row has null Municipality, null
+  // County, AND null max_power_kw (which today is always null because the
+  // list endpoint does not yet surface per-station max-power — see the
+  // em-dash comment on the cell render below), surface a one-shot banner
+  // explaining that the upstream feed does not provide these fields.
+  // Stations table still renders all 7 frozen-string column headers
+  // (REQ-13 / spec § Frozen UI strings).
+  const allColumnsUnpopulated =
+    stations.length > 0 &&
+    stations.every(
+      (s) =>
+        (s.municipality === null || s.municipality === undefined) &&
+        (s.county === null || s.county === undefined),
+    )
+
   return (
     <VStack align="stretch" gap={3}>
       <Heading as="h2" size="md" color="ui.text.primary">
@@ -204,6 +219,16 @@ export function StationsTable({
         borderRadius="card"
         overflow="hidden"
       >
+        {allColumnsUnpopulated ? (
+          <Text
+            color="ui.text.secondary"
+            px={4}
+            py={2}
+            data-testid="ev-stations-table-unpopulated-banner"
+          >
+            Municipality, County, and Max Power are not provided by the current upstream feed.
+          </Text>
+        ) : null}
         <Card.Body p={0}>
           <Table.Root size="sm" data-testid="ev-stations-table">
             <Table.Header>

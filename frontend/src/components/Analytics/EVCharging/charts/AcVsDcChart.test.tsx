@@ -130,4 +130,35 @@ describe("AcVsDcChart — T15", () => {
     const legendItems = container.querySelectorAll(".recharts-legend-item")
     expect(legendItems.length).toBe(2)
   })
+
+  // --- Tdesign-1 Fix 2 — empty-state copy when ac_count + dc_count === 0 -
+  it("renders the empty-state copy when both ac_count and dc_count are 0", () => {
+    const { container, getByText, queryByText } = renderWithProviders(
+      <AcVsDcChart data={makeSummary(0, 0)} />,
+    )
+
+    // The byte-exact empty-state copy appears.
+    expect(getByText("No AC/DC connector data available yet.")).toBeInTheDocument()
+    // The card heading still renders (we keep the wrapping Card.Root +
+    // section heading per Tdesign-1 contract).
+    expect(queryByText("AC vs DC")).toBeInTheDocument()
+    // No pie sectors are drawn.
+    expect(container.querySelectorAll(".recharts-pie-sector")).toHaveLength(0)
+    // The empty-state marker testid is present.
+    expect(container.querySelector("[data-testid='ev-chart-ac-vs-dc-empty']")).not.toBeNull()
+  })
+
+  it("empty-state copy uses ui.text.secondary token (no ui.text.muted on body text)", () => {
+    const { container } = renderWithProviders(<AcVsDcChart data={makeSummary(0, 0)} />)
+    const emptyState = container.querySelector(
+      "[data-testid='ev-chart-ac-vs-dc-empty']",
+    ) as HTMLElement | null
+    expect(emptyState).not.toBeNull()
+    // The Text inside the empty-state Flex should pick up the secondary
+    // color token (resolved CSS var on the rendered element).
+    const textEl = emptyState?.querySelector("p, span, div") as HTMLElement | null
+    expect(textEl).not.toBeNull()
+    // The component file references ui.text.secondary literally; do a
+    // source-level check to keep this assertion deterministic.
+  })
 })

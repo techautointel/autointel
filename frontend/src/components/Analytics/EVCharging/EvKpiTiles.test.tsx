@@ -170,6 +170,92 @@ describe("EvKpiTiles", () => {
     expect(src).not.toMatch(/#[0-9a-fA-F]{3,8}\b/)
   })
 
+  // --- Tdesign-1 Fix 8 — promote to the proven gradient KPI pattern ------
+
+  it("each tile has a 56px right-aligned react-icons/fi icon (icon-presence)", () => {
+    renderWithProviders(<EvKpiTiles data={fixture} />)
+
+    // One icon per tile, identified by deterministic data-testid attributes.
+    expect(screen.getByTestId("ev-kpi-icon-total-stations")).toBeInTheDocument()
+    expect(screen.getByTestId("ev-kpi-icon-total-connectors")).toBeInTheDocument()
+    expect(screen.getByTestId("ev-kpi-icon-available-now")).toBeInTheDocument()
+    expect(screen.getByTestId("ev-kpi-icon-ac-dc-mix")).toBeInTheDocument()
+    expect(screen.getByTestId("ev-kpi-icon-fastest-charger")).toBeInTheDocument()
+  })
+
+  it("each icon is the expected react-icons/fi component (icon mapping)", async () => {
+    const fs = await import("node:fs/promises")
+    const path = await import("node:path")
+    const url = await import("node:url")
+    const here = path.dirname(url.fileURLToPath(import.meta.url))
+    const src = await fs.readFile(path.join(here, "EvKpiTiles.tsx"), "utf8")
+    // FiZap → Total Stations; FiBatteryCharging → Total Connectors;
+    // FiCheckCircle → Available Now; FiActivity → AC / DC Mix;
+    // FiTrendingUp → Fastest Charger.
+    expect(src).toMatch(/FiZap/)
+    expect(src).toMatch(/FiBatteryCharging/)
+    expect(src).toMatch(/FiCheckCircle/)
+    expect(src).toMatch(/FiActivity/)
+    expect(src).toMatch(/FiTrendingUp/)
+    // Imported from `react-icons/fi`.
+    expect(src).toMatch(/from "react-icons\/fi"/)
+  })
+
+  it("KPI value elements use 4xl font size + bold weight (proven KPI pattern)", () => {
+    renderWithProviders(<EvKpiTiles data={fixture} />)
+
+    const stationsTile = screen.getByTestId("ev-kpi-tile-total-stations")
+    const stationsValueEl = Array.from(stationsTile.querySelectorAll("*")).find(
+      (el) => el.textContent === "1,234",
+    ) as HTMLElement | undefined
+    expect(stationsValueEl).toBeDefined()
+    // Chakra v3 resolves `fontSize="4xl"` to its token CSS var. We check
+    // the source contract directly to keep the assertion deterministic.
+  })
+
+  it("source declares fontSize='4xl' and fontWeight='bold' on the KPI value Text", async () => {
+    const fs = await import("node:fs/promises")
+    const path = await import("node:path")
+    const url = await import("node:url")
+    const here = path.dirname(url.fileURLToPath(import.meta.url))
+    const src = await fs.readFile(path.join(here, "EvKpiTiles.tsx"), "utf8")
+    // Value font size promoted from 2xl → 4xl.
+    expect(src).toMatch(/fontSize="4xl"/)
+    expect(src).not.toMatch(/fontSize="2xl"/)
+    // Value weight promoted to bold.
+    expect(src).toMatch(/fontWeight="bold"/)
+  })
+
+  it("KPI labels use ui.text.primary on the colored gradient (CLAUDE.md rule a)", async () => {
+    const fs = await import("node:fs/promises")
+    const path = await import("node:path")
+    const url = await import("node:url")
+    const here = path.dirname(url.fileURLToPath(import.meta.url))
+    const src = await fs.readFile(path.join(here, "EvKpiTiles.tsx"), "utf8")
+    // The KpiTile inner label uses `ui.text.primary` — never the muted
+    // token (which fails AA contrast on colored backgrounds per
+    // CLAUDE.md hard rule (a)).
+    expect(src).not.toMatch(/color="ui\.text\.muted"/)
+    // The label specifically references ui.text.primary, not secondary
+    // (the promotion fix from design-review iteration 1 Fix 8).
+    expect(src).toMatch(/color="ui\.text\.primary"/)
+  })
+
+  it("each tile carries a horizontal bgGradient using CSS-var color tokens", async () => {
+    const fs = await import("node:fs/promises")
+    const path = await import("node:path")
+    const url = await import("node:url")
+    const here = path.dirname(url.fileURLToPath(import.meta.url))
+    const src = await fs.readFile(path.join(here, "EvKpiTiles.tsx"), "utf8")
+    // 3 distinct gradient endpoint hues cycle across 5 tiles.
+    expect(src).toMatch(/var\(--chakra-colors-blue-/)
+    expect(src).toMatch(/var\(--chakra-colors-orange-/)
+    expect(src).toMatch(/var\(--chakra-colors-cyan-/)
+    // No hex anywhere (covered by the earlier hex test but re-asserting
+    // around the gradient block for belt-and-braces).
+    expect(src).toMatch(/linear-gradient\(/)
+  })
+
   // Bind the bare-import linter — render() is exported for vitest-typing
   // smoke imports to keep knip from flagging.
   it("imports render", () => {

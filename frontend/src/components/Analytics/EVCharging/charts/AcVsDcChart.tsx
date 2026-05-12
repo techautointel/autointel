@@ -12,7 +12,7 @@
 //
 // Layout: one chart per row at full container width per ADR-0027.
 
-import { Card } from "@chakra-ui/react"
+import { Card, Flex, Text } from "@chakra-ui/react"
 import { Cell, Legend, Pie, PieChart, ResponsiveContainer, Tooltip } from "recharts"
 
 import type { EvStatsSummary } from "@/lib/evCharging"
@@ -54,6 +54,10 @@ export function AcVsDcChart({ data }: AcVsDcChartProps) {
     { name: "DC", value: data.dc_count },
   ]
 
+  // Tdesign-1 Fix 2 — empty-state copy when both counts are zero.
+  // Prevents an empty PieChart from rendering as a confused blank circle.
+  const total = data.ac_count + data.dc_count
+
   return (
     <Card.Root
       bg="ui.surface"
@@ -71,30 +75,41 @@ export function AcVsDcChart({ data }: AcVsDcChartProps) {
         </Card.Title>
       </Card.Header>
       <Card.Body p={4}>
-        <ResponsiveContainer width="100%" height={320}>
-          <PieChart>
-            <Pie
-              data={chartData}
-              dataKey="value"
-              nameKey="name"
-              outerRadius={100}
-              innerRadius={60}
-              isAnimationActive={false}
-            >
-              {chartData.map((entry) => (
-                <Cell key={entry.name} fill={SLICE_COLORS[entry.name] ?? PRIMARY_FILL} />
-              ))}
-            </Pie>
-            <Tooltip formatter={formatTooltipValue} />
-            <Legend
-              verticalAlign="bottom"
-              height={32}
-              formatter={(value: string) => (
-                <span style={{ color: LEGEND_TEXT_COLOR }}>{value}</span>
-              )}
-            />
-          </PieChart>
-        </ResponsiveContainer>
+        {total === 0 ? (
+          <Flex
+            align="center"
+            justify="center"
+            height="320px"
+            data-testid="ev-chart-ac-vs-dc-empty"
+          >
+            <Text color="ui.text.secondary">No AC/DC connector data available yet.</Text>
+          </Flex>
+        ) : (
+          <ResponsiveContainer width="100%" height={320}>
+            <PieChart>
+              <Pie
+                data={chartData}
+                dataKey="value"
+                nameKey="name"
+                outerRadius={100}
+                innerRadius={60}
+                isAnimationActive={false}
+              >
+                {chartData.map((entry) => (
+                  <Cell key={entry.name} fill={SLICE_COLORS[entry.name] ?? PRIMARY_FILL} />
+                ))}
+              </Pie>
+              <Tooltip formatter={formatTooltipValue} />
+              <Legend
+                verticalAlign="bottom"
+                height={32}
+                formatter={(value: string) => (
+                  <span style={{ color: LEGEND_TEXT_COLOR }}>{value}</span>
+                )}
+              />
+            </PieChart>
+          </ResponsiveContainer>
+        )}
       </Card.Body>
     </Card.Root>
   )

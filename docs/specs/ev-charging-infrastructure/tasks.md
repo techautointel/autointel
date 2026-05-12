@@ -455,18 +455,32 @@
   - Append findings to `notes.md`.
   - This task is the spec's executable contract per the data-ingestion-tp T13 pattern.
 
-## Tdesign-1 — design-reviewer placeholder (REQ-20)
+## Tdesign-1 — Apply design-review fixes (iteration 1)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
-  - `docs/specs/ev-charging-infrastructure/design-review.md` (created by design-reviewer agent)
-  - `docs/specs/ev-charging-infrastructure/notes.md` (appended)
+  - `frontend/src/routes/_layout/analytics.tsx`
+  - `frontend/src/components/Analytics/EVCharging/StationsMap.tsx`
+  - `frontend/src/components/Analytics/EVCharging/StationsTable.tsx`
+  - `frontend/src/components/Analytics/EVCharging/EvFilterModal.tsx`
+  - `frontend/src/components/Analytics/EVCharging/EvKpiTiles.tsx`
+  - `frontend/src/components/Analytics/EVCharging/charts/AcVsDcChart.tsx`
+  - `frontend/src/components/Analytics/EVCharging/charts/ChargingByMunicipalityChart.tsx`
+  - `frontend/src/components/Analytics/EVCharging/*.test.tsx`
+  - `frontend/src/components/Analytics/EVCharging/charts/*.test.tsx`
 - **Depends**: T18
-- **Accept**: `design-reviewer` runs `/design-review ev-charging-infrastructure` or `/design-review /analytics`; `design-review.md` exists with: axe-core a11y pass (no critical violations), AA contrast on all text + KPI numbers, rubric §10 anti-pattern check (no `ui.text.muted` on body text, no hex literals, no `SimpleGrid` chart stacking, FilterModal pattern in use), tab control keyboard navigation + ARIA roles via Chakra `<Tabs>` defaults.
+- **Accept**: `make check-frontend` green AND `/design-review ev-charging-infrastructure` (iteration 2) no longer flags the 8 items in `design-review.md` iteration 1.
 - **Description**:
-  - This is the synthetic `Tdesign-N` task placeholder per ADR-0022. `/loop` step 7.5 invokes `design-reviewer` which appends a Tdesign-2 task if remediation work is needed (capped at 2 per ADR-0022).
-  - Verify the AI tab content is unregressed (re-runs the lifted-content checks visually).
-  - Verify the EV tab passes the full rubric §10 + §11 checklist from `docs/design-rubric.md`.
+  - See `docs/specs/ev-charging-infrastructure/design-review.md` iteration 1 (2026-05-12). Apply the 8 listed Fixes — do not refactor beyond them.
+  - Fix 1 (high): map.invalidateSize on EV-tab activation via useMap + ResizeObserver child component in `StationsMap.tsx`.
+  - Fix 2: AC vs DC empty-state copy when ac+dc==0.
+  - Fix 3: Charging by Municipality empty-state copy when only "Unknown".
+  - Fix 4: Stations table banner row when all rows have null Municipality/County/Max Power.
+  - Fix 5: axe — leaflet markers `role="img"` + `aria-label`.
+  - Fix 6: axe — `<main>` landmark + `<h1>` (srOnly) on `/analytics`.
+  - Fix 7: visible `<Dialog.CloseTrigger>` X button on FilterModal.
+  - Fix 8: KPI tiles gradient + 4xl value + icons (rubric §11 #1).
+  - Update tests where Frozen UI strings remain byte-pinned but new copy is added (empty-state text, banner).
   - reviewer SKIP (lean) — design-reviewer IS the reviewer for this task.
 
 ---
@@ -549,4 +563,7 @@ Appended by implementer/debugger/design-reviewer. One section per task.
 
 ### Tdesign-1 notes
 
-- (empty — design-reviewer fills this with rubric scores + remediation items)
+- See `notes.md` § "Tdesign-1 notes" for the per-fix breakdown,
+  byte-exact new copy, KPI gradient tokens chosen, and final-gate
+  results. All 8 design-review iteration 1 items applied; gate green;
+  130/130 EV-charging tests pass; full `make check-frontend` exits 0.

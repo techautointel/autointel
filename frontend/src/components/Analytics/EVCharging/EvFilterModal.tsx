@@ -239,9 +239,19 @@ function EvFilterModalForm(props: FormProps) {
   return (
     <>
       <Dialog.Header borderBottomWidth="1px" borderBottomColor="ui.border" px={6} py={4}>
-        <Dialog.Title color="ui.text.primary" fontSize="lg" fontWeight="semibold">
-          Filters
-        </Dialog.Title>
+        <Flex align="center" justify="space-between" gap={2}>
+          <Dialog.Title color="ui.text.primary" fontSize="lg" fontWeight="semibold">
+            Filters
+          </Dialog.Title>
+          {/* Tdesign-1 Fix 7 — visible X close button. Mirrors the
+              drawer's `Drawer.CloseTrigger` pattern; Chakra's Dialog
+              primitive ships an equivalent. */}
+          <Dialog.CloseTrigger
+            aria-label="Close filters"
+            color="ui.text.primary"
+            data-testid="ev-filter-modal-close"
+          />
+        </Flex>
       </Dialog.Header>
 
       <Dialog.Body overflowY="auto" px={6} py={5}>

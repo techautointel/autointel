@@ -250,7 +250,88 @@ describe("StationsTable — Filters button fires onOpenFilters", () => {
   })
 })
 
-// --- 6. No hex literals ---------------------------------------------------
+// --- 6. Tdesign-1 Fix 4 — banner when all visible rows have null fields --
+
+describe("StationsTable — unpopulated-banner (Tdesign-1 Fix 4)", () => {
+  const unpopulatedStations: StationSummary[] = [
+    {
+      id: 10,
+      site_id: "site-x",
+      operator_name: "Ignitis ON",
+      address: null,
+      municipality: null,
+      county: null,
+      latitude: 54.7,
+      longitude: 25.3,
+      connector_count: 2,
+      available_count: 1,
+      latest_status_observed_at: null,
+    },
+    {
+      id: 11,
+      site_id: "site-y",
+      operator_name: "ELMO",
+      address: null,
+      municipality: null,
+      county: null,
+      latitude: 54.9,
+      longitude: 23.9,
+      connector_count: 1,
+      available_count: 0,
+      latest_status_observed_at: null,
+    },
+  ]
+
+  it("renders the byte-exact banner copy when all visible rows have null Municipality + County", () => {
+    renderTable({ stations: unpopulatedStations })
+
+    const banner = screen.getByTestId("ev-stations-table-unpopulated-banner")
+    expect(banner).toBeInTheDocument()
+    expect(banner.textContent).toBe(
+      "Municipality, County, and Max Power are not provided by the current upstream feed.",
+    )
+  })
+
+  it("renders the banner ABOVE the table body (DOM order)", () => {
+    renderTable({ stations: unpopulatedStations })
+
+    const banner = screen.getByTestId("ev-stations-table-unpopulated-banner")
+    const table = screen.getByTestId("ev-stations-table")
+
+    // DOCUMENT_POSITION_FOLLOWING (4) bit set on the comparison from
+    // banner → table means banner precedes table in tree order.
+    const relation = banner.compareDocumentPosition(table)
+    expect(relation & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it("does NOT render the banner when some rows carry Municipality / County", () => {
+    renderTable() // default fixture has populated Municipality + County.
+    expect(screen.queryByTestId("ev-stations-table-unpopulated-banner")).toBeNull()
+  })
+
+  it("does NOT render the banner when there are no rows (empty list)", () => {
+    renderTable({ stations: [] })
+    expect(screen.queryByTestId("ev-stations-table-unpopulated-banner")).toBeNull()
+  })
+
+  it("keeps all 7 frozen-string column headers when the banner shows", () => {
+    renderTable({ stations: unpopulatedStations })
+
+    const table = screen.getByTestId("ev-stations-table")
+    const headers = within(table).getAllByRole("columnheader")
+    expect(headers.map((h) => h.textContent?.trim() ?? "")).toEqual([
+      COLUMN_OPERATOR,
+      COLUMN_STATION,
+      COLUMN_MUNICIPALITY,
+      COLUMN_COUNTY,
+      COLUMN_CONNECTORS,
+      COLUMN_MAX_POWER,
+      COLUMN_STATUS,
+    ])
+  })
+})
+
+// --- 7. No hex literals ---------------------------------------------------
 
 describe("StationsTable — theme-token discipline", () => {
   it("does not contain hex color literals (CLAUDE.md hard rule)", async () => {

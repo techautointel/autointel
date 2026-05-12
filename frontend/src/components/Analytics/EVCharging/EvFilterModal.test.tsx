@@ -23,7 +23,7 @@
 // path + the `encodeEvFilterToSearchParams` / `decodeEvFilterFromSearchParams`
 // pair.
 
-import { act, fireEvent, screen } from "@testing-library/react"
+import { act, fireEvent, screen, waitFor } from "@testing-library/react"
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest"
 
 import { renderWithProviders } from "@/test/renderWithProviders"
@@ -264,5 +264,34 @@ describe("EvFilterModal — cancel / close", () => {
   it("does NOT render the dialog when isOpen=false", () => {
     renderModal({ isOpen: false })
     expect(screen.queryByRole("dialog")).toBeNull()
+  })
+
+  // --- Tdesign-1 Fix 7 — visible X close button ---------------------------
+  it("renders a visible `<Dialog.CloseTrigger>` with aria-label='Close filters'", () => {
+    renderModal({ isOpen: true })
+    const closeBtn = screen.getByLabelText("Close filters")
+    expect(closeBtn).toBeInTheDocument()
+    // The close button is associated with the modal's header.
+    expect(closeBtn.getAttribute("data-testid")).toBe("ev-filter-modal-close")
+  })
+
+  it("clicking the X close button fires onClose without onApply", async () => {
+    const { onApply, onClose } = renderModal({ isOpen: true })
+    const closeBtn = screen.getByLabelText("Close filters")
+
+    act(() => {
+      fireEvent.click(closeBtn)
+    })
+
+    // ark-ui dispatches the dialog `onOpenChange` via an async microtask
+    // queue in jsdom — mirror the StationDetailDrawer close-button
+    // pattern and `waitFor` the assertion.
+    await waitFor(
+      () => {
+        expect(onClose).toHaveBeenCalled()
+      },
+      { timeout: 1000 },
+    )
+    expect(onApply).not.toHaveBeenCalled()
   })
 })

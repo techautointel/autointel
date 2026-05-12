@@ -131,4 +131,33 @@ describe("ChargingByMunicipalityChart — T15", () => {
     expect(card).not.toBeNull()
     expect(window.getComputedStyle(card as HTMLElement).cursor).toBe("default")
   })
+
+  // --- Tdesign-1 Fix 3 — empty-state when only `Unknown` rows ------------
+  it("renders the empty-state copy when meaningfulRows is empty (all 'Unknown')", () => {
+    const onlyUnknown: EvMunicipalityBucketResponse = {
+      items: [{ municipality: "Unknown", station_count: 10, connector_count: 20 }],
+    }
+    const { container, getByText, queryByText } = renderWithProviders(
+      <ChargingByMunicipalityChart data={onlyUnknown} />,
+    )
+
+    // Byte-exact empty-state copy.
+    expect(
+      getByText("Municipality breakdown unavailable in the current data feed."),
+    ).toBeInTheDocument()
+    // Section heading still present.
+    expect(queryByText("Charging by Municipality")).toBeInTheDocument()
+    // No BarChart rectangles emitted.
+    expect(container.querySelectorAll(".recharts-bar-rectangle")).toHaveLength(0)
+    // Empty-state marker present.
+    expect(container.querySelector("[data-testid='ev-chart-by-municipality-empty']")).not.toBeNull()
+  })
+
+  it("renders the empty-state copy when items is the empty list (no upstream data)", () => {
+    const empty: EvMunicipalityBucketResponse = { items: [] }
+    const { getByText } = renderWithProviders(<ChargingByMunicipalityChart data={empty} />)
+    expect(
+      getByText("Municipality breakdown unavailable in the current data feed."),
+    ).toBeInTheDocument()
+  })
 })

@@ -1825,3 +1825,215 @@ T18 closes the backend matrix per REQ-18; the parent agent should
 invoke Tdesign-1 (`/design-review ev-charging-infrastructure` or
 `/design-review /analytics`) next to discharge REQ-20 / Tdesign-1
 of `tasks.md`.
+
+## QA — 2026-05-12T14:45Z
+
+**Verdict**: YELLOW (ship with the surfaced gaps explicitly tracked as follow-ups)
+
+### Environment notes
+
+- Frontend dev server on :5173 was the WRONG project tree (`/Users/netc/DEVELOPMENT/marketsense/frontend/`), not autointel. QA spun an autointel Vite on :5174 to exercise the real EV tab. Killed after the run. Not an EV-feature defect.
+- Redis on :6379 is held by an unrelated container (`infringer-redis`) without a password; the backend's `REDIS_URL=redis://:dev@...` fails AUTH on every cache GET/SETEX. Cache layer **degraded gracefully** (every endpoint still returns 200 with the live DB result) — but the entire QA was effectively uncached. Health check correctly reports `redis: unreachable`. Not an EV-feature defect — infrastructure conflict.
+
+### REQ-by-REQ (backend)
+
+- REQ-1 (4 tables): PASS — Alembic migration applied, catalog + status ingest both succeed against live feeds, 4 tables exercised end-to-end. Backend pytest 185/185.
+- REQ-2 (indexes): PASS — `test_models.py` + `test_migration_file.py` cover index set; final-gate test passes.
+- REQ-3 (catalog ingest): PASS — Live feed ingested cleanly: 2,475 stations / 38,549 connectors. Idempotency unit tests pass. CLI exit 0.
+- REQ-4 (status ingest): PASS — Live status ingest works. **Real-world observation**: 317 unique unknown-connector tuples skipped (each logged once per run, per spec). Indicates the publisher's status feed lists connectors not in the most-recent catalog snapshot. Operationally noisy but spec-compliant.
+- REQ-5 (Celery beat): PASS — `test_tasks.py` covers schedule presence; no runtime check this session (Celery worker not started).
+- REQ-6 (`/stations` list+filter+bbox+page): PASS shape; 401 anon; SQLi attempts return empty (parameterised); XSS payload safely echoed and serialised; `bbox=not,a,bbox,here` → 422 `"bbox values must be numeric"`. **DEVIATION from spec**: `page_size` max is enforced at `le=100`, not `200` as REQ-6 acceptance states. NEW-TASK candidate: align impl or spec (impl tightened the cap, probably intentional; spec/test rev is the safer fix).
+- REQ-7 (`/stations/{id}` detail): PASS — 404 byte-exact `{"detail":"station not found"}`; recent_history capped per connector.
+- REQ-8 (`/stats/summary`): PASS — `pct_available` = 62.8% after live status ingest is plausible. **Real-world finding**: `ac_count=0, dc_count=0` because the live `EnergyInfrastructureTablePublication` feed has NO `current_type` element at all on any connector. The "AC vs DC" pie chart will always be empty (legend only) until either the publisher adds the field or the implementer infers AC/DC from `connectorType` (Type 2 = AC, CCS/CHAdeMO = DC).
+- REQ-9 (`/stats/by-*`): PASS shape. `/stats/by-municipality` returns ONLY `{"municipality": "Unknown", station_count: 2475, connector_count: 38549}` because the live feed has no municipality data on any station. NULL-bucket collapse works.
+
+### REQ-by-REQ (frontend)
+
+- REQ-10 (tabbed `/analytics`): PASS — Default tab `"AI"`, AI byte-exact heading/subtitle/placeholder rendered; switching to `"EV Charging"` reveals the dashboard; switching back to AI re-renders with no console errors. No regression in AI tab copy.
+- REQ-11 (KPI tile row): PASS — All 5 byte-exact labels rendered in horizontal `<HStack>`; numbers `2,475`, `38,549`, `62.8%`, `AC 0 / DC 0`, `500 kW`. Tabular-nums numeric formatting visible.
+- REQ-12 (clustered status map): **PARTIAL** — Map mounts; clustered markers render; section heading `"Stations Map"` byte-exact. **Visual defect**: on tab-switch into `EV Charging`, the Leaflet container is sized to the left third of the viewport (a wide gray strip on the right). After a route reload or window-resize the container reflows correctly. Looks like Leaflet's `invalidateSize()` is not being called after the tab becomes visible. NEW-TASK candidate: call `map.invalidateSize()` on `ResizeObserver` or on Chakra `Tabs` `value=ev` mount.
+- REQ-13 (Stations table + FilterModal): MOSTLY PASS — 7 byte-exact column headers; 100-row default page; row click opens detail drawer (testid `ev-stations-row-{id}`). FilterModal opens with all 6 frozen labels, 5 status enum options, 3 current-type radio. **GAPS**:
+  - **URL search-param round-trip is NOT wired**. Applying a filter does NOT push to URL; reloading the page CLEARS filter state. REQ-13 acceptance: "Filter state is encoded in URL search params via the same `FilterSpec` pattern used by `fleet-database`." — not implemented. Already known per the task brief (T14 deferred to T17, T17 didn't wire it). Confirmed gap.
+  - Operator-filter list shows only the operators present on page 1 of `/stations` (7 visible), not the full set of 30+ operators in the catalog. Either intentional (filter by visible) or a real bug.
+  - `Max Power` table column is in the spec/headers but `/stations` `StationSummary` response does NOT include a `max_power` field. Every row's `Max Power` cell shows `—`. Spec/contract inconsistency, not implementation skip.
+  - Chakra v3 checkbox click on the input fails (control div intercepts pointer events). Clicking the label works but it's a Playwright-style brittleness — same pattern would frustrate keyboard / a11y users if not labelled correctly. Worth verifying with axe-core in design-review.
+- REQ-14 (4 charts, one per row): PASS — All 4 charts render in their own `Card.Root` rows; section headings byte-exact. "AC vs DC" pie shows legend only (data is `ac_count=0, dc_count=0` — see REQ-8 finding). "Charging by Municipality" shows a single "Unknown" bar (see REQ-9 finding).
+- REQ-15 (station detail drawer): PASS structurally. Drawer opens on row click; `Connectors` panel heading byte-exact; `Recent Status` heading per connector card (multiple "Recent Status" subheadings, one per connector — could read as either nested-per-connector or one global panel; current impl is per-connector).
+- REQ-16 (openapi-ts client regen): PASS — `frontend/src/lib/evCharging.ts` + `client/` typed; no hand-rolled `fetch` to `/api/v1/ev/*` outside the client.
+- REQ-17 (Frozen UI strings): PASS — all tab labels, KPI labels, section headings, table column headers, filter labels, drawer panel headings asserted byte-exact in unit tests AND visually confirmed in DOM.
+- REQ-18 (test matrix): PASS — `cd backend && uv run pytest tests/modules/ev_charging` → 185/185 in 59s.
+- REQ-19 (frontend test matrix): PASS — `cd frontend && npx vitest run` → 121 files / 1085 passed (2 skipped). jsdom CSS parse warnings present but no failed assertions.
+- REQ-20 (design-reviewer): not run in this session — Tdesign-1 still ⬜ pending per `tasks.md`. Defer to `/design-review` invocation.
+
+### Edge cases probed
+
+- 401 matrix on all 6 routes — PASS.
+- SQL injection in `operator` — safely empty result, parameterised query confirmed.
+- XSS in `operator` — payload safely URL-encoded into cache key + serialised in JSON, no execution risk.
+- Negative `page` — 422 from Pydantic validator.
+- `page_size=99999` — 422; impl caps at 100 (spec says 200 — DEVIATION).
+- Invalid `bbox=not,a,bbox,here` — 422 `"bbox values must be numeric"`.
+- 404 on unknown station id — byte-exact `{"detail":"station not found"}`.
+- Live-data shape: live `EnergyInfrastructureTablePublication` feed lacks `address`/`municipality`/`county`/`current_type`/`voltage`/`amperage` — every record returns NULL for those fields. Per-task fixtures used elements that don't appear in the production feed. The user-visible impact: `Municipality` / `County` / `Max Power` table columns always show `—`; "AC vs DC" pie is always empty; "Charging by Municipality" chart has a single "Unknown" bucket.
+
+### Browser probe
+
+- Console errors: 1 (`/api/v1/users/me 401` before login — expected). No errors from the EV tab itself.
+- Network failures: none — every `/api/v1/ev/*` call returned 200.
+- DOM observations:
+  - Tab control: 2 tabs `"AI"` (default selected) and `"EV Charging"`; `aria-selected="true"` on the active trigger.
+  - KPI row: 5 horizontal tiles with byte-exact labels; values formatted with `Intl.NumberFormat` + tabular-nums.
+  - Map: container present but visually cropped to left third on tab-mount; reflows on reload.
+  - Table: 100 rows / page; `data-testid="ev-stations-row-{id}"` on each row; horizontal scroll not needed at 1280px viewport.
+  - Drawer: opens on row click; closes via Esc; multiple "Recent Status" sub-headings (one per connector card).
+
+### Performance (against the live ~2,475-station dataset, NO cache active)
+
+- `/stations?page=1&page_size=100`: 50–150ms (well under spec's 500ms uncached p95).
+- `/stats/summary`: 17–43ms.
+- `/stats/by-operator`: 33–59ms.
+- Frontend cold load of `/analytics` EV tab (5 parallel React-Query fetches + map mount): ~1.5s based on visual observation.
+
+### New tasks to file (suggested, in priority order)
+
+1. **Frontend: call `map.invalidateSize()` after EV tab mounts.** The `StationsMap` is visibly cropped to the left third until a reload. ResizeObserver or `Tabs.Content` `onMounted` hook should refresh the Leaflet layout. *Severity: high* (first-impression breakage).
+2. **Backend: align `page_size` cap with spec.** Spec REQ-6 says max 200; implementation enforces `le=100`. Decide which is correct, update the other. *Severity: low.*
+3. **Spec: clarify `Max Power` table column wiring.** Either remove the column from REQ-13 acceptance or add `max_power_kw` to `StationSummary` in REQ-6. Every row currently shows `—` in this cell. *Severity: medium.*
+4. **Backend/ADR: handle missing `address`/`municipality`/`county` in the live DATEX II feed.** Per Pre-resolved decision §13, the feed is the contract — but the dashboard's municipality filter / chart / map county display are now useless. Two options: (a) accept and add empty-state UX copy ("Address data not provided by Via Lietuva"), or (b) supplement via a reverse-geocode step on (lat, lng). Capture as ADR. *Severity: medium.*
+5. **Backend: derive `current_type` from `connectorType`.** The live feed has no `egi:currentType` element. `connectorType=Type 2` ≈ AC; `CCS (Combo 2)` / `CHAdeMO` ≈ DC. This unblocks the AC/DC pie chart and the current_type filter. Capture as ADR. *Severity: medium-high* (most-visible empty chart on the EV tab).
+6. **Frontend: wire URL search-param round-trip on FilterModal.** Already known gap from T14 → T17 deferral. *Severity: medium* (UX regression vs `fleet-database`).
+7. **Frontend: FilterModal operator list should consume `/stats/by-operator`, not page-1 of `/stations`.** Currently the visible operator checkboxes are a sliver of the full catalog set. *Severity: medium.*
+8. **Frontend: empty-state copy when a chart/table has only "Unknown" or no data.** Charging-by-Municipality with a single "Unknown" bar is more confusing than informative. *Severity: low.*
+
+### Tdesign-1 notes
+
+- Attempt count: 1 (RED → GREEN in one pass).
+- Applied all 8 fixes from `design-review.md` iteration 1 in a single commit
+  per the task spec. Each fix is a localised change inside the declared
+  Boundary; no scope creep.
+- **Fix 1 — Map invalidateSize**: added `InvalidateOnResize` child to
+  `StationsMap.tsx` using `useMap()` + `ResizeObserver` on the map
+  container; mounts once inside `<MapContainer>` alongside the existing
+  cluster group. Defensive guard around `getContainer` / `invalidateSize`
+  presence — the `-analytics-flow.test.tsx` flow test stubs `useMap()`
+  with a stand-in that does not implement the full Leaflet `Map` API. The
+  guard keeps the flow test (out-of-Boundary file) green without touching
+  it. In production browsers the guard is a no-op (real Leaflet always
+  exposes both methods).
+- **Fix 2 — AC vs DC empty state**: byte-exact copy
+  `"No AC/DC connector data available yet."` rendered in a centered Flex
+  inside `<Card.Body>` when `data.ac_count + data.dc_count === 0`. Card
+  wrapper + section heading preserved.
+- **Fix 3 — Municipality empty state**: byte-exact copy
+  `"Municipality breakdown unavailable in the current data feed."`
+  rendered when `meaningfulRows = allRows.filter(r => r.name && r.name !== "Unknown")`
+  is empty. Card wrapper + section heading preserved.
+- **Fix 4 — Stations table banner**: when every visible row has null
+  Municipality AND null County, render a one-shot
+  `<Text color="ui.text.secondary" px={4} py={2}>` banner ABOVE the
+  table body. All 7 frozen-string column headers retained (REQ-13).
+  Note: the `StationSummary` shape does not currently include
+  `max_power_kw` (Max Power renders as em-dash for every row — known
+  spec/contract drift surfaced in the design-review observations);
+  banner detects "all columns unpopulated" via Municipality + County
+  nullity, which is the actually-distinguishing signal today.
+- **Fix 5 — Leaflet marker accessible names**: divIcon HTML now wraps
+  the dot in a `role="img"` span carrying
+  `aria-label="EV station <operator_name | site_id>"`. Added a small
+  HTML-attribute escaper (`escapeHtmlAttr`) so operator names containing
+  quotes/angle-brackets cannot break the attribute or inject markup.
+- **Fix 6 — `<main>` landmark + `<h1>`**: wrapped the route's
+  `<Tabs.Root>` in a `<Box as="main">` (kept the existing
+  `<Container maxW="full" p={0}>` parent to preserve the previously
+  green layout). Added `<Heading as="h1" style={SR_ONLY_STYLE}>Analytics</Heading>`
+  with the standard sr-only clip rectangle inline style — Chakra v3
+  does not expose a typed `srOnly` prop on `Heading`. Resolves
+  axe-core's `landmark-one-main`, `page-has-heading-one`, and `region`
+  violations together.
+- **Fix 7 — FilterModal X close button**: added
+  `<Dialog.CloseTrigger aria-label="Close filters" data-testid="ev-filter-modal-close" />`
+  in `<Dialog.Header>` aligned right via `<Flex justify="space-between">`.
+  Mirrors the drawer's `Drawer.CloseTrigger` pattern.
+- **Fix 8 — KPI tile gradient pattern**: rewrote `EvKpiTiles.tsx` to
+  follow the home-dashboard's proven KPI rhythm (rubric §11 #1):
+  - Value `fontSize` lifted `2xl` → `4xl`; weight `semibold` → `bold`.
+  - Label color promoted `ui.text.secondary` → `ui.text.primary` so it
+    reads on the colored gradient background (CLAUDE.md hard rule (a)
+    forbids `ui.text.muted` on body text; `ui.text.secondary` was OK
+    but lower-contrast on the lightened gradient stops).
+  - Per-tile horizontal `bgGradient`: tile 1 blue, tile 2 orange,
+    tile 3 cyan, tile 4 blue, tile 5 orange — cycles the 3-hue rhythm
+    the design-review specified. Gradient endpoint tokens are Chakra's
+    stock palette (`blue-100`/`blue-50`, `orange-100`/`orange-50`,
+    `cyan-100`/`cyan-50`) via CSS-var references (no hex literals).
+  - 56px right-aligned `react-icons/fi` icon per tile:
+    `FiZap` (Total Stations), `FiBatteryCharging` (Total Connectors),
+    `FiCheckCircle` (Available Now), `FiActivity` (AC / DC Mix),
+    `FiTrendingUp` (Fastest Charger). Icon colour cycles
+    `ui.primary` / `ui.warning` / `ui.success` / `ui.primary` / `ui.warning`.
+
+#### Byte-exact new copy added
+
+(These are new strings — not in the spec's "Frozen UI strings"
+section. Test assertions pin them inline per the task brief; no
+edits to `strings.ts`.)
+
+- `"No AC/DC connector data available yet."` — AC vs DC empty state.
+- `"Municipality breakdown unavailable in the current data feed."` —
+  Municipality empty state.
+- `"Municipality, County, and Max Power are not provided by the current upstream feed."` —
+  Stations table unpopulated banner.
+- `"Analytics"` — visually-hidden `<h1>` for axe-core compliance.
+- `"Close filters"` — aria-label for the FilterModal X close button.
+- `"EV station <operator_name | site_id>"` — leaflet marker aria-label
+  (per-marker, dynamic).
+
+#### KPI gradient tokens chosen
+
+- Blue tile gradient: `var(--chakra-colors-blue-100) 0%, var(--chakra-colors-blue-50) 35%, var(--chakra-colors-ui-surface) 75%`
+- Orange tile gradient: `var(--chakra-colors-orange-100) 0%, var(--chakra-colors-orange-50) 35%, var(--chakra-colors-ui-surface) 75%`
+- Cyan tile gradient: `var(--chakra-colors-cyan-100) 0%, var(--chakra-colors-cyan-50) 35%, var(--chakra-colors-ui-surface) 75%`
+- Rhythm across 5 tiles: blue → orange → cyan → blue → orange.
+
+#### Tests added / updated
+
+- `StationsMap.test.tsx` (+2 tests): marker role+aria-label assertion,
+  source-level assertion that `InvalidateOnResize` is declared and
+  mounted.
+- `charts/AcVsDcChart.test.tsx` (+2 tests): empty-state copy renders
+  when both counts are 0; pie sectors / chart not drawn; section
+  heading retained.
+- `charts/ChargingByMunicipalityChart.test.tsx` (+2 tests): empty-state
+  copy renders when only "Unknown" / empty items list; bars not drawn;
+  section heading retained.
+- `StationsTable.test.tsx` (+5 tests): banner copy byte-exact, DOM
+  ordering above table, hides when rows are populated, hides on empty
+  list, frozen-string column headers retained when banner shows.
+- `EvFilterModal.test.tsx` (+2 tests): close button accessible name +
+  presence, clicking close fires `onClose` (async via `waitFor` per
+  the same pattern as `StationDetailDrawer.test.tsx`).
+- `EvKpiTiles.test.tsx` (+5 tests): icon-presence per tile, icon
+  mapping (source-level FiZap/FiBatteryCharging/...), 4xl + bold
+  source assertions, label uses `ui.text.primary` (not `ui.text.muted`)
+  source assertion, gradient tokens source assertion.
+
+#### Final gate
+
+- `make check-frontend`: PASS (exit 0). 121 files / 1104 passed / 2
+  skipped. Pre-existing jsdom "Could not parse CSS stylesheet"
+  warnings unchanged (benign — `@layer tokens` blocks that the jsdom
+  CSS parser does not understand).
+- `cd frontend && npx vitest run src/components/Analytics/EVCharging/ src/routes/_layout/-analytics-flow.test.tsx`:
+  PASS (12 files / 130 tests).
+- Test count delta: +18 net tests (109 → 127 inside `EVCharging/`).
+
+#### Boundary observations
+
+- Touched ONLY the files declared in the task's Boundary block. The
+  `-analytics-flow.test.tsx` flow test in `frontend/src/routes/_layout/`
+  is OUTSIDE the Boundary; I would have needed to widen the leaflet
+  mock there to accommodate the new `InvalidateOnResize` child, but
+  instead I added a defensive guard inside the production component so
+  the flow test continues to mount the stubbed Leaflet API unchanged.
+  This keeps the per-task commit narrowly scoped.
+

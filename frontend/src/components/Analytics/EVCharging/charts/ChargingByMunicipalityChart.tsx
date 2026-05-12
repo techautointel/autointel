@@ -10,7 +10,7 @@
 //
 // Token discipline + layout: same as the sibling `ChargingByOperatorChart`.
 
-import { Card } from "@chakra-ui/react"
+import { Card, Flex, Text } from "@chakra-ui/react"
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
 
 import type { EvMunicipalityBucketResponse } from "@/lib/evCharging"
@@ -59,6 +59,10 @@ export function ChargingByMunicipalityChart({ data }: ChargingByMunicipalityChar
     name: item.municipality,
     value: item.connector_count,
   }))
+  // Tdesign-1 Fix 3 — empty-state when the only municipality rows are
+  // falsy / "Unknown". Avoids rendering a single-bar chart whose only
+  // axis label reads "Unknown" — which carries no breakdown signal.
+  const meaningfulRows = allRows.filter((r) => r.name && r.name !== "Unknown")
   const chartData = foldTopN(allRows)
 
   return (
@@ -78,32 +82,45 @@ export function ChargingByMunicipalityChart({ data }: ChargingByMunicipalityChar
         </Card.Title>
       </Card.Header>
       <Card.Body p={4}>
-        <ResponsiveContainer width="100%" height={520}>
-          <BarChart
-            data={chartData}
-            layout="vertical"
-            margin={{ top: 8, right: 16, left: 16, bottom: 12 }}
+        {meaningfulRows.length === 0 ? (
+          <Flex
+            align="center"
+            justify="center"
+            height="520px"
+            data-testid="ev-chart-by-municipality-empty"
           >
-            <CartesianGrid horizontal={false} vertical stroke={BORDER_STROKE} />
-            <XAxis
-              type="number"
-              allowDecimals={false}
-              tickFormatter={(v: number) => numberFormatter.format(v)}
-              tick={{ fontSize: 12, fill: AXIS_TICK_FILL }}
-              stroke={AXIS_LINE_STROKE}
-            />
-            <YAxis
-              type="category"
-              dataKey="name"
-              interval={0}
-              width={160}
-              tick={{ fontSize: 12, fill: AXIS_TICK_FILL }}
-              stroke={AXIS_LINE_STROKE}
-            />
-            <Tooltip formatter={formatTooltipValue} />
-            <Bar dataKey="value" fill={PRIMARY_FILL} isAnimationActive={false} barSize={20} />
-          </BarChart>
-        </ResponsiveContainer>
+            <Text color="ui.text.secondary">
+              Municipality breakdown unavailable in the current data feed.
+            </Text>
+          </Flex>
+        ) : (
+          <ResponsiveContainer width="100%" height={520}>
+            <BarChart
+              data={chartData}
+              layout="vertical"
+              margin={{ top: 8, right: 16, left: 16, bottom: 12 }}
+            >
+              <CartesianGrid horizontal={false} vertical stroke={BORDER_STROKE} />
+              <XAxis
+                type="number"
+                allowDecimals={false}
+                tickFormatter={(v: number) => numberFormatter.format(v)}
+                tick={{ fontSize: 12, fill: AXIS_TICK_FILL }}
+                stroke={AXIS_LINE_STROKE}
+              />
+              <YAxis
+                type="category"
+                dataKey="name"
+                interval={0}
+                width={160}
+                tick={{ fontSize: 12, fill: AXIS_TICK_FILL }}
+                stroke={AXIS_LINE_STROKE}
+              />
+              <Tooltip formatter={formatTooltipValue} />
+              <Bar dataKey="value" fill={PRIMARY_FILL} isAnimationActive={false} barSize={20} />
+            </BarChart>
+          </ResponsiveContainer>
+        )}
       </Card.Body>
     </Card.Root>
   )
