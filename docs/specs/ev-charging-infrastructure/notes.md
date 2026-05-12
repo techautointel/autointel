@@ -1477,3 +1477,105 @@ and the pre-existing failure is escalated to the parent agent.
   prettier reformat + one tsc-type-fix for the Recharts tooltip
   formatter signature + one cursor-assertion swap from `style.cursor`
   to `getComputedStyle().cursor`).
+
+### T16 notes
+
+- **What landed**: `<StationDetailDrawer>` (REQ-15) — a Chakra v3
+  right-side drawer driven entirely by the `stationId` prop (open when
+  non-null, closed when null). Owns its own
+  `useQuery(evStationQueryOptions(stationId))` with `enabled={isOpen}`
+  so the network call is skipped while the drawer is closed.
+  `EVChargingPanel.tsx` now tracks a `selectedStationId` state and
+  passes `onStationSelect={setSelectedStationId}` to both the map and
+  the table; the drawer's `onClose` resets the state to `null`.
+- **Chakra v3 Drawer API**:
+  - Namespace primitives: `Drawer.Root`, `Drawer.Backdrop`,
+    `Drawer.Positioner`, `Drawer.Content`, `Drawer.Header`,
+    `Drawer.Body`, `Drawer.Title`, `Drawer.CloseTrigger`. The close
+    trigger renders as a `<button>` with `aria-label` + `data-testid`
+    forwarding correctly. Right-side placement = `placement="end"`
+    (NOT `"right"` — Chakra v3 uses logical-direction tokens).
+  - `closeOnEscape` + `closeOnInteractOutside` are Chakra defaults but
+    enabling them explicitly keeps the source intent legible. Both
+    fire the same `onOpenChange({ open: false })` callback the
+    close-trigger fires.
+  - The whole drawer must be wrapped in `<Portal>` per the ChatDrawer
+    prior art — without it, the Backdrop renders inside the parent
+    flow and click events don't bubble correctly to the dismissable
+    layer.
+- **Test surprises (jsdom + ark-ui timing)**:
+  - ark-ui's dismissable layer (the dependency Chakra's Drawer uses
+    under the hood for Escape + interact-outside) registers its
+    listeners on a **microtask after mount**. Firing `keyDown` on
+    `document.body` or `pointerDown` + `click` on the backdrop
+    BEFORE the listener is wired is a no-op. Workaround: a 50ms
+    `await new Promise((resolve) => setTimeout(resolve, 50))` before
+    the dispatch + `waitFor(... { timeout: 1500 })` after to give
+    React's state machinery time to flush.
+  - The close-button path fires `onOpenChange` synchronously on the
+    click event but the parent's state update is still async, so
+    `waitFor` is still required for the callback assertion.
+  - Probe test (deleted post-hoc) confirmed all three close paths
+    work end-to-end in jsdom: `onClose` fires for the close button,
+    Escape, and the backdrop click respectively.
+- **`useQuery` test seeding**: the tests pre-seed the queryClient via
+  `setQueryData(["ev", "station", id], detail)` so the drawer renders
+  synchronously without a network call. This avoids MSW setup and
+  mirrors the ChatDrawer test convention. Cache-key tuple must match
+  `evStationQueryOptions(id)`'s queryKey byte-exact
+  (`["ev", "station", stationId]`).
+- **`ui.text.muted` hard rule (a) compliance**: the source grep
+  assertion (`expect(src).not.toMatch(/ui\.text\.muted/)`) is the
+  pin. The drawer is body-text-only — no decorative dots — so the
+  decorative-only token is forbidden anywhere in this file. The
+  initial implementation had a comment block referencing the token
+  by name (to document the rule); rewrote the comment to use
+  "decorative-only token" so the source-grep passes.
+- **Connector + history row testids**:
+  - Each connector row: `data-testid="ev-station-drawer-connector-{id}"`.
+  - Per-connector history container:
+    `data-testid="ev-station-drawer-connector-{id}-recent-history"`.
+  - Each status row: `data-testid="ev-station-drawer-status-{id}-{idx}"`
+    + `data-observed-at` attribute for the DESC-order assertion.
+  - Numeric values: inline `data-numeric="true"` attribute so the
+    test can spot-check the tabular-nums style without enumerating
+    every individual `<Text>`.
+- **Backdrop `data-testid` test seam**: Chakra `Drawer.Backdrop`
+  forwards `data-testid` to the rendered backdrop div via the
+  underlying ark-ui element-extender, so
+  `document.querySelector("[data-testid='ev-station-drawer-backdrop']")`
+  resolves correctly. Portal layering means the backdrop is NOT
+  inside the test render container; the `document.querySelector`
+  approach mirrors the ChatDrawer convention.
+- **TSC mock-type narrowing**: assigning `vi.fn()` directly to a
+  `onClose: () => void` prop fails tsc (the `Mock<Procedure |
+  Constructable>` includes a `new (...args: any[]) => any` signature
+  that doesn't match `() => void`). Wrap with an explicit
+  `closeHandler: () => void = () => onClose()` indirection.
+- **Boundary compliance**: only the 3 task-listed files touched —
+  `StationDetailDrawer.tsx` (create), `StationDetailDrawer.test.tsx`
+  (create), `EVChargingPanel.tsx` (modify: added drawer mount +
+  `selectedStationId` state). The placeholder
+  `<Card.Root>` "EV Charging dashboard" stub from T11 was removed
+  alongside its now-unused `Card` + `Text` imports.
+- **Gate results** (`make check-frontend`, EXIT=0):
+  - eslint: pass
+  - prettier --check: pass (two auto-format runs after initial drafts)
+  - tsc --noEmit: pass (after the `vi.fn()` mock-type narrowing fix)
+  - knip: pass (cosmetic warnings about `recharts` +
+    `react-leaflet-cluster` in `ignoreDependencies` are pre-existing
+    follow-ups, not regressions from this task)
+  - vitest run --coverage: 10 EV-charging test files all green; the
+    full suite passes too (coverage summary printed at the end of
+    the gate, no test failures reported).
+- **Files touched** (line counts):
+  - CREATE `frontend/src/components/Analytics/EVCharging/StationDetailDrawer.tsx`
+  - CREATE `frontend/src/components/Analytics/EVCharging/StationDetailDrawer.test.tsx`
+  - MODIFY `frontend/src/components/Analytics/EVCharging/EVChargingPanel.tsx`
+    (removed Card + Text imports + placeholder card; added
+    `selectedStationId` state + `StationDetailDrawer` mount + wired
+    `handleStationSelect` to setter)
+- Attempt count: 1 (RED → GREEN on first implementation pass;
+  three follow-up fixes: prettier reformat, tsc mock-type narrowing,
+  + adding a 50ms pre-fire delay + `waitFor` to make ark-ui's Escape
+  and backdrop close paths deterministic in jsdom).

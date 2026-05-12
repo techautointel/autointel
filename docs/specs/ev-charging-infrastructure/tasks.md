@@ -394,7 +394,7 @@
 
 ## T16 — Frontend: station detail drawer (REQ-15)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/components/Analytics/EVCharging/StationDetailDrawer.tsx` (create)
   - `frontend/src/components/Analytics/EVCharging/StationDetailDrawer.test.tsx` (create)

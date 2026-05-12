@@ -1,4 +1,4 @@
-// T11 + T12 + T13 + T14 + T15: EV Charging dashboard shell.
+// T11 + T12 + T13 + T14 + T15 + T16: EV Charging dashboard shell.
 //
 // T11 stubbed the panel as a single placeholder card. T12 wired the KPI
 // tile row at the top of the panel via
@@ -7,8 +7,8 @@
 // filterable stations table + EvFilterModal under the "Stations" section
 // heading (REQ-13, ADR-0026). T15 mounts the 4 breakdown charts
 // vertically below the table (REQ-14, ADR-0027 one-graph-per-row).
-//
-// The station detail drawer (T16) lands in a follow-up task.
+// T16 wires the station detail drawer (REQ-15) — clicking a map marker
+// or a table row sets `selectedStationId`, which opens the drawer.
 //
 // Component-shape decisions:
 //
@@ -32,7 +32,7 @@
 
 import { useMemo, useState } from "react"
 import { useQuery } from "@tanstack/react-query"
-import { Card, Text, VStack } from "@chakra-ui/react"
+import { VStack } from "@chakra-ui/react"
 
 import {
   evStationsQueryOptions,
@@ -49,6 +49,7 @@ import {
   type EvFilterSpec,
 } from "./EvFilterModal"
 import { EvKpiTiles } from "./EvKpiTiles"
+import { StationDetailDrawer } from "./StationDetailDrawer"
 import { StationsMap } from "./StationsMap"
 import { StationsTable } from "./StationsTable"
 import { AcVsDcChart } from "./charts/AcVsDcChart"
@@ -59,6 +60,10 @@ import { ConnectorTypesChart } from "./charts/ConnectorTypesChart"
 export function EVChargingPanel() {
   const [filterSpec, setFilterSpec] = useState<EvFilterSpec>({})
   const [modalOpen, setModalOpen] = useState(false)
+  // T16: station detail drawer state. `null` keeps the drawer closed;
+  // any non-null id opens it and triggers the
+  // `evStationQueryOptions(id)` fetch inside the drawer component.
+  const [selectedStationId, setSelectedStationId] = useState<number | null>(null)
 
   const stationsQuery = useMemo(() => {
     const query = evFilterSpecToStationsQuery(filterSpec)
@@ -110,10 +115,7 @@ export function EVChargingPanel() {
   }, [stationsPage])
 
   function handleStationSelect(stationId: number) {
-    // T16 will wire this to open the station detail drawer. Holding the
-    // shape now so the map + table's `onStationSelect` contract is
-    // honoured. `void` cast keeps the lint clean.
-    void stationId
+    setSelectedStationId(stationId)
   }
 
   const handleApplyFilter = (spec: EvFilterSpec) => {
@@ -165,11 +167,15 @@ export function EVChargingPanel() {
       {byMunicipality ? <ChargingByMunicipalityChart data={byMunicipality} /> : null}
       {summary ? <AcVsDcChart data={summary} /> : null}
       {byConnectorType ? <ConnectorTypesChart data={byConnectorType} /> : null}
-      <Card.Root bg="ui.surface" borderWidth="1px" borderColor="ui.border" borderRadius="card">
-        <Card.Body p={8}>
-          <Text color="ui.text.primary">EV Charging dashboard</Text>
-        </Card.Body>
-      </Card.Root>
+      {/* T16: station detail drawer (REQ-15). Open/close is driven by
+          `selectedStationId`; both the map and the table call
+          `handleStationSelect`, which sets the id and opens the drawer.
+          The close callback resets to `null` so the next click can
+          re-open via the same path. */}
+      <StationDetailDrawer
+        stationId={selectedStationId}
+        onClose={() => setSelectedStationId(null)}
+      />
     </VStack>
   )
 }
