@@ -1660,3 +1660,168 @@ and the pre-existing failure is escalated to the parent agent.
     (~360 lines, 2 it-blocks covering all 5 task-spec assertions)
 - Attempt count: 1 (RED → GREEN on first vitest run for both files;
   one prettier-write follow-up was a mechanical reformat).
+
+### T18 notes
+
+- Wrote `backend/tests/modules/ev_charging/test_final_gate.py` (~470
+  lines post-format) — the spec's executable contract per the
+  data-ingestion-tp T13 pattern. Mirrors that file's structure: one
+  test function per REQ for the simple REQs (REQ-1 schema, REQ-2
+  indexes, REQ-3 catalog idempotency, REQ-4 status append-only, REQ-4
+  prune, REQ-5 beat schedule) plus a composite cross-endpoint flow
+  for REQ-6/7/8/9 plus a parametrized 401 matrix over all 6 endpoint
+  paths. Total: 8 test functions / 13 collected items (the 401
+  matrix is parametrized over 6 paths).
+- Harness identical to `test_routes.py` (auth seeded via
+  `SQLAlchemyUserDatabase` + `UserManager.create`, `_InMemoryRedis`
+  stub for `get_redis_cache`, `_build_client` overrides `get_db` /
+  `login_rate_limiter` / `route_get_redis_cache`).
+- TDD-where-possible: this is a final-gate observation test against
+  already-shipped code, so the test was written GREEN-first (no RED
+  step). All 13 cases passed on the first vitest invocation; no
+  retries needed.
+- Attempt count: 1 (GREEN on first run; one `ruff format` pass
+  mechanically reflowed the comment block).
+- **Files touched** (line counts):
+  - CREATE `backend/tests/modules/ev_charging/test_final_gate.py`
+    (672 lines incl. comments + docstrings, 8 test functions, 13
+    parametrized cases).
+  - MODIFY `docs/specs/ev-charging-infrastructure/notes.md` (this
+    section + the `## Final-gate findings` section below).
+  - MODIFY `docs/specs/ev-charging-infrastructure/tasks.md` (T18
+    status flip ⬜ → 🔄 → ✅).
+
+---
+
+## Final-gate findings
+
+The T18 integration test (`backend/tests/modules/ev_charging/test_final_gate.py`)
+exercises every backend REQ via observable behaviour. All 13 cases pass
+on `cd backend && uv run pytest tests/modules/ev_charging -v`; the full
+ev_charging suite (185 cases — 170 pre-existing + 13 new + 2 collection
+parametrize fanouts) is green inside `make check-backend`. Findings per
+the T18 task-spec acceptance bullet:
+
+(a) **All 4 tables present** (`pg_tables` query): `ev_station`,
+    `ev_connector`, `ev_status_snapshot`, `ev_ingestion_run`. Verified
+    via the `test_req1_all_ev_charging_tables_present` case — SELECT
+    against `pg_tables WHERE schemaname = current_schema()` and an
+    exact-subset assertion on `_EV_TABLE_NAMES`.
+
+(b) **All 7 indexes present** (`pg_indexes` query): the 4 on
+    `ev_station` (`ix_ev_station_{operator_name,municipality,county,
+    lat_lng}`), the 2 on `ev_connector`
+    (`ix_ev_connector_{connector_type,current_type}`), and the 1 on
+    `ev_status_snapshot` (`ix_ev_status_snapshot_connector_observed`).
+    Verified via `test_req2_all_ev_charging_indexes_present` — SELECT
+    against `pg_indexes WHERE tablename IN (...)`. No speculative
+    indexes — the 7 declared in `models.py __table_args__` match the
+    7 in the live schema exactly.
+
+(c) **Catalog + status fixtures parse + ingest end-to-end**: the
+    composite `test_req6_7_8_9_end_to_end_flow_through_all_five_endpoints`
+    case calls `ingest_catalog(CATALOG_FIXTURE)` → 3 stations / 7
+    connectors, then `ingest_status(STATUS_FIXTURE)` → 7 status rows
+    (one per connector). The vendored fixtures cover the full DATEX II
+    surface — Pre-resolved decision §13 (`"  Ignitis ON  "` whitespace
+    verbatim), unknown `current_type='DC-mini'` → NULL, unknown status
+    `'BUSY'` landed verbatim with the per-run warning.
+
+(d) **Prune deletes only old rows**: `test_req4_prune_deletes_only_rows_older_than_retention_window`
+    seeds three snapshots at `now()`, `now() - 29 days`, `now() - 31
+    days` against a single connector + a freshly-inserted
+    `ev_ingestion_run` audit row. `prune_status_snapshots(retention_days=30)`
+    deletes exactly 1 row (the 31-day-old one); the 29-day and the
+    fresh rows survive. Confirms the cutoff binding
+    `now() - (:days * INTERVAL '1 day')` works as designed and the
+    boundary is strict-less-than.
+
+(e) **All 5 endpoints return shape-correct payloads with 401 on
+    anonymous**: the composite flow case asserts the byte-exact key
+    sets per REQ-6/7/8/9 acceptance (Page envelope, 11 fields per
+    item, 13 top-level keys + 10 connector keys + 2 history-row keys
+    on detail, 7 KPI keys, common bucket shape) AND a 404 path with
+    `{"detail": "station not found"}`. The
+    `test_constraints_all_ev_endpoints_return_401_anonymous`
+    parametrize matrix asserts each of the 6 GET paths (the 3 bucket
+    endpoints share an auth dep but are pinned explicitly per REQ-9)
+    returns 401 for anonymous requests. The 6th path
+    (`/stations/{id}`) is auth-gated BEFORE the row lookup, so the
+    matrix passes even when the row id is invented.
+
+(f) **Beat schedule contains the 3 entries**:
+    `test_req5_celery_beat_schedule_has_three_ev_entries` loads
+    `celery_app.conf.beat_schedule` and asserts presence of
+    `ingest_ev_catalog`, `ingest_ev_status`, `prune_ev_status_snapshots`,
+    each pointing at the canonical
+    `girena.ev_charging.<task_name>` task name, and that each task
+    name is registered on `celery_app.tasks` (no typo'd references).
+    The cadences themselves (6h / 5min / daily) are pinned in
+    `test_tasks.py` from T08 — the final-gate test focuses on
+    presence + task-name resolution to avoid duplicate coverage.
+
+(g) **No deviation from `react-leaflet-cluster`** (per Pre-resolved
+    decision §6): the frontend ships `MarkerClusterGroup` from
+    `react-leaflet-cluster` as the default cluster implementation
+    (see `frontend/src/components/Analytics/EVCharging/StationsMap.tsx`
+    + the T13 / T17 notes above). No bundle-size or SSR blockers
+    surfaced — the dep landed in T11 with the `package.json`
+    extension and `knip` hints (recharts / react-leaflet-cluster in
+    `ignoreDependencies`) are config nits, not failures (T17 notes).
+
+(h) **ADR-candidate flags from live-data observations** — none from
+    this final-gate run. The test exercises only the vendored
+    `catalog-sample.xml` / `status-sample.xml` fixtures (per the
+    Boundary — no network calls in the test). The two ADR-candidate
+    slots reserved at the top of this file remain pending:
+    1. **Operator-name canonicalisation** (Pre-resolved decision §13;
+       Non-goals) — would land when the by-operator breakdown
+       surfaces obvious dupes on the live feed. T05's CLI exposes
+       `ingest-catalog --url` for the live `vialietuva.lt` feed; a
+       follow-up run against the live URL is the trigger.
+    2. **Hourly status rollup table** (spec §Non-goals + Pre-resolved
+       decision §9) — would land when status-snapshot growth pushes
+       the 30-day-retention bound (≈432 M rows worst-case). The
+       v1 prune job ships today; the rollup is a deferred
+       optimisation.
+    3. **Per-station max-power gap** (mentioned in the T18 brief) —
+       the v1 schema stores `power_kw` per CONNECTOR (`NUMERIC(6,2)`)
+       but does NOT materialise a station-level max-power column.
+       The Frontend `StationsTable.tsx` derives "Max Power" by
+       aggregating connector rows client-side after fetching
+       `/stations/{id}`; on the list endpoint, max-power is NOT
+       projected per-station, so the "Max Power" column on
+       `StationsTable` falls back to "—" until the user opens the
+       station-detail drawer. If real-world UX surfaces this as a
+       pain point, the fix is a SQL projection in `list_stations`
+       (a `max(power_kw)` window inside the same JOIN that already
+       computes `connector_count`); flag as ADR-candidate but NOT
+       in T18's Boundary.
+
+**Gate state at T18 close**:
+- `cd backend && uv run pytest tests/modules/ev_charging -v` →
+  **all 185 cases pass** (13 new final-gate cases + 170 pre-existing
+  + 2 collection parametrize fanouts). No regressions vs. T17.
+- `cd frontend && npx vitest run src/components/Analytics/EVCharging
+  src/routes/_layout/-analytics-flow.test.tsx src/lib/evCharging.test.ts
+  src/components/Analytics/AnalyticsAIPanel.test.tsx` →
+  **146 / 146 cases pass** (14 test files). One isolation flake on a
+  first run of the wider scope (a `StationDetailDrawer.test.tsx`
+  `onClose` `waitFor` timeout under module-mock contention); cleared
+  on re-run. Flagged in the user's task brief as a known pre-existing
+  flake surface for this feature.
+- `make check-backend` →
+  green EXCEPT the documented pre-existing failure
+  `tests/modules/vehicles/test_stream_ingest_perf.py::test_index_ddl_constant`
+  (also called out in T01 notes above and the user's T18 brief).
+  1 failed / 1775 passed / 1 skipped / 2 xfailed / 1 xpassed.
+- `make check-frontend` →
+  **fully green**. 121 test files / 1085 tests passed / 2 skipped /
+  0 failed. eslint + prettier + tsc + knip + vitest all clean (knip
+  emits its known config-hints for `recharts` /
+  `react-leaflet-cluster` from T17, exit code 0).
+
+T18 closes the backend matrix per REQ-18; the parent agent should
+invoke Tdesign-1 (`/design-review ev-charging-infrastructure` or
+`/design-review /analytics`) next to discharge REQ-20 / Tdesign-1
+of `tasks.md`.

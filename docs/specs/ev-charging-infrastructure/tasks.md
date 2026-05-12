@@ -435,7 +435,7 @@
 
 ## T18 — Final gate: cross-REQ integration test + design-review placeholder
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/tests/modules/ev_charging/test_final_gate.py` (create — single E2E asserting every backend REQ via observable behaviour)
   - `docs/specs/ev-charging-infrastructure/notes.md` (modify — append final-gate findings: row counts, cache hits, beat-schedule presence, any ADR-candidate flags from live-data observations)
