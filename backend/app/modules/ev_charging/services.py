@@ -1,9 +1,9 @@
 """T03 — EV charging catalog ingest service.
+T04 — EV charging status ingest + retention prune.
 
-Implements ``ingest_catalog(session, source) -> EvIngestionRunResult``,
-the only service in T03. ``ingest_status`` + ``prune_status_snapshots``
-+ query services (``list_stations`` / ``get_station`` / stats helpers)
-land in T04 / T06+.
+Implements ``ingest_catalog`` (T03), ``ingest_status`` (T04), and
+``prune_status_snapshots`` (T04 / REQ-5). Query services
+(``list_stations`` / ``get_station`` / stats helpers) land in T06+.
 
 Contract per spec.md REQ-3 / design.md / tasks.md T03:
 
@@ -67,20 +67,26 @@ Hard implementer notes (preserved across this task's commits):
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import select, update
+from sqlalchemy import bindparam, delete, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.modules.ev_charging.models import (
     EvConnector,
     EvIngestionRun,
     EvStation,
+    EvStatusSnapshot,
 )
-from app.modules.ev_charging.parser import parse_catalog_stream
+from app.modules.ev_charging.parser import (
+    KNOWN_STATUS_VALUES,
+    parse_catalog_stream,
+    parse_status_stream,
+)
 
 if TYPE_CHECKING:
     from typing import IO
@@ -89,6 +95,12 @@ if TYPE_CHECKING:
 
     from app.modules.ev_charging.parser import CatalogStationDTO
 
+logger = logging.getLogger(__name__)
+
+# Default batch size for ``ingest_status`` inserts (REQ-4 acceptance).
+# Parametrised on the public signature so tests can shrink it.
+_DEFAULT_STATUS_BATCH_SIZE = 1000
+
 
 # Truncate ``ev_ingestion_run.error`` to 4 KB (spec REQ-3 acceptance).
 _ERROR_TRUNCATE_BYTES = 4096
@@ -96,7 +108,7 @@ _ERROR_TRUNCATE_BYTES = 4096
 
 @dataclass(slots=True)
 class EvIngestionRunResult:
-    """Return type for ``ingest_catalog`` / future ``ingest_status``.
+    """Return type for ``ingest_catalog`` / ``ingest_status``.
 
     Mirrors the columns the service writes to ``ev_ingestion_run`` so
     callers (CLI / Celery task) can surface the same numbers without
@@ -107,12 +119,17 @@ class EvIngestionRunResult:
     exercised). Useful for tests + future ops dashboards; not
     persisted to ``ev_ingestion_run`` in v1 (the column doesn't
     exist).
+
+    ``status_rows_inserted`` mirrors the persisted
+    ``ev_ingestion_run.status_rows_inserted`` column populated by
+    ``ingest_status`` (T04). Catalog runs leave it at ``0``.
     """
 
     ingestion_run_id: int
-    stations_seen: int
-    connectors_seen: int
+    stations_seen: int = 0
+    connectors_seen: int = 0
     stations_skipped: int = 0
+    status_rows_inserted: int = 0
 
 
 def _now_utc() -> datetime:
@@ -377,7 +394,225 @@ async def ingest_catalog(
         raise
 
 
+# ---------------------------------------------------------------------------
+# T04 — Status ingest (REQ-4) + retention prune (REQ-5)
+# ---------------------------------------------------------------------------
+
+
+async def _load_connector_lookup(
+    session: AsyncSession,
+) -> dict[tuple[str, str, int], int]:
+    """Load the full ``(site_id, station_id, connector_index) -> connector_id``
+    map in ONE SELECT.
+
+    Per T04 spec: ``ingest_status`` resolves every parsed tuple
+    locally against this dict instead of issuing a per-row SELECT.
+    Joining ``ev_station`` to ``ev_connector`` materialises the
+    natural-key tuple alongside the surrogate connector PK; an empty
+    catalog yields an empty map (every status row will then be
+    "unknown" and skipped with a warning).
+    """
+    stmt = select(
+        EvStation.site_id,
+        EvStation.station_id,
+        EvConnector.connector_index,
+        EvConnector.id,
+    ).join(EvConnector, EvConnector.station_id == EvStation.id)
+    rows = (await session.execute(stmt)).all()
+    return {(site_id, station_id, idx): cid for site_id, station_id, idx, cid in rows}
+
+
+async def _insert_status_batch(
+    session: AsyncSession,
+    rows: list[dict[str, Any]],
+) -> None:
+    """Insert one batch of ``ev_status_snapshot`` rows.
+
+    Uses the postgres dialect ``Insert`` so the test spy that gates on
+    ``isinstance(args[0], PgInsert)`` can count batches deterministically
+    (REQ-4 acceptance — batched ``INSERT ... VALUES (...), (...), ...``).
+    """
+    if not rows:
+        return
+    await session.execute(pg_insert(EvStatusSnapshot).values(rows))
+
+
+async def ingest_status(
+    session: AsyncSession,
+    source: str | Path | IO[bytes],
+    batch_size: int = _DEFAULT_STATUS_BATCH_SIZE,
+) -> EvIngestionRunResult:
+    """Stream-parse the status feed and APPEND rows to ``ev_status_snapshot``.
+
+    Contract per spec.md REQ-4 + tasks.md T04:
+
+    - Load the full ``(site_id, station_id, connector_index) ->
+      connector_id`` lookup up-front via one SELECT join (avoids the
+      per-row round-trip the spec calls out).
+    - Stream the parser; for each row, resolve the tuple in the dict.
+      Unknown tuple → skip + ONE Logfire warning per unique unknown
+      tuple per run.
+    - Unknown status value (not in
+      ``parser.KNOWN_STATUS_VALUES``) → land verbatim in the TEXT
+      column + ONE Logfire warning per unseen value per run.
+    - Insert rows in batches of ``batch_size`` (default 1000) via the
+      postgres dialect ``Insert`` so the multi-row VALUES clause is
+      generated by SQLAlchemy and the test spy can count call counts.
+    - Audit row: insert at start with ``feed_kind='status'``, commit
+      so it stays durable across exceptions; on clean finish update
+      ``status_rows_inserted`` + ``finished_at`` + commit.
+
+    ``batch_size`` is exposed on the public signature so tests can
+    shrink it (e.g. to 3 against the 7-row fixture).
+    """
+    # --- Step 1: insert the audit row up-front and commit it.
+    source_url = str(source) if isinstance(source, (str, Path)) else "<stream>"
+    started_at = _now_utc()
+    run = EvIngestionRun(
+        started_at=started_at,
+        source_url=source_url,
+        feed_kind="status",
+    )
+    session.add(run)
+    await session.flush()
+    run_id: int = run.id
+    await session.commit()
+
+    rows_inserted = 0
+
+    try:
+        # --- Step 2: pre-load the connector lookup (one SELECT).
+        connector_lookup = await _load_connector_lookup(session)
+
+        # --- Step 3: stream + batch insert.
+        unknown_tuples: set[tuple[str, str, int]] = set()
+        unknown_status_values: set[str] = set()
+        batch: list[dict[str, Any]] = []
+
+        for dto in parse_status_stream(source):
+            key = (dto.site_id, dto.station_id, dto.connector_index)
+            connector_id = connector_lookup.get(key)
+            if connector_id is None:
+                # Unknown connector → skip + ONE warning per unique
+                # tuple per run (REQ-4 acceptance).
+                if key not in unknown_tuples:
+                    unknown_tuples.add(key)
+                    logger.warning(
+                        "ev_charging.services: unknown connector tuple "
+                        "(site_id=%r, station_id=%r, connector_index=%d) "
+                        "— skipping status row",
+                        dto.site_id,
+                        dto.station_id,
+                        dto.connector_index,
+                    )
+                continue
+
+            # Unknown-status warning (REQ-4 acceptance: land verbatim).
+            if (
+                dto.status not in KNOWN_STATUS_VALUES
+                and dto.status not in unknown_status_values
+            ):
+                unknown_status_values.add(dto.status)
+                logger.warning(
+                    "ev_charging.services: unknown status value %r — landing verbatim",
+                    dto.status,
+                )
+
+            batch.append(
+                {
+                    "connector_id": connector_id,
+                    "status": dto.status,
+                    "observed_at": dto.observed_at,
+                    "ingestion_run_id": run_id,
+                }
+            )
+
+            if len(batch) >= batch_size:
+                await _insert_status_batch(session, batch)
+                rows_inserted += len(batch)
+                batch = []
+
+        # Final partial batch.
+        if batch:
+            await _insert_status_batch(session, batch)
+            rows_inserted += len(batch)
+            batch = []
+
+        # --- Step 4: finalise the audit row + commit.
+        finished_at = _now_utc()
+        await session.execute(
+            update(EvIngestionRun)
+            .where(EvIngestionRun.id == run_id)
+            .values(
+                finished_at=finished_at,
+                status_rows_inserted=rows_inserted,
+            )
+        )
+        await session.commit()
+
+        return EvIngestionRunResult(
+            ingestion_run_id=run_id,
+            status_rows_inserted=rows_inserted,
+        )
+
+    except Exception as exc:
+        # Roll back in-flight inserts; the audit row from step 1 is
+        # already committed. Then re-open a transaction to write the
+        # error message + finished_at and commit.
+        error_summary = _truncate_error(exc)
+        finished_at = _now_utc()
+        await session.rollback()
+        try:
+            await session.execute(
+                update(EvIngestionRun)
+                .where(EvIngestionRun.id == run_id)
+                .values(
+                    finished_at=finished_at,
+                    status_rows_inserted=rows_inserted,
+                    error=error_summary,
+                )
+            )
+            await session.commit()
+        except Exception:  # pragma: no cover — defensive guard
+            await session.rollback()
+        raise
+
+
+async def prune_status_snapshots(
+    session: AsyncSession,
+    retention_days: int,
+) -> int:
+    """Delete ``ev_status_snapshot`` rows older than ``retention_days``.
+
+    Per spec REQ-5 acceptance: single DELETE with
+    ``observed_at < now() - INTERVAL :days days`` parameter binding;
+    returns the deleted-row count.
+
+    The ``INTERVAL`` is composed via a bound parameter on the days
+    multiplier rather than string-interpolated into the SQL — this
+    keeps the value SQL-injection-safe even when called from a Celery
+    task with a config-sourced ``retention_days``.
+
+    Implementation: SQLAlchemy Core DELETE with a textual ``where``
+    clause embedding the bound parameter; commits inside the function
+    so the prune is durable on its own.
+    """
+    cutoff_expr = text("now() - (:days * INTERVAL '1 day')").bindparams(
+        bindparam("days", retention_days)
+    )
+    stmt = delete(EvStatusSnapshot).where(EvStatusSnapshot.observed_at < cutoff_expr)
+    result = await session.execute(stmt)
+    await session.commit()
+    # ``rowcount`` is only declared on ``CursorResult`` in SQLAlchemy's
+    # typeshed; the runtime result IS a CursorResult for DML, so a
+    # defensive ``getattr`` keeps mypy happy without losing the count.
+    rowcount: int | None = getattr(result, "rowcount", None)
+    return int(rowcount or 0)
+
+
 __all__ = [
     "EvIngestionRunResult",
     "ingest_catalog",
+    "ingest_status",
+    "prune_status_snapshots",
 ]

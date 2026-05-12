@@ -208,6 +208,20 @@ class Settings(BaseSettings):
     # env-readable per ADR-0016. Lower the value in CI to fail fast.
     PARTS_GEMINI_LOOKUP_CEILING: int = 500
 
+    # --- EV charging feed settings (ev-charging-infrastructure T04) -------
+    # Per spec.md § Source feeds + Pre-resolved decision §9. Both URLs are
+    # the live vialietuva.lt DATEX II v3 endpoints; the retention window
+    # is the prune-task threshold (REQ-5 acceptance — default 30 days,
+    # config-driven so a follow-up rollup-table ADR can lower it without
+    # a migration). Non-secret, env-readable per ADR-0016.
+    EV_STATUS_RETENTION_DAYS: int = 30
+    EV_CATALOG_FEED_URL: str = (
+        "https://ev.vialietuva.lt/publicdata/EnergyInfrastructureTablePublication"
+    )
+    EV_STATUS_FEED_URL: str = (
+        "https://ev.vialietuva.lt/publicdata/EnergyInfrastructureStatusPublication"
+    )
+
     @computed_field  # type: ignore[prop-decorator]
     @property
     def all_cors_origins(self) -> list[str]:

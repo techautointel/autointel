@@ -111,7 +111,7 @@
 
 ## T04 — Status ingest service + retention prune
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/ev_charging/services.py` (modify — add `ingest_status(session, source)` and `prune_status_snapshots(session, retention_days)`)
   - `backend/app/core/config.py` (modify — add `EV_STATUS_RETENTION_DAYS: int = 30` setting + the two source-URL settings `EV_CATALOG_FEED_URL` / `EV_STATUS_FEED_URL` with the vialietuva.lt defaults from the spec)

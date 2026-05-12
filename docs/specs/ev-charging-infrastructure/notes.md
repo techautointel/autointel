@@ -278,3 +278,120 @@ and the pre-existing failure is escalated to the parent agent.
   Celery).
 - Attempt count: 1 (RED → GREEN on first try; ruff + ruff-format +
   mypy fixups iterated on after first green run).
+
+### T04 notes
+
+- TDD-first: appended 9 new test cases to
+  `tests/modules/ev_charging/test_services.py` covering REQ-4 (status
+  happy path × 3 narrow assertions, unknown-tuple skip + warning
+  de-dup, unknown-status verbatim + warning, batch-insert spy) and
+  REQ-5 (prune removes only `observed_at < now() - INTERVAL 30 days`
+  rows + a settings default round-trip case) BEFORE implementing
+  `ingest_status` / `prune_status_snapshots` / the three new settings.
+  Confirmed RED (`ImportError: cannot import name 'ingest_status' from
+  app.modules.ev_charging.services`) before GREEN; all 9 land green
+  against testcontainer Postgres in ~6 s.
+- **Settings landed (`backend/app/core/config.py`)**: three new
+  env-readable fields appended below `PARTS_GEMINI_LOOKUP_CEILING` —
+  `EV_STATUS_RETENTION_DAYS: int = 30`,
+  `EV_CATALOG_FEED_URL: str = "https://ev.vialietuva.lt/publicdata/EnergyInfrastructureTablePublication"`,
+  `EV_STATUS_FEED_URL: str = "https://ev.vialietuva.lt/publicdata/EnergyInfrastructureStatusPublication"`.
+  Defaults match the spec table; values still overridable via env per
+  the existing pydantic-settings convention (the conftest's
+  `_TEST_DEFAULTS` block doesn't set any `EV_*` env var, so the
+  `test_settings_ev_status_retention_days_default_is_30` case
+  exercises the live constructor path without needing fixture
+  isolation).
+- **`ingest_status` shape**: signature
+  `ingest_status(session, source, batch_size=1000) -> EvIngestionRunResult`.
+  Pre-loads `(site_id, station_id, connector_index) -> connector_id`
+  via ONE SELECT join (`EvStation` ← `EvConnector`) — avoids the
+  per-row PK lookup the spec calls out. Streams the parser, batches
+  inserts up to `batch_size` rows per `pg_insert(EvStatusSnapshot)`
+  execute call. The default `_DEFAULT_STATUS_BATCH_SIZE = 1000`
+  matches the spec; the function's signature exposes the knob so the
+  batch-count test can shrink it to 3 against the 7-row fixture.
+- **Batch-insert spy assertion (reviewer note)**: the test
+  `test_status_batch_insert_count_with_small_batch_size` patches
+  `async_db_session.execute` and counts calls whose first arg is a
+  `sqlalchemy.dialects.postgresql.Insert` against the
+  `ev_status_snapshot` table. With `batch_size=3` against 7 rows, the
+  service issues exactly `ceil(7 / 3) == 3` insert calls. The spy
+  uses `unittest.mock.patch.object(session, "execute",
+  side_effect=...)` with a coroutine wrapper that delegates to the
+  real method so the underlying SELECTs (audit-row INSERT, connector
+  lookup, post-run UPDATE on `ev_ingestion_run`) keep working — only
+  the postgres-dialect Insert against `ev_status_snapshot` contributes
+  to the counter.
+- **Unknown-tuple warning de-dup**: a per-run
+  `set[tuple[str, str, int]]` accumulator gates the
+  `logger.warning(...)` call. The fixture's 7 tuples are all distinct,
+  so the test asserts 7 warnings when the catalog is empty — matching
+  "one warning per unknown tuple per run". The companion test
+  `test_status_unknown_connector_tuple_repeated_emits_single_warning`
+  asserts message-uniqueness as a tighter contract. Both tests scope
+  `caplog.set_level` and filter records by
+  `r.name == "app.modules.ev_charging.services"` so the parser's own
+  warnings (which fire FIRST for the unknown "BUSY" status, via the
+  parser's own de-dup accumulator) don't bleed into the assertion.
+- **Unknown-status warning**: same one-per-unseen-value-per-run
+  pattern via a separate `set[str]` accumulator. The parser ALSO emits
+  its own warning for unseen status strings (T02 contract), so two
+  warnings fire per unseen value per ingest — one in the parser, one
+  in the service. The service-layer warning is the load-bearing one
+  per the T04 spec; the parser warning is preserved as part of T02's
+  contract. Test filters on `r.name` to scope the assertion to the
+  services layer.
+- **`prune_status_snapshots(session, retention_days)` shape**: single
+  `delete(EvStatusSnapshot).where(observed_at < text("now() -
+  (:days * INTERVAL '1 day')").bindparams(bindparam("days",
+  retention_days)))` via SQLAlchemy Core. Commits inside the function
+  so the prune is durable on its own. Returns the deleted row count
+  via `getattr(result, "rowcount", None)` — the typeshed declares
+  `rowcount` only on `CursorResult` (mirrors the vehicles module's
+  pattern at `app/modules/vehicles/services.py:1314`).
+- **INTERVAL parameter binding shape (reviewer note)**: the SQL
+  fragment is `now() - (:days * INTERVAL '1 day')` rather than the
+  more direct `now() - INTERVAL ':days days'` because Postgres rejects
+  bind params inside an INTERVAL literal — the parameter lands on the
+  numeric multiplier instead. The unit (`'1 day'`) is the only
+  string-literal part of the expression and is constant (no
+  injection surface). The bind is wired via
+  `text(...).bindparams(bindparam("days", retention_days))` so the
+  parameter is properly typed by SQLAlchemy.
+- **Settings round-trip in tests**: the only new test that touches
+  settings is `test_settings_ev_status_retention_days_default_is_30`,
+  which imports `from app.core.config import settings` and asserts
+  the three defaults. No monkeypatch on env needed — the conftest
+  `_TEST_DEFAULTS` does not set any `EV_*` env var, so the
+  pydantic-settings field default is the value observed.
+  Override-via-env is implicit per pydantic-settings's existing
+  convention; not exercised in this task (would belong with the
+  Celery task tests in T08 when the prune task wires
+  `settings.EV_STATUS_RETENTION_DAYS` into the call site).
+- **Audit-row durability + error path**: mirrors the T03 catalog
+  service. Insert the `ev_ingestion_run` row with
+  `feed_kind='status'` at start, commit so it stays durable across
+  exceptions. On clean exit: UPDATE with `status_rows_inserted` +
+  `finished_at`, commit. On exception: rollback in-flight inserts,
+  re-open transaction to write `error` (4 KB truncated via the
+  existing `_truncate_error` helper) + `finished_at`, commit, re-raise
+  so the CLI exit-code path (T05) surfaces.
+- **`EvIngestionRunResult` dataclass extended**: added
+  `status_rows_inserted: int = 0` to the existing T03 dataclass.
+  Catalog runs leave it at 0; status runs leave `stations_seen`,
+  `connectors_seen`, `stations_skipped` at 0. All non-id fields now
+  default to 0 so the same return type accommodates both flows. No
+  call-site change required — T03's existing return-statement passes
+  `stations_seen` / `connectors_seen` / `stations_skipped` explicitly.
+- **Gate**: `make check-backend` is green for ruff (with format
+  check), mypy, vulture, deptry, and 1702 pytest cases. The single
+  failing test
+  `tests/modules/vehicles/test_stream_ingest_perf.py::test_index_ddl_constant`
+  is the pre-existing failure documented in T01/T02/T03 notes — out
+  of T04 Boundary. Per lean-mode Tier 1 #4 (scoped per-task gate),
+  the T04 scoped suite (16/16 service tests + 9 T04-specific cases)
+  is green.
+- Attempt count: 1 (RED → GREEN on the first attempt; one ruff TC002
+  fix-up + one mypy `rowcount` fix-up + one ruff-format pass iterated
+  on after the first GREEN run).
