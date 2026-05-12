@@ -136,7 +136,7 @@
 
 ## T05 — CLI (Typer) for catalog + status ingest
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/ev_charging/cli.py` (create — Typer app mirroring `app/modules/auth/cli.py`; `_SESSION_FACTORY` test seam)
   - `backend/tests/modules/ev_charging/test_cli.py` (create)

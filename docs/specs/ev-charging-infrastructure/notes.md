@@ -395,3 +395,89 @@ and the pre-existing failure is escalated to the parent agent.
 - Attempt count: 1 (RED → GREEN on the first attempt; one ruff TC002
   fix-up + one mypy `rowcount` fix-up + one ruff-format pass iterated
   on after the first GREEN run).
+
+### T05 notes
+
+- TDD-first: authored `tests/modules/ev_charging/test_cli.py` (5 cases:
+  catalog `--source-file` happy path, status `--source-file` happy path
+  after a catalog seed, monkeypatched `services.ingest_catalog` raises +
+  CLI exits non-zero + audit row carries `error`/`finished_at`,
+  `--help` lists both subcommands with `--source-file` + `--url`
+  options, mutually-exclusive flag rejection). Confirmed RED
+  (`ModuleNotFoundError: app.modules.ev_charging.cli`) before
+  implementing the CLI.
+- CLI shape mirrors `backend/app/modules/auth/cli.py` exactly:
+  `app = typer.Typer(no_args_is_help=True)` + `@app.callback()`
+  `_root` (so Typer treats both subcommands as real subcommand names);
+  `_SESSION_FACTORY` test-seam defaulting to `app.core.db.async_session`
+  with the same `monkeypatch.setattr(cli_module, "_SESSION_FACTORY", ...)`
+  pattern the auth CLI tests use; identical `_run_async` helper that
+  handles the production "no running loop" path AND the pytest-asyncio
+  "loop already running in this thread" path via an off-thread
+  `asyncio.run`.
+- `--source-file` opens the local path with `open(path, "rb")` and
+  hands the file object to the parser (lxml.iterparse consumes paths
+  AND file-like objects identically — design.md notes this). `--url`
+  uses `httpx.AsyncClient` (already in `pyproject.toml`) with a 60 s
+  timeout, fetches the body, wraps in `io.BytesIO` so the parser's
+  streaming idiom still applies. When neither is supplied, the URL
+  defaults to `settings.EV_CATALOG_FEED_URL` /
+  `settings.EV_STATUS_FEED_URL` (the live vialietuva.lt DATEX II
+  endpoints T04 added to `core/config.py`).
+- **Service-symbol lookup at call time (reviewer note)**: the CLI
+  references `_services.ingest_catalog` / `_services.ingest_status`
+  via the imported module alias (`from app.modules.ev_charging import
+  services as _services`) rather than the more concise
+  `from .services import ingest_catalog` — the module-level lookup
+  ensures `monkeypatch.setattr("app.modules.ev_charging.services.ingest_catalog", ...)`
+  in the exception-path test takes effect at call time. Binding via
+  `from ... import ingest_catalog` would alias the original function
+  inside `cli.py`'s globals and bypass the patch.
+- **Mutually-exclusive flag rejection**: `_validate_mutually_exclusive`
+  raises `typer.BadParameter("--source-file and --url are mutually
+  exclusive; pass at most one.")` — Typer/Click renders the standard
+  error layout + non-zero exit. The test pins the literal
+  "mutually exclusive" phrase in stderr.
+- **Exception-path exit code**: the inner service (T03/T04) already
+  updates the `ev_ingestion_run` row with `error` + `finished_at`
+  before re-raising. The CLI wraps `_run_async(...)` in a try/except
+  that converts any exception into `typer.Exit(code=1)` + a single-line
+  stderr message — this is the operator-visible exit-code surface.
+  Without the wrap, the `_run_async` thread-runner re-raises into
+  Click's CliRunner where the exception is captured as
+  `result.exception` and the test's invoker re-raises any
+  non-SystemExit; explicit `typer.Exit` makes the failure a clean
+  non-zero exit instead of a stack trace.
+- **Test "_boom" signature**: the monkeypatched service stub
+  initially took `*args, **kwargs` which ruff's ARG001 flagged as
+  unused. Tightened to `async def _boom(session, _source)` mirroring
+  the real `ingest_catalog(session, source)` signature; underscore-
+  prefix on `_source` signals "unused" without a noqa.
+- **CLI invocation smoke**: `cd backend && uv run python -m
+  app.modules.ev_charging.cli --help` renders the help text with
+  `ingest-catalog` + `ingest-status` listed as commands; each
+  subcommand's `--help` shows `--source-file` and `--url` options
+  per the T05 acceptance.
+- **Gate state (lean-mode Tier 1 #4 scoped per-task)**:
+  - `uv run pytest tests/modules/ev_charging/test_cli.py -v` → 5/5
+    green in ~3 s.
+  - `uv run pytest tests/modules/ev_charging/` → 117/117 green in
+    ~5.7 s.
+  - `uv run ruff check app/modules/ev_charging/cli.py
+    tests/modules/ev_charging/test_cli.py` → clean.
+  - `uv run ruff format --check ...` → clean.
+  - `uv run mypy app/modules/ev_charging/` → Success: no issues found
+    in 5 source files.
+  - `uv run vulture app .vulture_whitelist.py --min-confidence 80` →
+    clean project-wide (the `_root` callback is flagged at 60%
+    confidence, below the project threshold — same pattern as
+    `app.modules.auth.cli._root` in the auth CLI).
+  - `uv run deptry .` → no dependency issues.
+  - Full `make check-backend` has the same single pre-existing
+    failure documented in T01–T04 notes
+    (`tests/modules/vehicles/test_stream_ingest_perf.py::test_index_ddl_constant`)
+    — out of T05's Boundary, already escalated.
+- Attempt count: 1 (RED → GREEN on first attempt; one iteration to
+  convert raised exceptions into `typer.Exit(code=1)` so the CliRunner
+  doesn't see them as `result.exception` non-SystemExit; then ruff
+  RUF100 / F401 / ARG001 / format fixups).
