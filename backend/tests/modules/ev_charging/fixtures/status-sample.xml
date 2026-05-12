@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<d2:payload xsi:type="egi:EnergyInfrastructureStatusPublication" lang="lt" modelBaseVersion="3" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:com="https://datex2.eu/schema/3/common" xmlns:egi="https://datex2.eu/schema/3/energyInfrastructure" xmlns:fac="https://datex2.eu/schema/3/facilities" xmlns:loc="https://datex2.eu/schema/3/locationReferencing" xmlns:d2="https://datex2.eu/schema/3/d2Payload">
+  <com:feedDescription/>
+  <com:publicationTime>2026-05-12T10:00:00+03:00</com:publicationTime>
+  <com:publicationCreator>
+    <com:country>lt</com:country>
+    <com:nationalIdentifier>lakd</com:nationalIdentifier>
+  </com:publicationCreator>
+  <!-- Site 101: AVAILABLE, OCCUPIED, OUT_OF_SERVICE -->
+  <egi:energyInfrastructureSiteStatus id="EGI-S-101" version="v1">
+    <fac:lastUpdated>2026-05-12T09:55:00+03:00</fac:lastUpdated>
+    <egi:energyInfrastructureStationStatus id="EGI-ST-101" version="v1">
+      <egi:isAvailable>true</egi:isAvailable>
+      <egi:refillPointStatus id="0" connectorIndex="1">
+        <egi:status>AVAILABLE</egi:status>
+      </egi:refillPointStatus>
+      <egi:refillPointStatus id="1" connectorIndex="2">
+        <egi:status>OCCUPIED</egi:status>
+      </egi:refillPointStatus>
+      <egi:refillPointStatus id="2" connectorIndex="3">
+        <egi:status>OUT_OF_SERVICE</egi:status>
+      </egi:refillPointStatus>
+    </egi:energyInfrastructureStationStatus>
+  </egi:energyInfrastructureSiteStatus>
+  <!-- Site 102: REMOVED, UNKNOWN -->
+  <egi:energyInfrastructureSiteStatus id="EGI-S-102" version="v1">
+    <fac:lastUpdated>2026-05-12T09:40:00+03:00</fac:lastUpdated>
+    <egi:energyInfrastructureStationStatus id="EGI-ST-102" version="v1">
+      <egi:isAvailable>true</egi:isAvailable>
+      <egi:refillPointStatus id="0" connectorIndex="1">
+        <egi:status>REMOVED</egi:status>
+      </egi:refillPointStatus>
+      <egi:refillPointStatus id="1" connectorIndex="2">
+        <egi:status>UNKNOWN</egi:status>
+      </egi:refillPointStatus>
+    </egi:energyInfrastructureStationStatus>
+  </egi:energyInfrastructureSiteStatus>
+  <!-- Site 103: BUSY (unknown), AVAILABLE -->
+  <egi:energyInfrastructureSiteStatus id="EGI-S-103" version="v1">
+    <fac:lastUpdated>2026-05-12T09:30:00+03:00</fac:lastUpdated>
+    <egi:energyInfrastructureStationStatus id="EGI-ST-103" version="v1">
+      <egi:isAvailable>true</egi:isAvailable>
+      <egi:refillPointStatus id="0" connectorIndex="1">
+        <egi:status>BUSY</egi:status>
+      </egi:refillPointStatus>
+      <egi:refillPointStatus id="1" connectorIndex="2">
+        <egi:status>AVAILABLE</egi:status>
+      </egi:refillPointStatus>
+    </egi:energyInfrastructureStationStatus>
+  </egi:energyInfrastructureSiteStatus>
+</d2:payload>

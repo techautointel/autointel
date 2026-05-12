@@ -23,6 +23,7 @@ dependencies = [
     "fastapi-users[sqlalchemy]>=13",
     "pydantic-ai>=1.87.0",
     "google-cloud-aiplatform>=1.149.0",
+    "lxml~=5.0",
 ]
 
 [dependency-groups]
@@ -103,6 +104,12 @@ exclude = ["alembic/versions/", "tests/"]
 [[tool.mypy.overrides]]
 # celery ships without py.typed; its runtime imports are fine.
 module = ["celery", "celery.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# lxml ships without py.typed; lxml-stubs is a third-party stub package
+# (not yet adopted upstream). Runtime imports are fine.
+module = ["lxml", "lxml.*"]
 ignore_missing_imports = true
 
 [tool.deptry.per_rule_ignores]

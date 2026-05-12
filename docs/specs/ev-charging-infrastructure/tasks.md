@@ -60,7 +60,7 @@
 
 ## T02 — DATEX II catalog + status parsers (pure functions, vendored fixtures)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/ev_charging/parser.py` (create — pure `parse_catalog_stream(file_or_path)` and `parse_status_stream(file_or_path)` generators)
   - `backend/tests/modules/ev_charging/fixtures/catalog-sample.xml` (create — hand-crafted DATEX II Table fragment with ≥3 stations, ≥2 connectors each, ≥1 station with unknown `current_type`, ≥1 connector with missing `power_kw`)

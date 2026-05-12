@@ -1,0 +1,144 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<d2:payload xsi:type="egi:EnergyInfrastructureTablePublication" lang="lt" modelBaseVersion="3" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:com="https://datex2.eu/schema/3/common" xmlns:egi="https://datex2.eu/schema/3/energyInfrastructure" xmlns:fac="https://datex2.eu/schema/3/facilities" xmlns:loc="https://datex2.eu/schema/3/locationReferencing" xmlns:d2="https://datex2.eu/schema/3/d2Payload">
+  <com:feedDescription/>
+  <com:publicationTime>2026-05-12T10:00:00+03:00</com:publicationTime>
+  <com:publicationCreator>
+    <com:country>lt</com:country>
+    <com:nationalIdentifier>lakd</com:nationalIdentifier>
+  </com:publicationCreator>
+  <egi:energyInfrastructureTable id="EGI-T-FIX" version="v1">
+    <!-- Station 1: Ignitis ON with whitespace preserved verbatim. 3 connectors. -->
+    <egi:energyInfrastructureSite id="EGI-S-101" version="v1">
+      <egi:energyInfrastructureStation id="EGI-ST-101" version="v1">
+        <egi:lastUpdated>2026-05-12T09:00:00+03:00</egi:lastUpdated>
+        <egi:address>Konstitucijos pr. 1</egi:address>
+        <egi:municipality>Vilnius</egi:municipality>
+        <egi:county>Vilniaus apskritis</egi:county>
+        <egi:energyProvider xsi:type="fac:OrganisationSpecification">
+          <fac:name>
+            <com:values>
+              <com:value lang="lt">  Ignitis ON  </com:value>
+            </com:values>
+          </fac:name>
+          <fac:linkToGeneralInformation>https://ignitison.lt</fac:linkToGeneralInformation>
+          <fac:telephoneNumber>+37000000001</fac:telephoneNumber>
+        </egi:energyProvider>
+        <egi:siteLocation xsi:type="loc:LocationReference">
+          <loc:pointByCoordinates>
+            <loc:pointCoordinates>
+              <loc:latitude>54.704954</loc:latitude>
+              <loc:longitude>25.272475</loc:longitude>
+            </loc:pointCoordinates>
+          </loc:pointByCoordinates>
+        </egi:siteLocation>
+        <egi:numberOfRefillPoints>1</egi:numberOfRefillPoints>
+        <egi:refillPoint xsi:type="egi:ElectricChargingPoint" id="LT-IGN-P-101" version="v1">
+          <egi:usageType>electricVehicle</egi:usageType>
+          <egi:connector>
+            <egi:connectorType>Type 2</egi:connectorType>
+            <egi:maxPowerAtSocket>22.00</egi:maxPowerAtSocket>
+            <egi:currentType>AC</egi:currentType>
+            <egi:voltage>230</egi:voltage>
+            <egi:amperage>32</egi:amperage>
+          </egi:connector>
+          <egi:connector>
+            <egi:connectorType>CCS</egi:connectorType>
+            <egi:maxPowerAtSocket>50.00</egi:maxPowerAtSocket>
+            <egi:currentType>DC</egi:currentType>
+            <egi:voltage>400</egi:voltage>
+            <egi:amperage>125</egi:amperage>
+          </egi:connector>
+          <egi:connector>
+            <egi:connectorType>CHAdeMO</egi:connectorType>
+            <egi:maxPowerAtSocket>50.00</egi:maxPowerAtSocket>
+            <egi:currentType>DC</egi:currentType>
+            <egi:voltage>400</egi:voltage>
+            <egi:amperage>125</egi:amperage>
+          </egi:connector>
+        </egi:refillPoint>
+      </egi:energyInfrastructureStation>
+    </egi:energyInfrastructureSite>
+    <!-- Station 2: Eldrive. 2 connectors, one with unknown current_type, one with missing power_kw. -->
+    <egi:energyInfrastructureSite id="EGI-S-102" version="v1">
+      <egi:energyInfrastructureStation id="EGI-ST-102" version="v1">
+        <egi:lastUpdated>2026-05-12T08:30:00+03:00</egi:lastUpdated>
+        <egi:address>Laisves al. 50</egi:address>
+        <egi:municipality>Kaunas</egi:municipality>
+        <egi:county>Kauno apskritis</egi:county>
+        <egi:energyProvider xsi:type="fac:OrganisationSpecification">
+          <fac:name>
+            <com:values>
+              <com:value lang="lt">Eldrive</com:value>
+            </com:values>
+          </fac:name>
+        </egi:energyProvider>
+        <egi:siteLocation xsi:type="loc:LocationReference">
+          <loc:pointByCoordinates>
+            <loc:pointCoordinates>
+              <loc:latitude>54.898521</loc:latitude>
+              <loc:longitude>23.903597</loc:longitude>
+            </loc:pointCoordinates>
+          </loc:pointByCoordinates>
+        </egi:siteLocation>
+        <egi:numberOfRefillPoints>1</egi:numberOfRefillPoints>
+        <egi:refillPoint xsi:type="egi:ElectricChargingPoint" id="LT-ELD-P-102" version="v1">
+          <egi:usageType>electricVehicle</egi:usageType>
+          <egi:connector>
+            <egi:connectorType>Type 2</egi:connectorType>
+            <egi:maxPowerAtSocket>11.00</egi:maxPowerAtSocket>
+            <egi:currentType>DC-mini</egi:currentType>
+            <egi:voltage>230</egi:voltage>
+            <egi:amperage>16</egi:amperage>
+          </egi:connector>
+          <egi:connector>
+            <egi:connectorType>Type 2</egi:connectorType>
+            <egi:currentType>AC</egi:currentType>
+          </egi:connector>
+        </egi:refillPoint>
+      </egi:energyInfrastructureStation>
+    </egi:energyInfrastructureSite>
+    <!-- Station 3: Tesla. 2 connectors. -->
+    <egi:energyInfrastructureSite id="EGI-S-103" version="v1">
+      <egi:energyInfrastructureStation id="EGI-ST-103" version="v1">
+        <egi:lastUpdated>2026-05-12T07:15:00+03:00</egi:lastUpdated>
+        <egi:address>Taikos pr. 100</egi:address>
+        <egi:municipality>Klaipeda</egi:municipality>
+        <egi:county>Klaipedos apskritis</egi:county>
+        <egi:energyProvider xsi:type="fac:OrganisationSpecification">
+          <fac:name>
+            <com:values>
+              <com:value lang="lt">Tesla</com:value>
+            </com:values>
+          </fac:name>
+          <fac:linkToGeneralInformation>https://tesla.com</fac:linkToGeneralInformation>
+        </egi:energyProvider>
+        <egi:siteLocation xsi:type="loc:LocationReference">
+          <loc:pointByCoordinates>
+            <loc:pointCoordinates>
+              <loc:latitude>55.703030</loc:latitude>
+              <loc:longitude>21.144539</loc:longitude>
+            </loc:pointCoordinates>
+          </loc:pointByCoordinates>
+        </egi:siteLocation>
+        <egi:numberOfRefillPoints>1</egi:numberOfRefillPoints>
+        <egi:refillPoint xsi:type="egi:ElectricChargingPoint" id="LT-TSL-P-103" version="v1">
+          <egi:usageType>electricVehicle</egi:usageType>
+          <egi:connector>
+            <egi:connectorType>Tesla</egi:connectorType>
+            <egi:maxPowerAtSocket>250.00</egi:maxPowerAtSocket>
+            <egi:currentType>DC</egi:currentType>
+            <egi:voltage>480</egi:voltage>
+            <egi:amperage>500</egi:amperage>
+          </egi:connector>
+          <egi:connector>
+            <egi:connectorType>CCS</egi:connectorType>
+            <egi:maxPowerAtSocket>150.00</egi:maxPowerAtSocket>
+            <egi:currentType>DC</egi:currentType>
+            <egi:voltage>480</egi:voltage>
+            <egi:amperage>350</egi:amperage>
+          </egi:connector>
+        </egi:refillPoint>
+      </egi:energyInfrastructureStation>
+    </egi:energyInfrastructureSite>
+  </egi:energyInfrastructureTable>
+</d2:payload>
