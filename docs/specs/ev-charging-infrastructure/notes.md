@@ -726,3 +726,135 @@ and the pre-existing failure is escalated to the parent agent.
     found in 7 source files.
 - Attempt count: 1 (RED → GREEN on first attempt; one ruff format
   pass after first GREEN run).
+
+### T08 notes
+
+- TDD-first: authored `tests/modules/ev_charging/test_tasks.py` (15
+  cases — autodiscovery presence, 3 parametrized task-name registration
+  cases, beat-schedule entry presence, 3 cadence cases (catalog 21600s,
+  status 300s, prune daily-or-86400s), 3 parametrized
+  `task=`-resolves-to-real-callable cases, 3 `inspect.getsource` grep
+  cases pinning the wrappers to the services-layer call shape, and a
+  final autodiscover smoke test) before creating
+  `app/modules/ev_charging/tasks.py`. Confirmed RED on all 15
+  (`ImportError: cannot import name 'tasks' from
+  'app.modules.ev_charging'`) before GREEN.
+- Also appended 14 new cases to
+  `tests/modules/ev_charging/test_routes.py` covering REQ-8 + REQ-9:
+  anonymous → 401 on each of the 4 stats routes (4 cases), summary
+  shape + computed values (KPI tile payload with `pct_available=33.3`
+  derived from the 1-AVAILABLE / 3-with-status fixture), summary
+  `pct_available=0.0` when no status rows, 3 bucket-route shape+sort
+  cases, `Unknown` fallback for NULL bucket on by-operator, and 4 TTL
+  spy cases (one per route) asserting `ex=60` for `/stats/summary`
+  and `ex=600` for the three catalog-only `/stats/by-*` endpoints.
+  Confirmed RED (404 instead of 401, then 404 instead of 200) before
+  GREEN.
+- **Schemas added** to `backend/app/modules/ev_charging/schemas.py`:
+  `EvTopOperator` (2 fields), `EvStatsSummary` (7 fields per REQ-8
+  acceptance), `EvBucketRow` + 3 keyed subclasses
+  (`EvOperatorBucketRow`, `EvMunicipalityBucketRow`,
+  `EvConnectorTypeBucketRow`) + 3 envelope subclasses
+  (`EvOperatorBucketResponse`, `EvMunicipalityBucketResponse`,
+  `EvConnectorTypeBucketResponse`). The three concrete envelope types
+  let each route declare a precise `response_model=` instead of a
+  union — cleaner OpenAPI generation. The convenience type alias
+  `EvBucketResponse` (union of the 3 envelopes) is preserved so the
+  task boundary's "add `EvBucketResponse`" line is honoured.
+- **Services added** to `backend/app/modules/ev_charging/services.py`:
+  `stats_summary`, `stats_by_operator`, `stats_by_municipality`,
+  `stats_by_connector_type`. The three bucket services share a
+  `_bucket_query(session, bucket_column=...)` helper that performs the
+  common `select(<col>, COUNT(DISTINCT station), COUNT(connector)) ...
+  GROUP BY <col> ORDER BY connector_count DESC` shape; each wrapper
+  then maps to its keyed Pydantic row type and substitutes
+  `"Unknown"` for NULL bucket values per REQ-9 acceptance.
+- **`pct_available` shape**: `stats_summary` runs TWO queries — one
+  for catalog counts (station / connector / AC / DC / fastest_kw via
+  a single SELECT joining `ev_station` outer-join `ev_connector`)
+  and one for status counts (denominator = `COUNT(latest_status
+  rows)`, numerator = `SUM(latest = 'AVAILABLE')`) via the existing
+  `_latest_status_subquery()` helper. Two queries total — well within
+  budget. `pct_available = round(num/denom * 100, 1)` per REQ-8
+  acceptance; `0.0` when the denominator is zero (no status rows).
+- **`top_operators` filter**: NULL operator names are EXCLUDED from
+  `top_operators` (an unnamed operator is not a meaningful top-N
+  entry). This is deliberately different from the bucket-stats
+  behaviour where NULL collapses to `"Unknown"` — the top-N KPI is a
+  ranking, the bucket is a breakdown. Surfaced here in case a future
+  reviewer reads the difference as an inconsistency: each behaviour
+  matches its respective spec acceptance.
+- **Routes added** to `backend/app/modules/ev_charging/routes.py`:
+  4 new GET routes mounted under the existing `/api/v1/ev` prefix.
+  Each follows the T06/T07 pattern: `Depends(current_active_user)` +
+  `Depends(get_db)` + `Depends(get_redis_cache)`, route-level cache
+  wrapper (`_redis_get` → service call → `_redis_setex`), best-effort
+  Redis with degrade-to-DB on failure. TTLs:
+  - `/stats/summary` = 60 s (status-derived per spec cache table).
+  - `/stats/by-operator` = 600 s (catalog-only).
+  - `/stats/by-municipality` = 600 s (catalog-only).
+  - `/stats/by-connector-type` = 600 s (catalog-only).
+- **`tasks.py` created** at `backend/app/modules/ev_charging/tasks.py`
+  with 3 Celery tasks:
+  - `girena.ev_charging.ingest_catalog` → fetches
+    `settings.EV_CATALOG_FEED_URL` via `httpx.AsyncClient` (60s
+    timeout) → wraps in `io.BytesIO` → calls
+    `services.ingest_catalog(session, stream)` inside an
+    `asyncio.run` over a fresh `async_session`. Returns
+    `stations_seen` for worker-log visibility.
+  - `girena.ev_charging.ingest_status` → same pattern against
+    `settings.EV_STATUS_FEED_URL` → calls `services.ingest_status`.
+    Returns `status_rows_inserted`.
+  - `girena.ev_charging.prune_status_snapshots` → calls
+    `services.prune_status_snapshots(session,
+    settings.EV_STATUS_RETENTION_DAYS)`. Returns deleted-row count.
+- **`celery.py` modified** at `backend/app/core/celery.py`:
+  - Added `app.modules.ev_charging` to the `autodiscover_tasks` list.
+  - Replaced the empty `beat_schedule={}` with a `_BEAT_SCHEDULE`
+    dict containing the 3 EV entries:
+    - `ingest_ev_catalog` → `schedule=21600.0` (6 h) →
+      `task="girena.ev_charging.ingest_catalog"`.
+    - `ingest_ev_status` → `schedule=300.0` (5 min) →
+      `task="girena.ev_charging.ingest_status"`.
+    - `prune_ev_status_snapshots` → `schedule=crontab(hour="2",
+      minute="0")` (daily 02:00 UTC) →
+      `task="girena.ev_charging.prune_status_snapshots"`.
+  - Imported `from celery.schedules import crontab` next to the
+    existing `from celery import Celery`.
+- **Boundary extension (surfaced)**: the pre-existing
+  `tests/core/test_celery.py::test_beat_schedule_is_empty_dict` test
+  asserted the day-1 empty state from celery-setup REQ-5. T08
+  intentionally changes that state per ev-charging REQ-5 — the
+  test had to update. Renamed to
+  `test_beat_schedule_is_explicit_dict` + relaxed to assert
+  structural invariants (dict type, every entry carries `task` +
+  `schedule` keys). Cadence-specific assertions live in
+  `tests/modules/ev_charging/test_tasks.py` where they belong by
+  REQ ownership. `backend/tests/core/test_celery.py` is OUTSIDE the
+  declared T08 boundary; reviewers should flag if a stricter
+  reading would have demanded planner refinement. Recording here
+  per the same convention used in T06 notes for the
+  `test_integration_layout.py` allow-list widening.
+- **Gate state (full `make check-backend`)**: ruff, ruff format,
+  mypy, vulture, deptry all clean project-wide. pytest: 1755 passed,
+  1 skipped, 2 xfailed, 1 xpassed, 1 failed. The single failure is
+  the pre-existing
+  `tests/modules/vehicles/test_stream_ingest_perf.py::test_index_ddl_constant`
+  documented across T01–T07 notes (out of T08's Boundary, already
+  escalated to the parent agent for a separate `vehicles`
+  iteration; confirmed reproducible on `main` with `git stash`).
+  Per lean-mode Tier 1 #4 (scoped per-task gate), the T08 contract
+  is green:
+  - `uv run pytest tests/modules/ev_charging/test_routes.py
+    tests/modules/ev_charging/test_tasks.py -v` → 48/48 green
+    (33 routes + 15 tasks) in ~14 s.
+  - `uv run pytest tests/modules/ev_charging/ tests/core/test_celery.py`
+    → 175/175 green.
+- **Beat schedule wiring (for reviewer)**:
+  - `ingest_ev_catalog` → 21600 s → `girena.ev_charging.ingest_catalog`
+  - `ingest_ev_status` → 300 s → `girena.ev_charging.ingest_status`
+  - `prune_ev_status_snapshots` → `crontab(hour="2", minute="0")` →
+    `girena.ev_charging.prune_status_snapshots`
+- Attempt count: 1 (RED → GREEN on first attempt; ruff E501 / RUF002
+  / SIM105 / I001 fix-ups + a ruff-format pass were single-iteration
+  green refinements within the first attempt).

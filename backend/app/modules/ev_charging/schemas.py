@@ -191,9 +191,161 @@ class StationDetail(BaseModel):
     connectors: list[ConnectorDetail] = Field(default_factory=list)
 
 
+# ---------------------------------------------------------------------------
+# T08 — REQ-8 + REQ-9 stats schemas
+# ---------------------------------------------------------------------------
+
+
+class EvTopOperator(BaseModel):
+    """REQ-8: one row inside :class:`EvStatsSummary.top_operators`.
+
+    Two fields — ``operator_name`` (verbatim from
+    ``ev_station.operator_name``, per Pre-resolved decision §13 the
+    publisher's string is stored without normalisation) and
+    ``station_count`` (the count of stations carrying that operator).
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    operator_name: str
+    station_count: int
+
+
+class EvStatsSummary(BaseModel):
+    """REQ-8: ``GET /api/v1/ev/stats/summary`` KPI payload.
+
+    Seven top-level fields per the spec acceptance literal:
+
+    - ``station_count`` — ``COUNT(DISTINCT ev_station.id)``.
+    - ``connector_count`` — ``COUNT(ev_connector.id)``.
+    - ``pct_available`` — count of connectors whose LATEST status is
+      ``AVAILABLE`` divided by count of connectors WITH at least one
+      status row, expressed as a float in ``[0, 100]`` rounded to one
+      decimal. Zero when no status rows exist.
+    - ``ac_count`` / ``dc_count`` — count of connectors per
+      ``current_type`` (NULLs are counted in neither).
+    - ``fastest_charger_kw`` — maximum ``power_kw`` across all connectors
+      (``None`` when no connector carries a populated value).
+    - ``top_operators`` — up to 10 :class:`EvTopOperator` rows sorted by
+      ``station_count desc``.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    station_count: int
+    connector_count: int
+    pct_available: float
+    ac_count: int
+    dc_count: int
+    fastest_charger_kw: float | None
+    top_operators: list[EvTopOperator] = Field(default_factory=list)
+
+
+class EvBucketRow(BaseModel):
+    """REQ-9: one row inside :class:`EvBucketResponse.items`.
+
+    The bucket-key column name varies by endpoint
+    (``operator_name`` / ``municipality`` / ``connector_type``) so the
+    shape carries a single ``bucket_key`` field at the Pydantic layer
+    and the route surfaces a custom JSON alias via ``EvBucketResponse``
+    serialisation. Each endpoint instead declares its OWN ``items``
+    item-type via a private subclass (see ``EvOperatorBucketRow``,
+    ``EvMunicipalityBucketRow``, ``EvConnectorTypeBucketRow``).
+
+    Common fields:
+
+    - ``bucket_key`` — the dimension value (operator_name, municipality,
+      connector_type) — NULL collapses to ``"Unknown"`` at the service.
+    - ``station_count`` — distinct station count for this bucket.
+    - ``connector_count`` — total connector count for this bucket.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    bucket_key: str
+    station_count: int
+    connector_count: int
+
+
+class EvOperatorBucketRow(BaseModel):
+    """REQ-9: ``operator_name`` keyed bucket row."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    operator_name: str
+    station_count: int
+    connector_count: int
+
+
+class EvMunicipalityBucketRow(BaseModel):
+    """REQ-9: ``municipality`` keyed bucket row."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    municipality: str
+    station_count: int
+    connector_count: int
+
+
+class EvConnectorTypeBucketRow(BaseModel):
+    """REQ-9: ``connector_type`` keyed bucket row."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    connector_type: str
+    station_count: int
+    connector_count: int
+
+
+class EvOperatorBucketResponse(BaseModel):
+    """REQ-9: ``GET /api/v1/ev/stats/by-operator`` envelope.
+
+    ``items`` is a list of :class:`EvOperatorBucketRow` rows sorted by
+    ``connector_count desc`` (service layer applies the sort).
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    items: list[EvOperatorBucketRow] = Field(default_factory=list)
+
+
+class EvMunicipalityBucketResponse(BaseModel):
+    """REQ-9: ``GET /api/v1/ev/stats/by-municipality`` envelope."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    items: list[EvMunicipalityBucketRow] = Field(default_factory=list)
+
+
+class EvConnectorTypeBucketResponse(BaseModel):
+    """REQ-9: ``GET /api/v1/ev/stats/by-connector-type`` envelope."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    items: list[EvConnectorTypeBucketRow] = Field(default_factory=list)
+
+
+# Convenience type alias — the union of the three concrete envelopes.
+EvBucketResponse = (
+    EvOperatorBucketResponse
+    | EvMunicipalityBucketResponse
+    | EvConnectorTypeBucketResponse
+)
+
+
 __all__ = [
     "EV_CURRENT_TYPES",
     "ConnectorDetail",
+    "EvBucketResponse",
+    "EvBucketRow",
+    "EvConnectorTypeBucketResponse",
+    "EvConnectorTypeBucketRow",
+    "EvMunicipalityBucketResponse",
+    "EvMunicipalityBucketRow",
+    "EvOperatorBucketResponse",
+    "EvOperatorBucketRow",
+    "EvStatsSummary",
+    "EvTopOperator",
     "RecentStatusItem",
     "StationDetail",
     "StationSummary",

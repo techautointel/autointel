@@ -207,7 +207,7 @@
 
 ## T08 — Read API: 4 stats endpoints (summary + by-operator + by-municipality + by-connector-type) + Celery beat schedule
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/ev_charging/schemas.py` (modify — `EvStatsSummary`, `EvBucketRow`, `EvBucketResponse`)
   - `backend/app/modules/ev_charging/services.py` (modify — `stats_summary`, `stats_by_operator`, `stats_by_municipality`, `stats_by_connector_type`)

@@ -152,15 +152,33 @@ def test_task_decorator_accepts_time_limit_overrides() -> None:
 
 
 # ---------------------------------------------------------------------------
-# REQ-5 — Beat schedule is an explicit empty dict
+# REQ-5 — Beat schedule is an explicit dict (superseded by ev-charging T08)
 # ---------------------------------------------------------------------------
 
 
-def test_beat_schedule_is_empty_dict() -> None:
-    """REQ-5: Beat schedule is an explicit empty dict, not absent / None."""
+def test_beat_schedule_is_explicit_dict() -> None:
+    """REQ-5 (superseded by ev-charging-infrastructure T08): Beat schedule
+    is an explicit dict — never absent / ``None``.
+
+    The original celery-setup REQ-5 asserted ``beat_schedule == {}`` as
+    the day-1 state. That contract is now superseded by
+    ``ev-charging-infrastructure`` T08 / REQ-5, which installs the first
+    three project-wide beat-schedule entries
+    (``ingest_ev_catalog`` / ``ingest_ev_status`` /
+    ``prune_ev_status_snapshots``). The structural day-1 invariant
+    (Beat boots cleanly with a real dict, not ``None``) is preserved
+    here; entry-presence + cadence assertions live in
+    ``tests/modules/ev_charging/test_tasks.py``.
+    """
     from app.core.celery import celery_app
 
-    assert celery_app.conf.beat_schedule == {}
+    assert isinstance(celery_app.conf.beat_schedule, dict)
+    # Day-1 invariant: any registered entry is itself a dict carrying
+    # at least a ``task`` and ``schedule`` key.
+    for entry in celery_app.conf.beat_schedule.values():
+        assert isinstance(entry, dict)
+        assert "task" in entry
+        assert "schedule" in entry
 
 
 # ---------------------------------------------------------------------------

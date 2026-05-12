@@ -964,6 +964,215 @@ async def get_station(
     )
 
 
+# ---------------------------------------------------------------------------
+# T08 — Stats services (REQ-8 + REQ-9)
+# ---------------------------------------------------------------------------
+
+
+# Top-N cap for ``EvStatsSummary.top_operators`` per REQ-8 acceptance.
+_TOP_OPERATORS_LIMIT = 10
+
+# Bucket-key value used when the SQL ``GROUP BY`` row's bucket column is NULL.
+# Per REQ-9 acceptance the NULL bucket collapses to ``"Unknown"`` only when
+# such rows exist — the SQL query selects NULL rows naturally and the
+# service replaces NULLs with this token before serialisation.
+_UNKNOWN_BUCKET_KEY = "Unknown"
+
+
+async def stats_summary(session: AsyncSession) -> Any:
+    """REQ-8: ``GET /api/v1/ev/stats/summary`` KPI payload.
+
+    Single round-trip into Postgres assembling all 7 fields. Returns an
+    :class:`EvStatsSummary` Pydantic v2 model so the route can
+    ``model_dump_json()`` it directly.
+
+    Implementation notes:
+
+    - ``pct_available`` follows the spec acceptance verbatim:
+      ``COUNT(connectors with latest_status = 'AVAILABLE') / COUNT(connectors
+      with at least one status row)``. When no status rows exist anywhere,
+      the denominator is zero and the value is ``0.0`` (the spec literal).
+      Rounded to one decimal.
+    - ``top_operators`` GROUP BY ``operator_name``; NULL operator names are
+      filtered OUT (the KPI tile is the "top N operators" so an unnamed
+      operator is not a meaningful top-N entry — separate from the
+      "Unknown" bucket pattern in the breakdown stats which DO include
+      NULL operator rows).
+    - ``ac_count`` / ``dc_count`` count connectors whose ``current_type``
+      equals the literal — NULL ``current_type`` contributes to neither.
+    - ``fastest_charger_kw`` is ``MAX(power_kw)``; ``None`` when no
+      connector has a populated value.
+
+    Returned shape is the :class:`EvStatsSummary` Pydantic model
+    (imported lazily to keep this module's import cost flat).
+    """
+    from app.modules.ev_charging.schemas import EvStatsSummary, EvTopOperator
+
+    # ----- Station + connector counts + AC/DC + fastest power.
+    catalog_stmt = select(
+        func.count(EvStation.id.distinct()).label("station_count"),
+        func.count(EvConnector.id).label("connector_count"),
+        func.sum(case((EvConnector.current_type == "AC", 1), else_=0)).label("ac_count"),
+        func.sum(case((EvConnector.current_type == "DC", 1), else_=0)).label("dc_count"),
+        func.max(EvConnector.power_kw).label("fastest_charger_kw"),
+    ).select_from(EvStation.__table__.outerjoin(EvConnector.__table__))
+    catalog_row = (await session.execute(catalog_stmt)).one()
+    station_count = int(catalog_row.station_count or 0)
+    connector_count = int(catalog_row.connector_count or 0)
+    ac_count = int(catalog_row.ac_count or 0)
+    dc_count = int(catalog_row.dc_count or 0)
+    fastest_raw = catalog_row.fastest_charger_kw
+    fastest_charger_kw = float(fastest_raw) if fastest_raw is not None else None
+
+    # ----- pct_available — needs the latest-per-connector status row.
+    # Compute counts over the existing _latest_status_subquery() helper
+    # so the same DISTINCT ON shape powers stats + list_stations.
+    latest_status = _latest_status_subquery()
+    pct_stmt = select(
+        func.count(latest_status.c.connector_id).label("connectors_with_status"),
+        func.sum(case((latest_status.c.status == "AVAILABLE", 1), else_=0)).label(
+            "available_now"
+        ),
+    ).select_from(latest_status)
+    pct_row = (await session.execute(pct_stmt)).one()
+    connectors_with_status = int(pct_row.connectors_with_status or 0)
+    available_now = int(pct_row.available_now or 0)
+    if connectors_with_status == 0:
+        pct_available = 0.0
+    else:
+        pct_available = round((available_now / connectors_with_status) * 100, 1)
+
+    # ----- top_operators — top-N by station_count desc, cap at 10.
+    top_op_stmt = (
+        select(
+            EvStation.operator_name.label("operator_name"),
+            func.count(EvStation.id).label("station_count"),
+        )
+        .where(EvStation.operator_name.is_not(None))
+        .group_by(EvStation.operator_name)
+        .order_by(func.count(EvStation.id).desc(), EvStation.operator_name.asc())
+        .limit(_TOP_OPERATORS_LIMIT)
+    )
+    top_rows = (await session.execute(top_op_stmt)).all()
+    top_operators = [
+        EvTopOperator(
+            operator_name=row.operator_name,
+            station_count=int(row.station_count),
+        )
+        for row in top_rows
+    ]
+
+    return EvStatsSummary(
+        station_count=station_count,
+        connector_count=connector_count,
+        pct_available=pct_available,
+        ac_count=ac_count,
+        dc_count=dc_count,
+        fastest_charger_kw=fastest_charger_kw,
+        top_operators=top_operators,
+    )
+
+
+async def _bucket_query(
+    session: AsyncSession,
+    *,
+    bucket_column: Any,
+) -> list[tuple[str | None, int, int]]:
+    """Run the common GROUP BY for a stats-by-* endpoint.
+
+    Returns a list of ``(bucket_value, station_count, connector_count)``
+    tuples sorted by ``connector_count desc``. The ``bucket_value`` can
+    be NULL — the route service decides whether to collapse it into
+    ``"Unknown"`` (REQ-9: only when such rows exist).
+
+    Shared between ``stats_by_operator`` / ``stats_by_municipality`` /
+    ``stats_by_connector_type`` so the three endpoints stay thin
+    wrappers — common-case behaviour, single SQL shape, sorted output.
+
+    The bucket column may live on either ``ev_station`` (operator,
+    municipality) or ``ev_connector`` (connector_type). The JOIN
+    handles both cases — we always join the two tables and project the
+    bucket column out of whichever one it lives on.
+    """
+    stmt = (
+        select(
+            bucket_column.label("bucket_key"),
+            func.count(EvStation.id.distinct()).label("station_count"),
+            func.count(EvConnector.id).label("connector_count"),
+        )
+        .select_from(EvStation.__table__.outerjoin(EvConnector.__table__))
+        .group_by(bucket_column)
+        .order_by(func.count(EvConnector.id).desc(), bucket_column.asc())
+    )
+    rows = (await session.execute(stmt)).all()
+    return [
+        (row.bucket_key, int(row.station_count or 0), int(row.connector_count or 0))
+        for row in rows
+    ]
+
+
+async def stats_by_operator(session: AsyncSession) -> Any:
+    """REQ-9: ``GET /api/v1/ev/stats/by-operator`` bucket payload.
+
+    Group by ``ev_station.operator_name``; sorted by
+    ``connector_count desc``; NULL bucket collapses to ``"Unknown"``
+    when rows exist (REQ-9 acceptance).
+    """
+    from app.modules.ev_charging.schemas import (
+        EvOperatorBucketResponse,
+        EvOperatorBucketRow,
+    )
+
+    rows = await _bucket_query(session, bucket_column=EvStation.operator_name)
+    items = [
+        EvOperatorBucketRow(
+            operator_name=(bucket if bucket is not None else _UNKNOWN_BUCKET_KEY),
+            station_count=station_count,
+            connector_count=connector_count,
+        )
+        for bucket, station_count, connector_count in rows
+    ]
+    return EvOperatorBucketResponse(items=items)
+
+
+async def stats_by_municipality(session: AsyncSession) -> Any:
+    """REQ-9: ``GET /api/v1/ev/stats/by-municipality`` bucket payload."""
+    from app.modules.ev_charging.schemas import (
+        EvMunicipalityBucketResponse,
+        EvMunicipalityBucketRow,
+    )
+
+    rows = await _bucket_query(session, bucket_column=EvStation.municipality)
+    items = [
+        EvMunicipalityBucketRow(
+            municipality=(bucket if bucket is not None else _UNKNOWN_BUCKET_KEY),
+            station_count=station_count,
+            connector_count=connector_count,
+        )
+        for bucket, station_count, connector_count in rows
+    ]
+    return EvMunicipalityBucketResponse(items=items)
+
+
+async def stats_by_connector_type(session: AsyncSession) -> Any:
+    """REQ-9: ``GET /api/v1/ev/stats/by-connector-type`` bucket payload."""
+    from app.modules.ev_charging.schemas import (
+        EvConnectorTypeBucketResponse,
+        EvConnectorTypeBucketRow,
+    )
+
+    rows = await _bucket_query(session, bucket_column=EvConnector.connector_type)
+    items = [
+        EvConnectorTypeBucketRow(
+            connector_type=(bucket if bucket is not None else _UNKNOWN_BUCKET_KEY),
+            station_count=station_count,
+            connector_count=connector_count,
+        )
+        for bucket, station_count, connector_count in rows
+    ]
+    return EvConnectorTypeBucketResponse(items=items)
+
+
 __all__ = [
     "EvIngestionRunResult",
     "get_station",
@@ -971,4 +1180,8 @@ __all__ = [
     "ingest_status",
     "list_stations",
     "prune_status_snapshots",
+    "stats_by_connector_type",
+    "stats_by_municipality",
+    "stats_by_operator",
+    "stats_summary",
 ]

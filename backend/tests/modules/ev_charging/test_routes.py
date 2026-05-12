@@ -30,6 +30,7 @@ overridden to share the same session.
 
 from __future__ import annotations
 
+import contextlib
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -932,3 +933,458 @@ async def test_stations_id_cache_hit_skips_service_call(
         assert r2.status_code == 200, r2.text
         assert r1.json() == r2.json()
         assert spy.await_count == 1
+
+
+# ---------------------------------------------------------------------------
+# T08 — REQ-8 + REQ-9 stats endpoints
+# ---------------------------------------------------------------------------
+#
+# Cover the four stats routes:
+#
+# - ``/stats/summary`` — REQ-8 KPI payload (status-derived; cache TTL 60s).
+# - ``/stats/by-operator`` — REQ-9 bucket payload (catalog-only; cache TTL 600s).
+# - ``/stats/by-municipality`` — REQ-9 bucket payload (catalog-only; cache TTL 600s).
+# - ``/stats/by-connector-type`` — REQ-9 bucket payload (catalog-only; cache TTL 600s).
+#
+# Each test name uses the ``test_stats_<route>_<scenario>`` pattern so the
+# selectors are unambiguous.
+# ---------------------------------------------------------------------------
+
+
+_STATS_SUMMARY_URL = "/api/v1/ev/stats/summary"
+_STATS_BY_OPERATOR_URL = "/api/v1/ev/stats/by-operator"
+_STATS_BY_MUNICIPALITY_URL = "/api/v1/ev/stats/by-municipality"
+_STATS_BY_CONNECTOR_TYPE_URL = "/api/v1/ev/stats/by-connector-type"
+
+
+@pytest.mark.asyncio
+async def test_stats_summary_anonymous_returns_401(
+    async_db_session: AsyncSession,  # noqa: ARG001 — fixture wires DB override
+    http_client: AsyncClient,
+) -> None:
+    """REQ-8 / Constraints: anonymous request → 401."""
+    response = await http_client.get(_STATS_SUMMARY_URL)
+    assert response.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_stats_summary_shape_and_values(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-8: ``GET /stats/summary`` returns the KPI payload.
+
+    The seed fixture has 3 stations + 4 connectors:
+    - c1a (AC, 22 kW) latest AVAILABLE
+    - c1b (DC, 50 kW) latest OCCUPIED
+    - c2 (AC, 11 kW) latest OUT_OF_SERVICE
+    - c3 (DC, 250 kW) — no status rows
+
+    Expectations:
+    - ``station_count`` == 3
+    - ``connector_count`` == 4
+    - ``ac_count`` == 2, ``dc_count`` == 2
+    - ``fastest_charger_kw`` == 250.0
+    - ``pct_available`` = (1 AVAILABLE) / (3 connectors with any status) =
+      33.3 to one decimal
+    - ``top_operators`` sorted by station_count desc
+    """
+    await _seed_user(async_db_session)
+    ids = await _seed_three_stations(async_db_session)
+    await _seed_status_snapshots(async_db_session, ids)
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_SUMMARY_URL)
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    expected_keys = {
+        "station_count",
+        "connector_count",
+        "pct_available",
+        "ac_count",
+        "dc_count",
+        "fastest_charger_kw",
+        "top_operators",
+    }
+    assert set(body.keys()) == expected_keys
+
+    assert body["station_count"] == 3
+    assert body["connector_count"] == 4
+    assert body["ac_count"] == 2
+    assert body["dc_count"] == 2
+    assert body["fastest_charger_kw"] == 250.0
+    # 1 AVAILABLE / 3 connectors-with-status = 33.333.. → 33.3
+    assert body["pct_available"] == 33.3
+
+    # top_operators: each station has a distinct operator (3 stations,
+    # 3 operators), so each operator has station_count=1 and the list
+    # is capped at 10. Sorted desc by station_count, but ties left in
+    # any deterministic order — assert just the count + payload keys.
+    assert isinstance(body["top_operators"], list)
+    assert len(body["top_operators"]) == 3
+    for entry in body["top_operators"]:
+        assert set(entry.keys()) == {"operator_name", "station_count"}
+
+
+@pytest.mark.asyncio
+async def test_stats_summary_pct_available_zero_when_no_status_rows(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-8: ``pct_available = 0.0`` when no status snapshots exist."""
+    await _seed_user(async_db_session)
+    await _seed_three_stations(async_db_session)
+    # Intentionally skip the status-snapshot seed.
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_SUMMARY_URL)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["pct_available"] == 0.0
+
+
+@pytest.mark.asyncio
+async def test_stats_by_operator_shape_and_sort(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-9: ``GET /stats/by-operator`` returns sorted bucket rows.
+
+    Three distinct operators in the fixture; each carries one station.
+    Ignitis ON has 2 connectors, Eldrive 1, Tesla 1 → sorted by
+    ``connector_count desc`` so Ignitis ON is first.
+    """
+    await _seed_user(async_db_session)
+    await _seed_three_stations(async_db_session)
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_BY_OPERATOR_URL)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert set(body.keys()) == {"items"}
+
+    items = body["items"]
+    assert len(items) == 3
+    # Each item carries the common bucket shape.
+    for item in items:
+        assert set(item.keys()) == {
+            "operator_name",
+            "station_count",
+            "connector_count",
+        }
+
+    # Sorted by connector_count desc — Ignitis ON (2 connectors) first.
+    assert items[0]["operator_name"] == "Ignitis ON"
+    assert items[0]["connector_count"] == 2
+    assert items[0]["station_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_stats_by_municipality_shape_and_sort(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-9: ``GET /stats/by-municipality`` shape + sort.
+
+    Three distinct municipalities; Vilnius (Ignitis ON) is first
+    because its station has 2 connectors.
+    """
+    await _seed_user(async_db_session)
+    await _seed_three_stations(async_db_session)
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_BY_MUNICIPALITY_URL)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert set(body.keys()) == {"items"}
+
+    items = body["items"]
+    assert len(items) == 3
+    for item in items:
+        assert set(item.keys()) == {
+            "municipality",
+            "station_count",
+            "connector_count",
+        }
+
+    assert items[0]["municipality"] == "Vilnius"
+    assert items[0]["connector_count"] == 2
+
+
+@pytest.mark.asyncio
+async def test_stats_by_connector_type_shape_and_sort(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-9: ``GET /stats/by-connector-type`` shape + sort.
+
+    Fixture connectors: 2 x Type 2, 1 x CCS, 1 x Tesla -> Type 2 first.
+    """
+    await _seed_user(async_db_session)
+    await _seed_three_stations(async_db_session)
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_BY_CONNECTOR_TYPE_URL)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert set(body.keys()) == {"items"}
+
+    items = body["items"]
+    # 3 distinct connector_type values: Type 2 (2 connectors), CCS (1),
+    # Tesla (1).
+    assert len(items) == 3
+    for item in items:
+        assert set(item.keys()) == {
+            "connector_type",
+            "station_count",
+            "connector_count",
+        }
+    assert items[0]["connector_type"] == "Type 2"
+    assert items[0]["connector_count"] == 2
+
+
+@pytest.mark.asyncio
+async def test_stats_by_operator_null_bucket_collapses_to_unknown(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-9: a NULL ``operator_name`` collapses to ``"Unknown"`` in the bucket key.
+
+    Seed a 4th station with ``operator_name=NULL`` + one connector; the
+    response must surface a row with ``operator_name == "Unknown"``.
+    """
+    await _seed_user(async_db_session)
+    await _seed_three_stations(async_db_session)
+
+    now = _now_utc()
+    no_op_station = EvStation(
+        site_id="EGI-S-200",
+        station_id="EGI-ST-200",
+        operator_name=None,
+        latitude=55.0,
+        longitude=24.0,
+        first_seen_at=now,
+        last_seen_at=now,
+    )
+    async_db_session.add(no_op_station)
+    await async_db_session.flush()
+    no_op_connector = EvConnector(
+        station_id=no_op_station.id,
+        connector_index=1,
+        connector_type="Type 2",
+        current_type="AC",
+        power_kw=Decimal("7.40"),
+    )
+    async_db_session.add(no_op_connector)
+    await async_db_session.commit()
+
+    await _login(http_client)
+
+    response = await http_client.get(_STATS_BY_OPERATOR_URL)
+    assert response.status_code == 200, response.text
+    items = response.json()["items"]
+    operator_names = [it["operator_name"] for it in items]
+    assert "Unknown" in operator_names
+    assert None not in operator_names
+
+
+@pytest.mark.asyncio
+async def test_stats_by_operator_anonymous_returns_401(
+    async_db_session: AsyncSession,  # noqa: ARG001
+    http_client: AsyncClient,
+) -> None:
+    """REQ-9 / Constraints: anonymous → 401 on /stats/by-operator."""
+    response = await http_client.get(_STATS_BY_OPERATOR_URL)
+    assert response.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_stats_by_municipality_anonymous_returns_401(
+    async_db_session: AsyncSession,  # noqa: ARG001
+    http_client: AsyncClient,
+) -> None:
+    """REQ-9 / Constraints: anonymous → 401 on /stats/by-municipality."""
+    response = await http_client.get(_STATS_BY_MUNICIPALITY_URL)
+    assert response.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_stats_by_connector_type_anonymous_returns_401(
+    async_db_session: AsyncSession,  # noqa: ARG001
+    http_client: AsyncClient,
+) -> None:
+    """REQ-9 / Constraints: anonymous → 401 on /stats/by-connector-type."""
+    response = await http_client.get(_STATS_BY_CONNECTOR_TYPE_URL)
+    assert response.status_code == 401
+
+
+# ---------------------------------------------------------------------------
+# T08 — Cache TTL spies (status-derived = 60s; catalog-only = 600s)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_stats_summary_cache_ttl_is_60s(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-8: ``/stats/summary`` Redis entry uses TTL = 60s.
+
+    Spy on the in-memory Redis stub's ``set(... ex=...)`` to capture
+    the TTL value used for the cache write. Status-derived endpoints
+    use 60s per the spec cache table.
+    """
+    await _seed_user(async_db_session)
+    await _seed_three_stations(async_db_session)
+    await _login(http_client)
+
+    # Reach inside the running test client's dependency-override to
+    # grab the shared stub so we can spy on its ``set`` method.
+    from app.main import app
+    from app.modules.ev_charging.routes import (
+        get_redis_cache as route_get_redis_cache,
+    )
+
+    override = app.dependency_overrides[route_get_redis_cache]
+    # ``override`` is the async generator factory; iterate once to get
+    # the shared stub instance.
+    agen = override()
+    stub = await agen.__anext__()
+    with contextlib.suppress(StopAsyncIteration):
+        await agen.__anext__()
+
+    set_calls: list[tuple[tuple, dict]] = []
+    real_set = stub.set
+
+    async def spy_set(key, value, *, ex=None):
+        set_calls.append(((key, value), {"ex": ex}))
+        return await real_set(key, value, ex=ex)
+
+    stub.set = spy_set  # type: ignore[method-assign]
+
+    response = await http_client.get(_STATS_SUMMARY_URL)
+    assert response.status_code == 200, response.text
+
+    # At least one cache write happened with TTL 60s.
+    assert any(call[1]["ex"] == 60 for call in set_calls), (
+        f"REQ-8: expected ex=60 in {set_calls!r}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_stats_by_operator_cache_ttl_is_600s(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-9: ``/stats/by-operator`` Redis entry uses TTL = 600s (10 min).
+
+    Catalog-only endpoints — no status join — use the longer 10-min
+    TTL per the spec cache table.
+    """
+    await _seed_user(async_db_session)
+    await _seed_three_stations(async_db_session)
+    await _login(http_client)
+
+    from app.main import app
+    from app.modules.ev_charging.routes import (
+        get_redis_cache as route_get_redis_cache,
+    )
+
+    override = app.dependency_overrides[route_get_redis_cache]
+    agen = override()
+    stub = await agen.__anext__()
+    with contextlib.suppress(StopAsyncIteration):
+        await agen.__anext__()
+
+    set_calls: list[tuple[tuple, dict]] = []
+    real_set = stub.set
+
+    async def spy_set(key, value, *, ex=None):
+        set_calls.append(((key, value), {"ex": ex}))
+        return await real_set(key, value, ex=ex)
+
+    stub.set = spy_set  # type: ignore[method-assign]
+
+    response = await http_client.get(_STATS_BY_OPERATOR_URL)
+    assert response.status_code == 200, response.text
+
+    assert any(call[1]["ex"] == 600 for call in set_calls), (
+        f"REQ-9: expected ex=600 in {set_calls!r}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_stats_by_municipality_cache_ttl_is_600s(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-9: ``/stats/by-municipality`` Redis entry uses TTL = 600s."""
+    await _seed_user(async_db_session)
+    await _seed_three_stations(async_db_session)
+    await _login(http_client)
+
+    from app.main import app
+    from app.modules.ev_charging.routes import (
+        get_redis_cache as route_get_redis_cache,
+    )
+
+    override = app.dependency_overrides[route_get_redis_cache]
+    agen = override()
+    stub = await agen.__anext__()
+    with contextlib.suppress(StopAsyncIteration):
+        await agen.__anext__()
+
+    set_calls: list[tuple[tuple, dict]] = []
+    real_set = stub.set
+
+    async def spy_set(key, value, *, ex=None):
+        set_calls.append(((key, value), {"ex": ex}))
+        return await real_set(key, value, ex=ex)
+
+    stub.set = spy_set  # type: ignore[method-assign]
+
+    response = await http_client.get(_STATS_BY_MUNICIPALITY_URL)
+    assert response.status_code == 200, response.text
+
+    assert any(call[1]["ex"] == 600 for call in set_calls), (
+        f"REQ-9: expected ex=600 in {set_calls!r}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_stats_by_connector_type_cache_ttl_is_600s(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-9: ``/stats/by-connector-type`` Redis entry uses TTL = 600s."""
+    await _seed_user(async_db_session)
+    await _seed_three_stations(async_db_session)
+    await _login(http_client)
+
+    from app.main import app
+    from app.modules.ev_charging.routes import (
+        get_redis_cache as route_get_redis_cache,
+    )
+
+    override = app.dependency_overrides[route_get_redis_cache]
+    agen = override()
+    stub = await agen.__anext__()
+    with contextlib.suppress(StopAsyncIteration):
+        await agen.__anext__()
+
+    set_calls: list[tuple[tuple, dict]] = []
+    real_set = stub.set
+
+    async def spy_set(key, value, *, ex=None):
+        set_calls.append(((key, value), {"ex": ex}))
+        return await real_set(key, value, ex=ex)
+
+    stub.set = spy_set  # type: ignore[method-assign]
+
+    response = await http_client.get(_STATS_BY_CONNECTOR_TYPE_URL)
+    assert response.status_code == 200, response.text
+
+    assert any(call[1]["ex"] == 600 for call in set_calls), (
+        f"REQ-9: expected ex=600 in {set_calls!r}"
+    )

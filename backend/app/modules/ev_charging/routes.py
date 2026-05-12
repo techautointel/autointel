@@ -43,6 +43,10 @@ from app.core.redis import get_redis_cache
 from app.modules.auth.deps import current_active_user
 from app.modules.ev_charging import services as ev_services
 from app.modules.ev_charging.schemas import (
+    EvConnectorTypeBucketResponse,
+    EvMunicipalityBucketResponse,
+    EvOperatorBucketResponse,
+    EvStatsSummary,
     StationDetail,
     StationsListQuery,
     StationSummary,
@@ -68,6 +72,16 @@ _STATIONS_CACHE_TTL = 60
 # status-derived because ``recent_history`` + ``latest_status`` come
 # from ``ev_status_snapshot``).
 _STATION_DETAIL_CACHE_TTL = 60
+
+# Redis TTL for the ``/stats/summary`` cache entry (REQ-8: 60 s,
+# status-derived — payload includes ``pct_available`` computed against
+# the latest-per-connector status row).
+_STATS_SUMMARY_CACHE_TTL = 60
+
+# Redis TTL for the three ``/stats/by-*`` cache entries (REQ-9: 600 s,
+# catalog-only — buckets are pure ``GROUP BY`` over ``ev_station`` /
+# ``ev_connector``, no status join).
+_STATS_BUCKET_CACHE_TTL = 600
 
 
 def _station_detail_cache_key(station_id: int) -> str:
@@ -274,6 +288,147 @@ async def get_station(
         ttl=_STATION_DETAIL_CACHE_TTL,
     )
     return detail
+
+
+# ---------------------------------------------------------------------------
+# T08 — REQ-8 + REQ-9 stats endpoints
+# ---------------------------------------------------------------------------
+
+
+@router.get("/stats/summary", response_model=EvStatsSummary)
+async def stats_summary(
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+    redis_client: redis.asyncio.Redis = Depends(get_redis_cache),
+) -> EvStatsSummary:
+    """REQ-8: KPI summary payload.
+
+    Status-derived endpoint (``pct_available`` joins on the latest
+    per-connector status snapshot), so the response is cached for 60 s.
+    """
+    cache_key = "ev:stats:summary"
+    cached_blob = await _redis_get(redis_client, cache_key)
+    if cached_blob is not None:
+        try:
+            return EvStatsSummary.model_validate_json(cached_blob)
+        except Exception as exc:
+            logger.warning(
+                "ev stats summary cache payload at %s is malformed: %s; refreshing",
+                cache_key,
+                exc,
+            )
+
+    payload = await ev_services.stats_summary(session)
+    await _redis_setex(
+        redis_client,
+        cache_key,
+        payload.model_dump_json().encode("utf-8"),
+        ttl=_STATS_SUMMARY_CACHE_TTL,
+    )
+    return payload
+
+
+@router.get("/stats/by-operator", response_model=EvOperatorBucketResponse)
+async def stats_by_operator(
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+    redis_client: redis.asyncio.Redis = Depends(get_redis_cache),
+) -> EvOperatorBucketResponse:
+    """REQ-9: stations + connectors grouped by ``operator_name``.
+
+    Catalog-only endpoint (no status join), so the response is cached
+    for 600 s (10 min). NULL bucket collapses to ``"Unknown"`` per
+    spec acceptance.
+    """
+    cache_key = "ev:stats:by-operator"
+    cached_blob = await _redis_get(redis_client, cache_key)
+    if cached_blob is not None:
+        try:
+            return EvOperatorBucketResponse.model_validate_json(cached_blob)
+        except Exception as exc:
+            logger.warning(
+                "ev stats by-operator cache payload at %s is malformed: %s; refreshing",
+                cache_key,
+                exc,
+            )
+
+    payload = await ev_services.stats_by_operator(session)
+    await _redis_setex(
+        redis_client,
+        cache_key,
+        payload.model_dump_json().encode("utf-8"),
+        ttl=_STATS_BUCKET_CACHE_TTL,
+    )
+    return payload
+
+
+@router.get("/stats/by-municipality", response_model=EvMunicipalityBucketResponse)
+async def stats_by_municipality(
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+    redis_client: redis.asyncio.Redis = Depends(get_redis_cache),
+) -> EvMunicipalityBucketResponse:
+    """REQ-9: stations + connectors grouped by ``municipality``.
+
+    Catalog-only endpoint — cache TTL = 600 s.
+    """
+    cache_key = "ev:stats:by-municipality"
+    cached_blob = await _redis_get(redis_client, cache_key)
+    if cached_blob is not None:
+        try:
+            return EvMunicipalityBucketResponse.model_validate_json(cached_blob)
+        except Exception as exc:
+            logger.warning(
+                "ev stats by-municipality cache payload at %s is malformed: %s;"
+                " refreshing",
+                cache_key,
+                exc,
+            )
+
+    payload = await ev_services.stats_by_municipality(session)
+    await _redis_setex(
+        redis_client,
+        cache_key,
+        payload.model_dump_json().encode("utf-8"),
+        ttl=_STATS_BUCKET_CACHE_TTL,
+    )
+    return payload
+
+
+@router.get(
+    "/stats/by-connector-type",
+    response_model=EvConnectorTypeBucketResponse,
+)
+async def stats_by_connector_type(
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+    redis_client: redis.asyncio.Redis = Depends(get_redis_cache),
+) -> EvConnectorTypeBucketResponse:
+    """REQ-9: stations + connectors grouped by ``connector_type``.
+
+    Catalog-only endpoint — cache TTL = 600 s.
+    """
+    cache_key = "ev:stats:by-connector-type"
+    cached_blob = await _redis_get(redis_client, cache_key)
+    if cached_blob is not None:
+        try:
+            return EvConnectorTypeBucketResponse.model_validate_json(cached_blob)
+        except Exception as exc:
+            logger.warning(
+                "ev stats by-connector-type cache payload at %s is malformed: %s;"
+                " refreshing",
+                cache_key,
+                exc,
+            )
+
+    payload = await ev_services.stats_by_connector_type(session)
+    await _redis_setex(
+        redis_client,
+        cache_key,
+        payload.model_dump_json().encode("utf-8"),
+        ttl=_STATS_BUCKET_CACHE_TTL,
+    )
+    return payload
 
 
 __all__ = ["router"]
