@@ -340,7 +340,7 @@
 
 ## T14 — Frontend: stations table + EV-feature FilterModal (REQ-13)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/components/Analytics/EVCharging/StationsTable.tsx` (create — uses `frontend/src/components/DataTable/DataTable.tsx`)
   - `frontend/src/components/Analytics/EVCharging/StationsTable.test.tsx` (create)

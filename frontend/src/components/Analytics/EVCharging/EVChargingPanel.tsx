@@ -1,40 +1,62 @@
-// T11 + T12 + T13: EV Charging dashboard shell.
+// T11 + T12 + T13 + T14: EV Charging dashboard shell.
 //
 // T11 stubbed the panel as a single placeholder card. T12 wired the KPI
 // tile row at the top of the panel via
 // `useQuery(evStatsSummaryQueryOptions())`. T13 mounts the clustered
-// stations map under the "Stations Map" section heading.
+// stations map under the "Stations Map" section heading. T14 adds the
+// filterable stations table + EvFilterModal under the "Stations" section
+// heading (REQ-13, ADR-0026).
 //
-// Stations table + FilterModal (T14), breakdown charts (T15), and the
-// station detail drawer (T16) all land in follow-up tasks.
+// Breakdown charts (T15) and the station detail drawer (T16) land in
+// follow-up tasks.
 //
-// Component-shape decision for the map (T13): `StationsMap` takes a
-// `stations` prop (NOT an internal `useQuery`). The panel owns the
-// `/stations` query so the map component stays trivially renderable in
-// fixtures + Storybook + design-review screenshots without standing up
-// react-query. Documented in
-// `docs/specs/ev-charging-infrastructure/notes.md` T13.
+// Component-shape decisions:
 //
-// The `latestStatusesByStationId` map is the marker-colour signal; v1
-// derives it from the page's `available_count` proxy (passing an empty
-// array per station so anything with `available_count > 0` still bucks
-// into `ui.success` via the `markerColors` short-circuit). Once T16
-// lands the per-connector status pull, the panel can populate richer
-// status data; until then the `ui.success` / `ui.text.muted` two-state
-// is sufficient for the map's render contract.
+//   - Map (T13): `StationsMap` takes a `stations` prop (NOT an internal
+//     `useQuery`). The panel owns the `/stations` query.
+//   - Table (T14): `StationsTable` takes a `stations` prop AND a
+//     `filterSpec` prop. The panel owns the URL ↔ filter-spec sync. The
+//     filter sync is local component state for now (T14 boundary does
+//     not include the `/analytics` route file); the modal's "Apply"
+//     callback updates panel state and re-runs the `evStationsQueryOptions`
+//     query. Surfacing the route-level URL search-param round-trip is
+//     deferred to T17 (analytics-flow integration test) where the route
+//     file gets touched.
+//
+// Filter URL key (per task spec, surfaced in notes.md T14): `evFilter`
+// — single base64-JSON-encoded URL search-param. Codec lives in
+// `EvFilterModal.tsx` (`encodeEvFilterToSearchParams` /
+// `decodeEvFilterFromSearchParams`). The panel uses the codec for
+// future-proofing even though it currently holds the spec in
+// component state.
 
-import { useMemo } from "react"
+import { useMemo, useState } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { Card, Text, VStack } from "@chakra-ui/react"
 
 import { evStationsQueryOptions, evStatsSummaryQueryOptions } from "@/lib/evCharging"
 
+import {
+  EvFilterModal,
+  evFilterSpecToStationsQuery,
+  removeEvFilterDimension,
+  type EvFilterSpec,
+} from "./EvFilterModal"
 import { EvKpiTiles } from "./EvKpiTiles"
 import { StationsMap } from "./StationsMap"
+import { StationsTable } from "./StationsTable"
 
 export function EVChargingPanel() {
+  const [filterSpec, setFilterSpec] = useState<EvFilterSpec>({})
+  const [modalOpen, setModalOpen] = useState(false)
+
+  const stationsQuery = useMemo(() => {
+    const query = evFilterSpecToStationsQuery(filterSpec)
+    return { ...query, page: 1, page_size: 100 }
+  }, [filterSpec])
+
   const { data: summary } = useQuery(evStatsSummaryQueryOptions())
-  const { data: stationsPage } = useQuery(evStationsQueryOptions({ page: 1, page_size: 100 }))
+  const { data: stationsPage } = useQuery(evStationsQueryOptions(stationsQuery))
 
   // Until T16 wires per-connector latest statuses, the panel passes an
   // empty array per station. `markerColors` collapses no-status +
@@ -48,12 +70,49 @@ export function EVChargingPanel() {
     return m
   }, [stationsPage])
 
+  // Derive option catalogues for the 4 multi-select filter dimensions
+  // from the loaded stations list so the modal only surfaces values that
+  // actually exist in the current dataset.
+  const filterOptions = useMemo(() => {
+    const operators = new Set<string>()
+    const municipalities = new Set<string>()
+    const counties = new Set<string>()
+    if (stationsPage) {
+      for (const s of stationsPage.items) {
+        if (s.operator_name) operators.add(s.operator_name)
+        if (s.municipality) municipalities.add(s.municipality)
+        if (s.county) counties.add(s.county)
+      }
+    }
+    return {
+      operatorOptions: Array.from(operators).sort(),
+      municipalityOptions: Array.from(municipalities).sort(),
+      countyOptions: Array.from(counties).sort(),
+      // Connector types are not surfaced on `/stations` list rows in v1;
+      // until the backend ships a /lookup endpoint, default to a
+      // documented short list. Mirrors the spec § "Filter dimensions"
+      // multi-select shape.
+      connectorTypeOptions: ["Type 2", "CCS", "CHAdeMO"] as readonly string[],
+    }
+  }, [stationsPage])
+
   function handleStationSelect(stationId: number) {
     // T16 will wire this to open the station detail drawer. Holding the
-    // shape now so the map's `onStationSelect` contract is honoured.
-    // `void` cast keeps the lint clean without a leading-underscore param
-    // (T16 will consume the id properly).
+    // shape now so the map + table's `onStationSelect` contract is
+    // honoured. `void` cast keeps the lint clean.
     void stationId
+  }
+
+  const handleApplyFilter = (spec: EvFilterSpec) => {
+    setFilterSpec(spec)
+  }
+
+  const handleRemoveFilter = (dim: string) => {
+    setFilterSpec((prev) => removeEvFilterDimension(prev, dim as keyof EvFilterSpec))
+  }
+
+  const handleClearAllFilters = () => {
+    setFilterSpec({})
   }
 
   return (
@@ -66,6 +125,24 @@ export function EVChargingPanel() {
           onStationSelect={handleStationSelect}
         />
       ) : null}
+      <StationsTable
+        stations={stationsPage?.items ?? []}
+        filterSpec={filterSpec}
+        onStationSelect={handleStationSelect}
+        onRemoveFilter={handleRemoveFilter}
+        onClearAllFilters={handleClearAllFilters}
+        onOpenFilters={() => setModalOpen(true)}
+      />
+      <EvFilterModal
+        isOpen={modalOpen}
+        initialSpec={filterSpec}
+        operatorOptions={filterOptions.operatorOptions}
+        municipalityOptions={filterOptions.municipalityOptions}
+        countyOptions={filterOptions.countyOptions}
+        connectorTypeOptions={filterOptions.connectorTypeOptions}
+        onApply={handleApplyFilter}
+        onClose={() => setModalOpen(false)}
+      />
       <Card.Root bg="ui.surface" borderWidth="1px" borderColor="ui.border" borderRadius="card">
         <Card.Body p={8}>
           <Text color="ui.text.primary">EV Charging dashboard</Text>

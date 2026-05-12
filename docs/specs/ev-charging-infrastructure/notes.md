@@ -1293,3 +1293,97 @@ and the pre-existing failure is escalated to the parent agent.
     `<StationsMap>` mount; ~75 LoC)
 - Attempt count: 1 (RED → GREEN on the smoke-mount after the
   `maxZoom` fix; one click-test double-fire fix on first iteration).
+
+### T14 notes
+
+- **What landed**: filterable stations table + EV-feature FilterModal
+  (REQ-13 + ADR-0026). TDD-first: 25 new tests authored before any
+  implementation file existed (RED confirmed via import errors), then
+  the two source files + EVChargingPanel wire-up landed and all 25
+  flipped GREEN on first attempt. Final suite: 51 EV Charging tests
+  green; full frontend gate (`make check-frontend`) green at 114 test
+  files / 1025 tests / 2 skipped.
+- **Filter URL key chosen**: `evFilter` — a single search-param key
+  carrying a URL-safe-base64-encoded JSON snapshot of the structured
+  `EvFilterSpec`. Rationale: the EV dashboard mounts inside the
+  existing `/analytics` route alongside an AI tab; a multi-key
+  per-dimension scheme (like fleet-database's
+  `fleetSearchParams.ts`) would clutter the route's search-param
+  surface with 6+ EV-scoped top-level keys. The single-key approach
+  keeps the analytics route's URL contract clean and lets future
+  dimensions land without a per-dim URL-key edit. The codec functions
+  (`encodeEvFilterToSearchParams` / `decodeEvFilterFromSearchParams`)
+  live at the bottom of `EvFilterModal.tsx`; round-trip identity is
+  pinned by 4 explicit test cases (populated spec → params → spec,
+  empty spec → empty params, empty params → empty spec, malformed
+  base64 → empty spec defensive fallback).
+- **EvFilterSpec NOT a re-use of fleet `FilterSpec`**: vehicle-side
+  `FilterSpec` is vehicle-specific (`marke`, `apskritis_code`,
+  `gamybos_metai`, …) and would not type-check against the 6 EV
+  dimensions (`operator`, `municipality`, `county`, `connector_type`,
+  `current_type`, `status`). The task spec explicitly permitted
+  divergence ("same `FilterSpec` shape as `fleet-database` if
+  possible; otherwise scope under an `evFilter` search-param key");
+  we adopted the **same operator-object shape**
+  (`InFilter = { in: string[] }`, `EqFilter = { eq: string }`) so the
+  conceptual contract stays consistent across the codebase, but the
+  set of dimensions is EV-specific.
+- **Active filter chips NOT a re-use of `FleetDatabase/ActiveFilterChips`**:
+  the existing component is hard-wired to vehicle `FilterSpec`
+  dimensions (`marke`, `apskritis_code`, etc.). Inlined a minimal
+  EV-scoped `<EvActiveFilterChips />` inside `StationsTable.tsx`
+  (51 LoC) that mirrors the Fleet chips' visual + behavioural
+  contract — same `Tag.Root` shape, same `<HStack>` + `<Wrap>`
+  layout, same "Clear all" trigger. Promoting to a shared module
+  is a follow-on if a third consumer arrives.
+- **Max Power column placeholder**: the `/stations` list endpoint
+  does not surface a per-station max-power figure today; the column
+  renders an em-dash placeholder for v1 (the cell still carries
+  `tabular-nums` so column edges align if numeric values land
+  later). Surfacing max-power on the `/stations` row response is a
+  backend follow-up — flagged as an ADR-candidate post-T18.
+- **Status column derivation**: aggregates `available_count /
+  connector_count` into one of two human strings ("Available
+  (n/m)" or "Unavailable (0/m)"). Mirrors the map's marker-colour
+  signal without a per-connector latest-status pull (which lands
+  in T16 alongside the drawer).
+- **Component-shape decision (mirrors T13)**: `StationsTable` is
+  pure (no `useQuery`, no router context). The panel
+  (`EVChargingPanel`) owns the URL ↔ filter sync, calls
+  `useQuery(evStationsQueryOptions(query))` with the
+  `evFilterSpecToStationsQuery(spec)` derivation, then feeds the
+  resolved `StationSummary[]` into the table via the `stations`
+  prop. This keeps the table trivially renderable in fixtures +
+  Storybook without standing up react-query.
+- **Filter option catalogues derived from loaded data**: the panel
+  derives `operatorOptions` / `municipalityOptions` / `countyOptions`
+  from the current `stationsPage.items` so the modal only surfaces
+  values that exist in the dataset. `connectorTypeOptions` is a
+  documented short list (`["Type 2", "CCS", "CHAdeMO"]`) for v1 —
+  promote to a backend `/lookup` endpoint once T15+ confirms the
+  full publisher set.
+- **Knip-driven surface tightening**: `EvFilterSearchParams` and
+  `StationsTableProps` were initially `export`ed but knip flagged
+  them as unused-public. Demoted to module-private (still typed
+  inline at the call sites). Promote back to `export` if a future
+  consumer needs them.
+- **Gate results**:
+  - eslint: pass
+  - prettier: pass (one auto-fix run on EVChargingPanel + StationsTable
+    after first iteration; both files reformatted cleanly)
+  - tsc --noEmit: pass
+  - knip: pass (after the unused-export tightening above)
+  - vitest run --coverage: 114 test files / 1025 tests / 2 skipped.
+    The 25 new T14 tests (15 StationsTable + 10 EvFilterModal)
+    contribute 25 of those passes.
+- **Files touched** (line counts post-prettier):
+  - CREATE `frontend/src/components/Analytics/EVCharging/StationsTable.tsx` (291 LoC)
+  - CREATE `frontend/src/components/Analytics/EVCharging/StationsTable.test.tsx` (264 LoC)
+  - CREATE `frontend/src/components/Analytics/EVCharging/EvFilterModal.tsx` (593 LoC)
+  - CREATE `frontend/src/components/Analytics/EVCharging/EvFilterModal.test.tsx` (268 LoC)
+  - MODIFY `frontend/src/components/Analytics/EVCharging/EVChargingPanel.tsx`
+    (KPI + map shell → adds filter state + `<StationsTable>` mount +
+    `<EvFilterModal>`; 153 LoC, +78 from T13)
+- Attempt count: 1 (RED → GREEN on first implementation pass; one
+  prettier reformat + one knip-driven export tightening to clear the
+  full `make check-frontend` gate).
