@@ -234,7 +234,7 @@
 
 ## T09 — Backend integration: 401 matrix + final-gate query test
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/tests/modules/ev_charging/test_routes.py` (modify — 401 matrix + cross-endpoint flow)
   - `docs/specs/ev-charging-infrastructure/notes.md` (modify — backend final-gate findings)

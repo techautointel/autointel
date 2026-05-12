@@ -858,3 +858,102 @@ and the pre-existing failure is escalated to the parent agent.
 - Attempt count: 1 (RED → GREEN on first attempt; ruff E501 / RUF002
   / SIM105 / I001 fix-ups + a ruff-format pass were single-iteration
   green refinements within the first attempt).
+
+### T09 notes
+
+- TDD-first: appended 7 new test cases to
+  `tests/modules/ev_charging/test_routes.py` — a 6-row parametrized
+  401 matrix (`test_ev_endpoints_anonymous_returns_401`) plus the
+  cross-endpoint end-to-end flow
+  (`test_t09_end_to_end_flow_catalog_status_then_six_endpoints`).
+  Confirmed RED for the e2e case (initial run on a blank DB hit 404
+  on the detail route until `ingest_catalog` was wired in) before
+  GREEN; all 7 land green in ~12 s against the testcontainer
+  Postgres.
+- **6 endpoints pinned by the 401 matrix** (`_EV_AUTH_GATED_ENDPOINTS`
+  tuple in the test module — single source of truth for any future
+  endpoint addition):
+  1. `GET /api/v1/ev/stations`
+  2. `GET /api/v1/ev/stations/{id}`
+  3. `GET /api/v1/ev/stats/summary`
+  4. `GET /api/v1/ev/stats/by-operator`
+  5. `GET /api/v1/ev/stats/by-municipality`
+  6. `GET /api/v1/ev/stats/by-connector-type`
+
+  The T09 task description initially listed "5 routes" and then
+  corrected itself to 6 — counted explicitly here as 6;
+  parametrized rows generate 6 distinct test ids in pytest's
+  collection.
+- **End-to-end flow shape**: single test function exercises
+  `ingest_catalog(catalog-sample.xml)` →
+  `ingest_status(status-sample.xml)` → 6 GETs through the in-process
+  `AsyncClient`. The assertion budget per endpoint is shape + at
+  least one non-empty row, as the task brief specifies. Reuses the
+  existing `http_client` fixture + `_login` helper + `_seed_user`
+  helper from T06 — no new harness code.
+- **Why call `ingest_catalog` / `ingest_status` directly (not via
+  the CLI)**: the T05 CLI runs in a separate thread via
+  `_run_async`, which spins up a fresh `async_session` factory that
+  cannot share the test's `async_db_session` instance. The
+  integration sweep needs the same session the route uses so the
+  assertions see the just-ingested rows; importing the services
+  module's `ingest_catalog` / `ingest_status` and awaiting them
+  inline gives that contract. The CLI itself is already covered by
+  T05's 5 test cases.
+
+#### Final-gate findings
+
+- **Catalog ingest row counts** (catalog-sample.xml — 3 stations × 7
+  total connectors): `stations_seen=3`, `connectors_seen=7`. The
+  fixture covers the operator-name-whitespace edge
+  (`"  Ignitis ON  "` preserved verbatim), an unknown
+  `current_type="DC-mini"` (lands as NULL), and a connector with a
+  missing `power_kw` element. All three landed correctly in the
+  `ev_station` / `ev_connector` tables per the route response (top
+  operator is the verbatim-whitespace string, top connector-type
+  bucket is "Type 2" with 2 connectors).
+- **Status ingest row counts**: `status_rows_inserted=7` — one
+  snapshot per fixture connector, covering all 5 known statuses
+  (`AVAILABLE`, `OCCUPIED`, `OUT_OF_SERVICE`, `REMOVED`, `UNKNOWN`)
+  plus one unknown `BUSY` value (landed verbatim per the TEXT
+  column + service warning contract).
+- **Cache observations**: no cache hits are exercised inside the e2e
+  flow (each endpoint is called exactly once). The dedicated
+  cache-hit tests
+  (`test_stations_cache_hit_skips_service_call`,
+  `test_stations_id_cache_hit_skips_service_call`) already pin the
+  TTL=60 (status-derived) and TTL=600 (catalog-only) behaviour via
+  spy-on-service-and-spy-on-setex; no regression observed.
+- **Unexpected warnings observed during the e2e run**: exactly the
+  three documented contract warnings, no extras:
+  1. `ev_charging.parser: unknown current_type value 'DC-mini' —
+     coercing to NULL` (one warning per unseen value per parse, per
+     T02 contract).
+  2. `ev_charging.parser: unknown status value 'BUSY' — yielding
+     verbatim` (T02 contract).
+  3. `ev_charging.services: unknown status value 'BUSY' — landing
+     verbatim` (T04 contract — parser AND service layer both warn
+     by design; documented in T04 notes).
+
+  All three are by-design; no surprise warnings, no Logfire-level
+  errors, no Sentry-relevant events.
+- **REQ coverage from the single e2e function** (REQ-3 catalog
+  upsert; REQ-4 status append; REQ-6 list shape + pagination
+  envelope; REQ-7 detail shape + connector + latest_status; REQ-8
+  KPI payload; REQ-9 three bucket envelopes): all six REQ rows pass
+  in a single sub-5-second run on testcontainer Postgres.
+- **Gate state**: `make check-backend` is green for ruff (with
+  format check), mypy, vulture, deptry, and 1762 pytest cases. The
+  single failure
+  (`tests/modules/vehicles/test_stream_ingest_perf.py::test_index_ddl_constant`)
+  is the pre-existing failure documented across T01–T08 notes —
+  out of T09 Boundary, already escalated to the parent agent for a
+  separate `vehicles` iteration. Per lean-mode Tier 1 #4 (scoped
+  per-task gate), the T09 contract is green:
+  - `uv run pytest tests/modules/ev_charging -v` → 172/172 green in
+    ~30 s.
+  - `uv run pytest tests/modules/ev_charging/test_routes.py -v -k
+    "test_ev_endpoints_anonymous_returns_401 or test_t09_end_to_end"`
+    → 7/7 green in ~12 s.
+- Attempt count: 1 (RED → GREEN on first attempt; one ruff RUF100 +
+  one ruff-format pass after first GREEN run).

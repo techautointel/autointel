@@ -1388,3 +1388,194 @@ async def test_stats_by_connector_type_cache_ttl_is_600s(
     assert any(call[1]["ex"] == 600 for call in set_calls), (
         f"REQ-9: expected ex=600 in {set_calls!r}"
     )
+
+
+# ---------------------------------------------------------------------------
+# T09 — Backend integration: 401 matrix + cross-endpoint end-to-end flow
+# ---------------------------------------------------------------------------
+#
+# T09 boundary is intentionally narrow: this test module is the only
+# allowed code surface for T09. The matrix below pins REQ-7 / Constraints
+# (every ``/api/v1/ev/*`` endpoint is auth-gated; anonymous → 401) in a
+# single parametrized row so any future endpoint addition that forgets
+# the auth dependency trips the matrix as well as the per-endpoint test.
+#
+# The end-to-end flow test exercises REQ-3 / REQ-4 / REQ-6 / REQ-7 /
+# REQ-8 / REQ-9 in a single pass:
+#
+#   1. ``ingest_catalog(catalog-sample.xml)`` populates ``ev_station`` +
+#      ``ev_connector`` from the vendored DATEX II fixture.
+#   2. ``ingest_status(status-sample.xml)`` appends per-connector
+#      snapshots referencing the freshly-ingested connectors.
+#   3. Each of the 6 read endpoints is invoked exactly once via the
+#      in-process ``AsyncClient``; the assertion budget is shape + at
+#      least one non-empty row per endpoint.
+#
+# Final-gate findings (row counts, cache observations, any unexpected
+# warnings) land in ``docs/specs/ev-charging-infrastructure/notes.md``
+# under "### T09 notes" after this test goes green.
+# ---------------------------------------------------------------------------
+
+
+CATALOG_FIXTURE = FIXTURES_DIR / "catalog-sample.xml"
+STATUS_FIXTURE = FIXTURES_DIR / "status-sample.xml"
+
+
+_EV_AUTH_GATED_ENDPOINTS: tuple[tuple[str, str], ...] = (
+    ("/api/v1/ev/stations", "GET /api/v1/ev/stations"),
+    ("/api/v1/ev/stations/1", "GET /api/v1/ev/stations/{id}"),
+    ("/api/v1/ev/stats/summary", "GET /api/v1/ev/stats/summary"),
+    ("/api/v1/ev/stats/by-operator", "GET /api/v1/ev/stats/by-operator"),
+    ("/api/v1/ev/stats/by-municipality", "GET /api/v1/ev/stats/by-municipality"),
+    (
+        "/api/v1/ev/stats/by-connector-type",
+        "GET /api/v1/ev/stats/by-connector-type",
+    ),
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path",
+    [path for path, _label in _EV_AUTH_GATED_ENDPOINTS],
+    ids=[label for _path, label in _EV_AUTH_GATED_ENDPOINTS],
+)
+async def test_ev_endpoints_anonymous_returns_401(
+    async_db_session: AsyncSession,  # noqa: ARG001 — fixture wires DB override
+    http_client: AsyncClient,
+    path: str,
+) -> None:
+    """T09 / REQ-7 / Constraints: every ``/api/v1/ev/*`` endpoint is auth-gated.
+
+    Parametrized over all 6 read endpoints (3 GROUP BY stats, the KPI
+    summary, the stations list, the station detail). Anonymous request
+    (no session cookie set on the client) MUST return 401. The matrix
+    is the load-bearing pin for the auth contract — any new endpoint
+    that forgets ``Depends(current_active_user)`` trips here.
+    """
+    response = await http_client.get(path)
+    assert response.status_code == 401, (
+        f"{path} returned {response.status_code} (body={response.text!r}); "
+        "expected 401 for anonymous access"
+    )
+
+
+@pytest.mark.asyncio
+async def test_t09_end_to_end_flow_catalog_status_then_six_endpoints(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """T09 end-to-end flow:
+
+    1. ``ingest_catalog(catalog-sample.xml)`` populates the catalog
+       tables from the vendored DATEX II fragment (3 stations, 7
+       connectors).
+    2. ``ingest_status(status-sample.xml)`` appends per-connector
+       status snapshots referencing the freshly-ingested connectors
+       (7 rows; the fixture covers all 5 known statuses plus one
+       unknown ``BUSY``).
+    3. Each of the 6 read endpoints is invoked exactly once; the
+       assertion budget is shape + at least one non-empty row per
+       endpoint.
+
+    Mirrors REQ-3 / REQ-4 / REQ-6 / REQ-7 / REQ-8 / REQ-9 in a single
+    integration sweep — the backend final-gate per the T09 task brief.
+    """
+    from app.modules.ev_charging.services import ingest_catalog, ingest_status
+
+    # 1. Ingest catalog → 3 stations, 7 connectors.
+    await _seed_user(async_db_session)
+    catalog_result = await ingest_catalog(async_db_session, CATALOG_FIXTURE)
+    assert catalog_result.stations_seen == 3, (
+        f"catalog ingest stations_seen={catalog_result.stations_seen!r}; expected 3"
+    )
+    assert catalog_result.connectors_seen == 7, (
+        f"catalog ingest connectors_seen={catalog_result.connectors_seen!r}; expected 7"
+    )
+
+    # 2. Ingest status → 7 rows (catalog-sample.xml has 7 connectors
+    #    spread over the 3 stations and the status-sample.xml fixture
+    #    publishes a status row per connector).
+    status_result = await ingest_status(async_db_session, STATUS_FIXTURE)
+    assert status_result.status_rows_inserted == 7, (
+        f"status ingest rows_inserted={status_result.status_rows_inserted!r}; expected 7"
+    )
+
+    await _login(http_client)
+
+    # 3a. /stations — paginated list.
+    r_stations = await http_client.get("/api/v1/ev/stations")
+    assert r_stations.status_code == 200, r_stations.text
+    body = r_stations.json()
+    assert set(body.keys()) == {"items", "total", "page", "page_size"}
+    assert body["total"] == 3, body
+    assert len(body["items"]) >= 1
+    # Each item carries the 11 acceptance fields.
+    sample = body["items"][0]
+    assert {
+        "id",
+        "site_id",
+        "operator_name",
+        "address",
+        "municipality",
+        "county",
+        "latitude",
+        "longitude",
+        "connector_count",
+        "available_count",
+        "latest_status_observed_at",
+    } <= set(sample.keys())
+
+    # 3b. /stations/{id} — pick a real id from the list above.
+    station_id = body["items"][0]["id"]
+    r_detail = await http_client.get(f"/api/v1/ev/stations/{station_id}")
+    assert r_detail.status_code == 200, r_detail.text
+    detail = r_detail.json()
+    assert detail["id"] == station_id
+    assert len(detail["connectors"]) >= 1
+    # At least one connector has a latest_status surfaced from the
+    # status ingest (the status fixture published a row per connector).
+    assert any(c["latest_status"] is not None for c in detail["connectors"]), (
+        "expected at least one connector with a non-null latest_status; "
+        f"connectors={detail['connectors']!r}"
+    )
+
+    # 3c. /stats/summary — KPI payload.
+    r_summary = await http_client.get("/api/v1/ev/stats/summary")
+    assert r_summary.status_code == 200, r_summary.text
+    summary = r_summary.json()
+    assert summary["station_count"] == 3, summary
+    assert summary["connector_count"] == 7, summary
+    # At least one connector reports AVAILABLE in the status fixture
+    # (station 101 connector 1 + station 103 connector 2), so
+    # pct_available > 0.0.
+    assert summary["pct_available"] > 0.0, summary
+    assert isinstance(summary["top_operators"], list)
+    assert len(summary["top_operators"]) >= 1
+
+    # 3d. /stats/by-operator — bucket sorted by connector_count desc.
+    r_op = await http_client.get("/api/v1/ev/stats/by-operator")
+    assert r_op.status_code == 200, r_op.text
+    op_items = r_op.json()["items"]
+    assert len(op_items) >= 1
+    # Ignitis ON has 3 connectors → first when sorted by connector_count.
+    assert op_items[0]["connector_count"] >= 1
+    # The catalog fixture preserves "  Ignitis ON  " whitespace verbatim;
+    # the bucket key is the verbatim operator_name.
+    assert op_items[0]["operator_name"] is not None
+
+    # 3e. /stats/by-municipality.
+    r_muni = await http_client.get("/api/v1/ev/stats/by-municipality")
+    assert r_muni.status_code == 200, r_muni.text
+    muni_items = r_muni.json()["items"]
+    assert len(muni_items) >= 1
+    assert muni_items[0]["municipality"] is not None
+    assert muni_items[0]["connector_count"] >= 1
+
+    # 3f. /stats/by-connector-type.
+    r_ct = await http_client.get("/api/v1/ev/stats/by-connector-type")
+    assert r_ct.status_code == 200, r_ct.text
+    ct_items = r_ct.json()["items"]
+    assert len(ct_items) >= 1
+    assert ct_items[0]["connector_type"] is not None
+    assert ct_items[0]["connector_count"] >= 1
