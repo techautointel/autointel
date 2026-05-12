@@ -88,7 +88,7 @@
 
 ## T03 — Catalog ingest service + REQ-3 idempotency
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/ev_charging/services.py` (create — `ingest_catalog(session, source) -> EvIngestionRunResult` only; status + queries land in T04 / T06+)
   - `backend/tests/modules/ev_charging/test_services.py` (create — only catalog idempotency tests in this task)

@@ -192,3 +192,89 @@ and the pre-existing failure is escalated to the parent agent.
   per-task gate), the T02 contract is green.
 - Attempt count: 1 (RED → GREEN on first attempt; ruff + format +
   mypy-stubs fixups iterated on after first green run).
+
+### T03 notes
+
+- TDD-first: authored `tests/modules/ev_charging/test_services.py`
+  (7 cases — happy path × 3 narrow shape assertions, idempotency × 2,
+  operator-name verbatim, unknown current_type) BEFORE implementing
+  `app/modules/ev_charging/services.py`. Confirmed RED
+  (`ModuleNotFoundError: app.modules.ev_charging.services`) before
+  GREEN; all 7 cases pass in ~4 s against a testcontainer Postgres.
+- Service shape: `ingest_catalog(session, source) -> EvIngestionRunResult`.
+  `EvIngestionRunResult` is a slots-based dataclass carrying
+  `ingestion_run_id`, `stations_seen`, `connectors_seen`,
+  `stations_skipped` (the last NOT persisted to `ev_ingestion_run` in
+  v1 — surfaced in the return value for tests + future ops dashboards;
+  schema column can be added in a future ADR-candidate if useful).
+- **`first_seen_at` semantics in `ON CONFLICT`** (the load-bearing
+  detail the reviewer should sanity-check): the column appears in
+  `.values(first_seen_at=now)` so the INSERT path populates it, but
+  is OMITTED from the `set_={...}` dict in `on_conflict_do_update` so
+  Postgres leaves the existing column value untouched on the
+  conflict-update path. The `_upsert_station` helper builds
+  `update_columns` via a dict-comprehension over the values dict with
+  `if col != "first_seen_at"` — single explicit guard.
+- **`last_seen_at` bump cadence**: REQ-3 acceptance is "updated on
+  every run regardless of hash-skip". Two paths:
+  1. **Hash-miss (body changed)**: the full `INSERT ... ON CONFLICT
+     (site_id) DO UPDATE` upsert sets `last_seen_at` from `excluded`
+     (=`now`) as part of the SET clause.
+  2. **Hash-skip (body unchanged)**: a dedicated `_bump_last_seen_at`
+     helper issues a one-column `UPDATE ev_station SET last_seen_at =
+     :now WHERE site_id = :site_id` so the liveness signal advances
+     without re-writing the body. This is the cheap path the spec
+     calls out.
+  Net: `last_seen_at` advances on EVERY parse, hash-matched or not.
+  Test
+  `test_catalog_idempotency_preserves_first_seen_at_bumps_last_seen_at`
+  pins both halves.
+- **Connector upserts on hash-skip**: when the station hash matches,
+  the connector subtree is also part of the hashed canonical bytes
+  (the parser hashes the full `egi:energyInfrastructureSite` subtree
+  via C14N, T02 contract), so the connectors are guaranteed unchanged
+  too. The hash-skip branch therefore omits the per-connector upsert
+  entirely and still bumps `connectors_seen` by `len(dto.connectors)`
+  (the counter reflects what the parser saw, not what was written).
+  Halves the per-call DB round-trip count on a stable feed.
+- **Audit-row durability**: the `ev_ingestion_run` row is INSERTed +
+  COMMITted up-front (mirrors `vehicles.services.stream_ingest` step 1
+  pattern) so a mid-parse exception that triggers `session.rollback()`
+  does NOT lose the running row. The error path then opens a fresh
+  transaction to UPDATE the row with `error` (4 KB truncated via
+  `_truncate_error`) + `finished_at`, commits, then re-raises so the
+  CLI exit code path (T05) surfaces.
+- **Boundary extension used**: design.md and T03 boundary allow a
+  `_helpers.py`-style private helper inside `services.py`. I kept all
+  helpers (`_now_utc`, `_truncate_error`, `_station_insert_values`,
+  `_connector_insert_values`, `_upsert_station`, `_bump_last_seen_at`,
+  `_upsert_connectors_for_station`) as private `_`-prefixed functions
+  inside `services.py` — no new files.
+- **Type-checker gotcha**: SQLAlchemy's typeshed types `pg_insert(...)`
+  as `Insert[T]`; chaining `.on_conflict_do_update(...).returning(...)`
+  produces a `ReturningInsert[T]`. Mypy flagged the reassignment
+  `stmt = stmt.on_conflict_do_update(...).returning(...)` as an
+  incompatible-assignment error. Fix: use distinct variable names
+  (`base = pg_insert(...)`,
+  `upsert = base.on_conflict_do_update(...).returning(...)`).
+- **`source_url` for file-like sources**: when `source` is neither
+  `str` nor `Path` (i.e. a file-like / `IO[bytes]`), the helper falls
+  back to the literal string `"<stream>"`. Documented inline; the
+  CLI in T05 always passes a path/URL string so this branch is for
+  programmatic callers (tests, Celery in-memory streams) — not a
+  user-facing concern.
+- **Gate**: `make check-backend` is green for everything except the
+  pre-existing failure documented in T01 + T02 notes
+  (`tests/modules/vehicles/test_stream_ingest_perf.py::test_index_ddl_constant`
+  — out of T03 Boundary, already escalated to parent agent for a
+  separate `vehicles` iteration). Scoped per-task gate (lean-mode
+  Tier 1 #4): `uv run pytest
+  tests/modules/ev_charging/test_services.py -v -k catalog` is 7/7
+  green. Backend coverage for the new module:
+  `app/modules/ev_charging/services.py` 87% (uncovered lines: the
+  defensive exception-rollback path inside `ingest_catalog` and the
+  `<stream>` literal for `source_url` when `source` is a file-like
+  object — both are exercised in future tasks: T05 CLI + T08
+  Celery).
+- Attempt count: 1 (RED → GREEN on first try; ruff + ruff-format +
+  mypy fixups iterated on after first green run).
