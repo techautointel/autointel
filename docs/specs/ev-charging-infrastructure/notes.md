@@ -1579,3 +1579,84 @@ and the pre-existing failure is escalated to the parent agent.
   three follow-up fixes: prettier reformat, tsc mock-type narrowing,
   + adding a 50ms pre-fire delay + `waitFor` to make ark-ui's Escape
   and backdrop close paths deterministic in jsdom).
+
+### T17 notes
+
+- TDD-first: authored both test files BEFORE running anything. (a)
+  `strings.test.ts` — 28 `expect(<EXPORT>).toBe("<frozen string>")`
+  assertions wrapped in 6 `describe` blocks matching the spec
+  sub-sections (Tab labels, KPI labels, Section headings, Table
+  column headers, Filter labels, Drawer headings). Count breakdown:
+  2 + 5 + 6 + 7 + 6 + 2 = 28 — matches the spec § "Frozen UI strings"
+  enumeration verbatim. (b) `-analytics-flow.test.tsx` — 2 it-blocks
+  covering the 5 task-spec assertions in one file (test 1 covers
+  REQ-10 default-AI + lifted copy; test 2 covers the EV switch +
+  KPI + section headings + map/table/4 chart surfaces).
+- Both files passed on the first vitest run. `strings.test.ts`:
+  `Tests 28 passed (28)` in 574ms. `-analytics-flow.test.tsx`:
+  `Tests 2 passed (2)`.
+- **TanStack Router harness pattern (mirrors
+  `-settings-flow.test.tsx` / `-regional-flow.test.tsx`)**: re-parent
+  the production `_layout` + `_layout/analytics` routes onto a
+  synthetic `createRootRouteWithContext<{ queryClient }>()` root
+  via `createRoute({ getParentRoute: () => rootRoute, … })`.
+  `LayoutRoute.options.beforeLoad` carries the `currentUser`
+  guard — priming `queryClient.setQueryData(["currentUser"], ALICE)`
+  makes the guard a no-op so the flow test does not need to mock
+  `/users/me`. `createMemoryHistory({ initialEntries: ["/analytics"] })`
+  drops the router straight onto the route under test.
+- **Module mocks for leaflet**: the flow test mocks `react-leaflet`,
+  `react-leaflet-cluster`, AND `leaflet` so the manual Leaflet effect
+  in `StationsMap.tsx` is a no-op. Identity-component mocks for
+  `MapContainer` / `TileLayer` / `MarkerClusterGroup`; `useMap`
+  returns a minimal `{ addLayer, removeLayer }` stub; `L.layerGroup`,
+  `L.divIcon`, `L.marker` are also stubbed with chainable returns.
+  The CSS side-effect import `leaflet/dist/leaflet.css` is mocked to
+  `{}` so vite's CSS plugin doesn't try to parse the real package
+  CSS inside vitest. The dedicated `StationsMap.test.tsx` (T13)
+  remains the canonical place where the real leaflet runtime contract
+  is exercised — this flow test inherits that pin via a separate
+  module-mock surface.
+- **`<Tabs>` aria-selected pattern**: Chakra v3 `<Tabs.Trigger>` exposes
+  the activated tab via `role="tab"` + `aria-selected="true"` (radix
+  forwards from `data-state`). The flow test uses
+  `screen.findByRole("tab", { name: "AI" }).getAttribute("aria-selected")`
+  rather than CSS-pseudo-state selectors so the contract is a stable
+  ARIA attribute. The `fireEvent.click(evTrigger)` then transitions
+  the EV trigger to `aria-selected="true"` (asserted via
+  `waitFor`). One subtle point: the EV panel content renders
+  immediately on tab click — the panel's `useQuery` fan-out is
+  driven by the data flow (not by the tab activation), so the
+  per-fetch waits work the same way as the regional flow test.
+- **Chart-surface verification**: each chart card carries a unique
+  `data-testid` (`ev-chart-by-operator` / `ev-chart-by-municipality`
+  / `ev-chart-ac-vs-dc` / `ev-chart-connector-types`) — the flow
+  test queries via those. Belt-and-braces: a `.recharts-surface`
+  count assertion (≥4) once the ResizeObserver polyfill has fired so
+  the rendered SVG roots are counted on the DOM.
+- **Section-heading selector choice**: used
+  `screen.findByRole("heading", { name: "..." })` for the 6 section
+  headings because `"Stations"` alone is ambiguous (other text
+  contains the substring) — `findByRole("heading")` anchors to
+  the `<Heading>` element only.
+- **Map / table testids**: the mocked `<MapContainer>` carries
+  `data-testid="mock-map-container"`; the `<StationsTable>` carries
+  `data-testid="ev-stations-table"` (production component, T14). The
+  flow test asserts both via `findByTestId`.
+- **Prettier reformat after first GREEN**: the flow test file failed
+  `prettier --check` after first write (long-line wrapping). One
+  `npx prettier --write` pass cleared the warning; no semantic
+  changes.
+- **Gate**: `make check-frontend` exit 0 (eslint + prettier + tsc +
+  knip + vitest). Knip surfaces two pre-existing config-hints
+  (`recharts` / `react-leaflet-cluster` should be removed from
+  `ignoreDependencies`); these are knip "hints" with exit code 0
+  — not failures, and out of T17's Boundary (`knip.config.ts` is
+  not a T17 file). Logged here for follow-up.
+- **Files touched** (line counts):
+  - CREATE `frontend/src/components/Analytics/EVCharging/strings.test.ts`
+    (~165 lines, 28 byte-exact `toBe` assertions across 6 describe blocks)
+  - CREATE `frontend/src/routes/_layout/-analytics-flow.test.tsx`
+    (~360 lines, 2 it-blocks covering all 5 task-spec assertions)
+- Attempt count: 1 (RED → GREEN on first vitest run for both files;
+  one prettier-write follow-up was a mechanical reformat).

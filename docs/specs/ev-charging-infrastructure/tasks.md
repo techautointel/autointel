@@ -415,7 +415,7 @@
 
 ## T17 — Frontend: frozen-strings pin (REQ-17) + analytics-flow integration test (REQ-19)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/components/Analytics/EVCharging/strings.test.ts` (create — assert every export in `strings.ts` is the byte-exact value from spec § "Frozen UI strings")
   - `frontend/src/routes/_layout/-analytics-flow.test.tsx` (create — full mount, AI default, switch to EV, KPI / map / table / charts smoke)
