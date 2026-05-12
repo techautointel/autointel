@@ -1,0 +1,206 @@
+"""EV charging bounded-context router (T06).
+
+T06 ships the first endpoint under ``/api/v1/ev/*``:
+``GET /api/v1/ev/stations`` — paginated list of stations with the
+REQ-6 filter / bbox / pagination matrix and a 60 s Redis cache wrapper.
+T07, T08 will append the detail + stats endpoints to this same router.
+
+Contract per spec REQ-6 + design.md + tasks.md T06:
+
+- Auth: ``Depends(current_active_user)`` per ADR-0007. Anonymous → 401.
+- Filters: ``operator`` / ``municipality`` / ``county`` /
+  ``connector_type`` / ``current_type`` / ``status`` are multi-value
+  via repeated query keys (FastAPI's ``Query(default_factory=list)``
+  binds repeated keys to a ``list[str]``).
+- ``bbox`` is a comma-separated 4-tuple ``minLng,minLat,maxLng,maxLat``
+  parsed by the route.
+- ``page`` / ``page_size`` use ``Page[T]`` bounds (``page >= 1``,
+  ``page_size`` in ``[1, 100]``) — out-of-bounds input → 422.
+- Cache: wraps the service call with a 60 s Redis entry keyed by
+  ``ev:stations:<sorted-querystring>``. On hit the cached JSON blob is
+  returned without consulting the DB; on miss the service computes the
+  page, the JSON envelope is ``SETEX`` into Redis, then returned. Cache
+  failures (Redis down) degrade to a fresh DB call — never fatal.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import TYPE_CHECKING, Annotated
+from urllib.parse import urlencode
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+
+from app.core.db import get_db
+from app.core.pagination import Page
+from app.core.redis import get_redis_cache
+from app.modules.auth.deps import current_active_user
+from app.modules.ev_charging import services as ev_services
+from app.modules.ev_charging.schemas import StationsListQuery, StationSummary
+
+if TYPE_CHECKING:
+    import redis.asyncio
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.modules.auth.models import User
+
+
+logger = logging.getLogger(__name__)
+
+
+router = APIRouter(prefix="/ev", tags=["ev-charging"])
+
+
+# Redis TTL for the ``/stations`` cache entry (REQ-6: 60 s, status-derived).
+_STATIONS_CACHE_TTL = 60
+
+
+def _parse_bbox(raw: str | None) -> tuple[float, float, float, float] | None:
+    """Parse the ``bbox=minLng,minLat,maxLng,maxLat`` query parameter.
+
+    Returns ``None`` when ``raw`` is ``None`` (filter unset). On a
+    malformed value (not 4 comma-separated floats, or ``min >= max``
+    on either axis) raises ``HTTPException(422)``.
+    """
+    if raw is None:
+        return None
+    parts = raw.split(",")
+    if len(parts) != 4:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=(
+                "bbox must be 'minLng,minLat,maxLng,maxLat' (4 comma-separated floats)"
+            ),
+        )
+    try:
+        min_lng, min_lat, max_lng, max_lat = (float(p) for p in parts)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="bbox values must be numeric",
+        ) from exc
+    if min_lng > max_lng or min_lat > max_lat:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="bbox min coordinate must not exceed max",
+        )
+    return (min_lng, min_lat, max_lng, max_lat)
+
+
+def _stations_cache_key(query: StationsListQuery) -> str:
+    """Build the deterministic Redis cache key for a ``StationsListQuery``.
+
+    The key encodes a sorted, deterministic form of the query so two
+    requests with the same filters in different multi-value orderings
+    still hit the same cache entry.
+    """
+    params: list[tuple[str, str]] = []
+    for key, values in (
+        ("operator", query.operator),
+        ("municipality", query.municipality),
+        ("county", query.county),
+        ("connector_type", query.connector_type),
+        ("current_type", query.current_type),
+        ("status", query.status),
+    ):
+        for value in sorted(values):
+            params.append((key, value))
+    if query.bbox is not None:
+        params.append(("bbox", ",".join(f"{coord:g}" for coord in query.bbox)))
+    params.append(("page", str(query.page)))
+    params.append(("page_size", str(query.page_size)))
+    params.sort()
+    return f"ev:stations:{urlencode(params)}"
+
+
+async def _redis_get(redis_client: redis.asyncio.Redis | None, key: str) -> bytes | None:
+    """Best-effort Redis GET — degrade to ``None`` on any error."""
+    if redis_client is None:
+        return None
+    try:
+        return await redis_client.get(key)
+    except Exception as exc:
+        logger.warning("ev stations cache GET failed for %s: %s", key, exc)
+        return None
+
+
+async def _redis_setex(
+    redis_client: redis.asyncio.Redis | None,
+    key: str,
+    value: bytes,
+    *,
+    ttl: int,
+) -> None:
+    """Best-effort Redis SETEX — log + swallow errors."""
+    if redis_client is None:
+        return
+    try:
+        await redis_client.set(key, value, ex=ttl)
+    except Exception as exc:
+        logger.warning("ev stations cache SETEX failed for %s: %s", key, exc)
+
+
+@router.get("/stations", response_model=Page[StationSummary])
+async def list_stations(
+    operator: Annotated[list[str], Query()] = [],  # noqa: B006 — FastAPI requires the literal default
+    municipality: Annotated[list[str], Query()] = [],  # noqa: B006
+    county: Annotated[list[str], Query()] = [],  # noqa: B006
+    connector_type: Annotated[list[str], Query()] = [],  # noqa: B006
+    current_type: Annotated[list[str], Query()] = [],  # noqa: B006
+    status_: Annotated[list[str], Query(alias="status")] = [],  # noqa: B006 — ``status`` is the spec name
+    bbox: Annotated[str | None, Query()] = None,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 50,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+    redis_client: redis.asyncio.Redis = Depends(get_redis_cache),
+) -> Page[StationSummary]:
+    """REQ-6: paginated stations list with filters / bbox / pagination.
+
+    Returns a :class:`Page[StationSummary]` envelope. Multi-value
+    filters accept repeated query keys (``?operator=A&operator=B``).
+    ``bbox`` is a comma-separated ``minLng,minLat,maxLng,maxLat``
+    string. Response is cached in Redis for 60 s under
+    ``ev:stations:<sorted-querystring>``.
+    """
+    parsed_bbox = _parse_bbox(bbox)
+    query = StationsListQuery(
+        operator=operator,
+        municipality=municipality,
+        county=county,
+        connector_type=connector_type,
+        current_type=current_type,
+        status=status_,
+        bbox=parsed_bbox,
+        page=page,
+        page_size=page_size,
+    )
+
+    cache_key = _stations_cache_key(query)
+
+    # Cache-hit fast path: short-circuit BEFORE the service is invoked
+    # (REQ-6 acceptance — spy on ``ev_services.list_stations`` must
+    # observe at most one call per unique key per TTL window).
+    cached_blob = await _redis_get(redis_client, cache_key)
+    if cached_blob is not None:
+        try:
+            return Page[StationSummary].model_validate_json(cached_blob)
+        except Exception as exc:
+            # Corrupt cache entry — log + refresh; never propagate.
+            logger.warning(
+                "ev stations cache payload at %s is malformed: %s; refreshing",
+                cache_key,
+                exc,
+            )
+
+    page_payload = await ev_services.list_stations(session, query)
+    await _redis_setex(
+        redis_client,
+        cache_key,
+        page_payload.model_dump_json().encode("utf-8"),
+        ttl=_STATIONS_CACHE_TTL,
+    )
+    return page_payload
+
+
+__all__ = ["router"]

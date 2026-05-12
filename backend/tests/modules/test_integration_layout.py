@@ -153,6 +153,10 @@ def test_req3_no_module_is_mounted_under_more_than_one_prefix() -> None:
     Widened per ai-1-parts-demand-foundation T07: ``/api/v1/parts`` is a
     legitimate additional prefix for the new ``parts`` bounded context
     (REQ-7..REQ-11 catalog + demand + summary endpoints, ADR-0029 Phase 1).
+
+    Widened per ev-charging-infrastructure T06: ``/api/v1/ev`` is a
+    legitimate additional prefix for the new ``ev_charging`` bounded
+    context (REQ-6 stations list endpoint; REQ-7/REQ-8/REQ-9 follow-ups).
     """
     allowed_api_prefixes = EXPECTED_MODULE_PREFIXES | frozenset(
         {
@@ -162,6 +166,7 @@ def test_req3_no_module_is_mounted_under_more_than_one_prefix() -> None:
             "/api/v1/vehicles",
             "/api/v1/chat",
             "/api/v1/parts",
+            "/api/v1/ev",
         }
     )
     api_route_paths = [route.path for route in app.routes if isinstance(route, APIRoute)]

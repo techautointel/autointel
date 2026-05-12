@@ -73,9 +73,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import bindparam, delete, select, text, update
+from sqlalchemy import bindparam, case, delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
+from app.core.pagination import Page
 from app.modules.ev_charging.models import (
     EvConnector,
     EvIngestionRun,
@@ -87,6 +88,7 @@ from app.modules.ev_charging.parser import (
     parse_catalog_stream,
     parse_status_stream,
 )
+from app.modules.ev_charging.schemas import StationsListQuery, StationSummary
 
 if TYPE_CHECKING:
     from typing import IO
@@ -610,9 +612,188 @@ async def prune_status_snapshots(
     return int(rowcount or 0)
 
 
+# ---------------------------------------------------------------------------
+# T06 — Read API: list_stations (REQ-6)
+# ---------------------------------------------------------------------------
+
+
+def _latest_status_subquery() -> Any:
+    """Build the latest-per-connector status subquery (Postgres-specific).
+
+    Uses ``DISTINCT ON (connector_id) ... ORDER BY connector_id,
+    observed_at DESC`` so each connector's most-recent status row is
+    surfaced as one tuple. Mirrors the
+    ``vehicles.services._stream_imports_for_dashboard`` latest-row
+    idiom (``DISTINCT ON`` is the cheapest Postgres path for this
+    shape — a window function would scan + sort the whole table; a
+    LATERAL would issue N subqueries).
+
+    The returned subquery exposes three columns by label:
+    ``connector_id``, ``status``, ``observed_at``. The caller
+    LEFT-JOINs ``ev_connector`` ← ``latest_status`` so stations with
+    NO status rows still appear in the result (the LEFT JOIN
+    leaves ``status`` / ``observed_at`` NULL).
+    """
+    return (
+        select(
+            EvStatusSnapshot.connector_id.label("connector_id"),
+            EvStatusSnapshot.status.label("status"),
+            EvStatusSnapshot.observed_at.label("observed_at"),
+        )
+        .distinct(EvStatusSnapshot.connector_id)
+        .order_by(EvStatusSnapshot.connector_id, EvStatusSnapshot.observed_at.desc())
+        .subquery("latest_status")
+    )
+
+
+def _apply_station_filters(
+    stmt: Any,
+    query: StationsListQuery,
+    latest_status: Any,
+) -> Any:
+    """Apply REQ-6 filters to a station-base ``select(...)``.
+
+    The ``operator`` / ``municipality`` / ``county`` filters are
+    station-level equality predicates (multi-value via SQL ``IN``).
+    The ``connector_type`` / ``current_type`` / ``status`` filters
+    pass a station iff ANY connector matches — implemented via an
+    ``EXISTS`` subquery scoped to the same station so a station with
+    two connectors of different types is still "passing" on
+    ``connector_type=Type 2``.
+
+    ``bbox`` is the WGS84 ``minLng,minLat,maxLng,maxLat`` rectangle
+    per spec — ``latitude BETWEEN minLat AND maxLat AND longitude
+    BETWEEN minLng AND maxLng``.
+    """
+    if query.operator:
+        stmt = stmt.where(EvStation.operator_name.in_(query.operator))
+    if query.municipality:
+        stmt = stmt.where(EvStation.municipality.in_(query.municipality))
+    if query.county:
+        stmt = stmt.where(EvStation.county.in_(query.county))
+
+    if query.connector_type:
+        connector_type_exists = (
+            select(EvConnector.id)
+            .where(EvConnector.station_id == EvStation.id)
+            .where(EvConnector.connector_type.in_(query.connector_type))
+            .correlate(EvStation)
+        )
+        stmt = stmt.where(connector_type_exists.exists())
+    if query.current_type:
+        current_type_exists = (
+            select(EvConnector.id)
+            .where(EvConnector.station_id == EvStation.id)
+            .where(EvConnector.current_type.in_(query.current_type))
+            .correlate(EvStation)
+        )
+        stmt = stmt.where(current_type_exists.exists())
+    if query.status:
+        # Latest-per-connector status filter: a station passes iff ANY
+        # connector's latest status (from the DISTINCT ON subquery)
+        # matches the requested value(s). Correlate via the
+        # ``ev_connector.station_id`` FK.
+        status_exists = (
+            select(EvConnector.id)
+            .join(latest_status, latest_status.c.connector_id == EvConnector.id)
+            .where(EvConnector.station_id == EvStation.id)
+            .where(latest_status.c.status.in_(query.status))
+            .correlate(EvStation)
+        )
+        stmt = stmt.where(status_exists.exists())
+
+    if query.bbox is not None:
+        min_lng, min_lat, max_lng, max_lat = query.bbox
+        stmt = stmt.where(
+            EvStation.latitude.between(min_lat, max_lat),
+            EvStation.longitude.between(min_lng, max_lng),
+        )
+
+    return stmt
+
+
+async def list_stations(
+    session: AsyncSession,
+    query: StationsListQuery,
+) -> Page[StationSummary]:
+    """REQ-6: paginated list of stations + per-station aggregates.
+
+    Single ``select(...)`` joining ``ev_station`` ← ``ev_connector`` ←
+    latest-per-connector status (``DISTINCT ON`` subquery), grouped
+    by station id so ``connector_count`` /
+    ``available_count`` / ``latest_status_observed_at`` are computed
+    in one round-trip. Filters (operator / municipality / county /
+    connector_type / current_type / status / bbox) are applied to the
+    base ``select`` BEFORE the GROUP BY; pagination uses
+    ``LIMIT/OFFSET`` against the filtered station population.
+
+    Returns a typed :class:`Page[StationSummary]` envelope reusing
+    ``app.core.pagination.Page``. ``total`` is the count of stations
+    matching the filters (NOT the count of items on the current page).
+    """
+    latest_status = _latest_status_subquery()
+
+    # ----- Count query: same WHERE as the items select but without
+    # the JOIN/GROUP overhead. We count DISTINCT station ids so the
+    # EXISTS-based connector / status filters don't inflate the count.
+    count_base = select(func.count(EvStation.id.distinct())).select_from(EvStation)
+    count_base = _apply_station_filters(count_base, query, latest_status)
+    total = int((await session.execute(count_base)).scalar_one())
+
+    # ----- Items query.
+    available_count = func.coalesce(
+        func.sum(
+            case(
+                (latest_status.c.status == "AVAILABLE", 1),
+                else_=0,
+            )
+        ),
+        0,
+    ).label("available_count")
+    items_stmt = (
+        select(
+            EvStation.id.label("id"),
+            EvStation.site_id.label("site_id"),
+            EvStation.operator_name.label("operator_name"),
+            EvStation.address.label("address"),
+            EvStation.municipality.label("municipality"),
+            EvStation.county.label("county"),
+            EvStation.latitude.label("latitude"),
+            EvStation.longitude.label("longitude"),
+            func.count(EvConnector.id).label("connector_count"),
+            available_count,
+            func.max(latest_status.c.observed_at).label("latest_status_observed_at"),
+        )
+        .select_from(EvStation)
+        .join(EvConnector, EvConnector.station_id == EvStation.id, isouter=True)
+        .join(
+            latest_status,
+            latest_status.c.connector_id == EvConnector.id,
+            isouter=True,
+        )
+        .group_by(EvStation.id)
+        .order_by(EvStation.id)
+    )
+    items_stmt = _apply_station_filters(items_stmt, query, latest_status)
+    items_stmt = items_stmt.limit(query.page_size).offset(
+        (query.page - 1) * query.page_size
+    )
+
+    rows = (await session.execute(items_stmt)).mappings().all()
+    items = [StationSummary.model_validate(dict(row)) for row in rows]
+
+    return Page[StationSummary](
+        items=items,
+        total=total,
+        page=query.page,
+        page_size=query.page_size,
+    )
+
+
 __all__ = [
     "EvIngestionRunResult",
     "ingest_catalog",
     "ingest_status",
+    "list_stations",
     "prune_status_snapshots",
 ]

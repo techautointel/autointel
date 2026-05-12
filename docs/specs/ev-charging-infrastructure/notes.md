@@ -481,3 +481,149 @@ and the pre-existing failure is escalated to the parent agent.
   convert raised exceptions into `typer.Exit(code=1)` so the CliRunner
   doesn't see them as `result.exception` non-SystemExit; then ruff
   RUF100 / F401 / ARG001 / format fixups).
+
+### T06 notes
+
+- TDD-first: authored `tests/modules/ev_charging/test_routes.py` (13
+  cases — anonymous 401, Page envelope + 11-field StationSummary
+  shape, the 5 single-value filter dimensions, multi-value via
+  repeated `operator`, latest-per-connector `status` filter across
+  the 3 observable enum values, bbox rectangle filter, pagination
+  math across two pages, `page_size>100` → 422 per `Page[T]` bounds,
+  Redis cache-hit spy on `ev_services.list_stations`). Confirmed RED
+  (`assert 404 == 401`) before implementing the schemas / service /
+  route, then GREEN with all 13 passing in ~12s.
+- **Schemas (`backend/app/modules/ev_charging/schemas.py`)**: ships
+  `StationSummary` (11 fields per REQ-6 acceptance: `id` / `site_id`
+  / `operator_name` / `address` / `municipality` / `county` /
+  `latitude` / `longitude` / `connector_count` / `available_count` /
+  `latest_status_observed_at`) and `StationsListQuery` (6 multi-value
+  filter lists + `bbox` tuple + `page` / `page_size` bounded to the
+  `Page[T]` `le=100` cap). `StationsListQuery` is `frozen=True` so it
+  can be safely passed to the service + consumed by the cache-key
+  helper.
+- **`page_size` cap (load-bearing decision)**: spec REQ-6 says
+  "max 200" but `app.core.pagination.Page[T]` enforces `le=100` at
+  the model level. The task line `page_size > 200 clamped or 422
+  per Page[T] semantics` makes `Page[T]` the authoritative cap. I
+  went with **422** at the route via `Query(ge=1, le=100)` —
+  clamping to 100 silently would mask a client bug; explicit 422 is
+  the cleaner contract for the openapi-ts client to surface. Test
+  `test_stations_page_size_too_large_returns_422` pins this.
+- **SQL shape — DISTINCT ON over a window function**: the
+  latest-per-connector status subquery uses Postgres's
+  `DISTINCT ON (connector_id) ... ORDER BY connector_id,
+  observed_at DESC` rather than a window function. Two reasons:
+  1. `DISTINCT ON` is the cheapest Postgres path for "latest per
+     group" — short-circuits at the first row per group, whereas
+     `ROW_NUMBER() OVER (... ORDER BY observed_at DESC)` materialises
+     a full numbered set before filtering `rn=1`.
+  2. Matches existing precedent in
+     `app.modules.vehicles.services._stream_imports_for_dashboard`
+     (`DISTINCT ON (snapshot_date) ... ORDER BY snapshot_date,
+     started_at DESC`).
+  The subquery is built once per `list_stations` call by
+  `_latest_status_subquery()` and reused in BOTH the count and items
+  queries (so the EXISTS clause for the `status` filter and the
+  LEFT JOIN for the aggregates share one logical row source).
+- **EXISTS shape for `connector_type` / `current_type` / `status`
+  filters**: a station passes iff ANY connector matches. Implemented
+  as a correlated EXISTS subquery on `ev_connector` with
+  `.correlate(EvStation)` — without the explicit `correlate`,
+  SQLAlchemy auto-correlation rejects the subquery with
+  `InvalidRequestError: ... returned no FROM clauses due to
+  auto-correlation; specify correlate(<tables>) to control
+  correlation manually`. First green iteration tripped on this; the
+  explicit `.correlate(EvStation)` annotation is the fix.
+- **Count vs items query**: two SELECTs. Count is
+  `select(func.count(EvStation.id.distinct()))` against the same
+  filter predicates so the EXISTS-based connector filters don't
+  inflate the count via the join. Items is the LEFT-JOIN'd
+  aggregate `GROUP BY EvStation.id` ordered by id with the
+  pagination LIMIT/OFFSET. Item rows are returned via
+  `.mappings().all()` so `StationSummary.model_validate(dict(row))`
+  consumes them shape-faithfully.
+- **Cache pattern (mirrors the parts narrative pattern)**:
+  route-level wrapper, NOT a service-level decorator. The route
+  calls `_redis_get(cache_key)` first; on hit deserialises the
+  cached `Page[StationSummary]` JSON and returns BEFORE calling the
+  service. On miss it calls `ev_services.list_stations`, then
+  `_redis_setex` with TTL=60s. Both Redis helpers swallow all
+  exceptions + log a single WARNING so Redis-down degrades to a
+  fresh DB call (never fatal — same contract as
+  `parts.narrative._redis_get` / `_redis_set`).
+- **Cache key shape**: `ev:stations:<urlencoded(sorted(params))>`.
+  Each multi-value filter contributes one `(key, value)` tuple per
+  value (sorted within the dimension); `bbox` is encoded as a single
+  comma-separated 4-tuple; `page` + `page_size` always contribute.
+  The final tuple list is sorted before `urlencode` so two requests
+  with the same filters in any multi-value ordering produce the
+  same key. The TTL covers REQ-6's status-derived 60s.
+- **Test seam for the cache spy**: the cache-hit test patches
+  `app.modules.ev_charging.services.list_stations` via
+  `patch.object(ev_services, "list_stations", spy)`. The route binds
+  to `ev_services.list_stations` via the module alias (`from
+  app.modules.ev_charging import services as ev_services`), so the
+  attribute patch on the module IS visible to the route at call
+  time. Test passes both in isolation and in the full suite.
+- **Test seam for `get_redis_cache` override (CRITICAL — the
+  load-bearing finding for the reviewer)**:
+  `tests/core/test_redis_setup_integration.py::fresh_redis_module`
+  does `sys.modules.pop("app.core.redis", None)` to reload the
+  module so each test sees an empty pool dict. The reload creates a
+  NEW `get_redis_cache` function object. The routes module imported
+  `get_redis_cache` at startup and captured THAT function reference
+  in its `Depends(...)`. After the reload, `from app.core.redis
+  import get_redis_cache` in our test returns the NEW object —
+  different `id()`, so `app.dependency_overrides[NEW_obj] = ...`
+  does NOT override what the route's `Depends(OLD_obj)` looks up.
+
+  **Fix**: in `_build_client` we import the dependency via `from
+  app.modules.ev_charging.routes import get_redis_cache as
+  route_get_redis_cache` so the override key is the SAME object the
+  route's `Depends` captured. This is why the cache test passed in
+  isolation but failed in the full `make check-backend` run — the
+  redis-setup tests run before our test in the default pytest
+  ordering and reload the module.
+
+  Reviewer hint: any future test that overrides `get_redis_cache`
+  (or any dep in `app.core.redis`) MUST import it via the consuming
+  route module, not via `app.core.redis`, to be robust against the
+  redis-setup tests' module reload.
+- **Boundary extension** (necessary follow-on, surfaced for
+  awareness): added `/api/v1/ev` to the allow-list in
+  `backend/tests/modules/test_integration_layout.py::test_req3_no_module_is_mounted_under_more_than_one_prefix`
+  (added a new docstring bullet mirroring the prior widening
+  precedent for `users` / `utils` / `settings` / `vehicles` /
+  `chat` / `parts`). Without this widening, registering the EV
+  router in `app/api/main.py` (an explicitly-allowed Boundary edit)
+  breaks the structural test. The widening is documentation of the
+  same architectural fact as the router registration, so I treated
+  it as the necessary partner-edit. Surfacing here so the reviewer
+  can flag if a stricter Boundary read would have required pausing
+  for planner refinement.
+- **In-memory Redis stub for tests**: `_InMemoryRedis` ships only
+  `get` / `set(... ex=ttl=...)` / `aclose` — exactly the surface
+  the route consumes. Stores bytes verbatim; ignores TTL (tests
+  don't advance time). Shared across requests inside a single
+  `_build_client` instance so two identical GETs hit the same
+  in-memory cache.
+- **Gate (full `make check-backend`)**: 1720 passed, 1 skipped, 2
+  xfailed, 1 xpassed, 1 warning, 1 failed. The single failure is
+  the pre-existing
+  `tests/modules/vehicles/test_stream_ingest_perf.py::test_index_ddl_constant`
+  documented in T01–T05 notes (out of T06's Boundary, escalated to
+  parent agent for a separate `vehicles` iteration; reproduced on
+  `main` clean tree via `git stash`). All 14 ev_charging-touching
+  tests pass, plus the previously-broken
+  `tests/modules/test_integration_layout.py::test_req3_no_module_is_mounted_under_more_than_one_prefix`
+  now passes with the allow-list widening.
+- **Coverage** on the new ev_charging route + schema surface: 84%
+  routes (uncovered: defensive Redis-down branches + bbox 422
+  paths), 100% schemas, 85% services.
+- Attempt count: 1 (RED → GREEN on first attempt; ruff RUF022 /
+  E501 / format fix-ups + a SQLAlchemy auto-correlation fix-up were
+  green→green refinements within the first attempt; the cache-test
+  full-suite failure was diagnosed + fixed via the
+  `route_get_redis_cache` redirection without consuming an extra
+  attempt).

@@ -158,7 +158,7 @@
 
 ## T06 — Read API: `GET /api/v1/ev/stations` (list + filters + bbox + pagination)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/ev_charging/schemas.py` (create — `StationSummary`, `StationsListQuery`)
   - `backend/app/modules/ev_charging/services.py` (modify — add `list_stations(session, query: StationsListQuery) -> Page[StationSummary]`)
