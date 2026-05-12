@@ -21,6 +21,7 @@ from app.core.db import Base
 # Load all model modules so their tables register on Base.metadata before
 # Alembic autogenerate runs. Add new modules here as features land.
 from app.modules.auth import models as _auth_models  # noqa: F401
+from app.modules.ev_charging import models as _ev_models  # noqa: F401
 from app.modules.parts import models as _parts_models  # noqa: F401
 from app.modules.settings import models as _settings_models  # noqa: F401
 from app.modules.vehicles import models as _vehicles_models  # noqa: F401
