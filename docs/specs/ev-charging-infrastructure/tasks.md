@@ -310,7 +310,7 @@
 
 ## T13 — Frontend: stations map (REQ-12) + `markerColors` helper
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/components/Analytics/EVCharging/markerColors.ts` (create — pure aggregate-availability → token-name function)
   - `frontend/src/components/Analytics/EVCharging/markerColors.test.ts` (create)

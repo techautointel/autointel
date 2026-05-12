@@ -1182,3 +1182,114 @@ and the pre-existing failure is escalated to the parent agent.
     (placeholder shell → `useQuery` + KPI row at top; 33 LoC)
 - Attempt count: 1 (RED → GREEN on first attempt; one follow-up
   regex anchor fix; one prettier --write pass).
+
+### T13 notes
+
+- **Peer-conflict outcome — peer-warning ONLY, NOT a runtime issue**: the
+  smoke-mount of `<MarkerClusterGroup>` inside a `<MapContainer>` in
+  jsdom (very-first test in `StationsMap.test.tsx`) passes. The cluster
+  lib (`react-leaflet-cluster@4.1.3`) imports exactly 3 public symbols
+  from `@react-leaflet/core` (`extendContext`, `createElementObject`,
+  `createPathComponent`), and all 3 are exported by the installed
+  `@react-leaflet/core@2.1.0`. The cluster's declared peer-dep on
+  `@react-leaflet/core@^3.x` (and `react-leaflet@^5.x` + `react@^19.x`)
+  is therefore cosmetic — `--legacy-peer-deps` from T11 stays the
+  right install posture for now. **No re-evaluation of `react-leaflet`
+  v5 needed.** Documented per Pre-resolved decision §6 ("deviation
+  requires a `notes.md` entry" — the deviation is from the cluster's
+  peer-dep declaration, not from the spec itself).
+- **One small contract surprise**: the cluster mount throws
+  `"Map has no maxZoom specified"` when the `<MapContainer>` doesn't
+  declare `maxZoom`. Added `maxZoom={18}` on both the smoke-mount test
+  and the production `<MapContainer>` (a reasonable upper bound for
+  OpenStreetMap raster tiles; tiles render up to z19 but z18 is the
+  sane Lithuania default). Not a Boundary expansion, just an attr on
+  an existing element.
+- **TDD load-bearing flow**:
+  1. Wrote `markerColors.test.ts` (10 cases) FIRST → 10/10 green on
+     first run.
+  2. Wrote `StationsMap.test.tsx` smoke-mount FIRST → RED with
+     module-not-found, then RED with the `maxZoom` runtime throw, then
+     GREEN after the `maxZoom` fix.
+  3. Wrote the remaining 6 `StationsMap` cases (heading, card cursor,
+     marker count, marker colors, click callback, hex-literal check)
+     → 5/6 green on first run; the click test caught a double-fire
+     bug (registering both a leaflet `marker.on("click")` and a
+     native DOM `iconEl.addEventListener("click")` produced 2 calls
+     in jsdom). Dropped the native listener; leaflet's click event
+     wires from the DOM click cleanly in jsdom.
+- **Component shape — prop-injection chosen**: `StationsMap` takes
+  `stations: readonly StationSummary[]` +
+  `latestStatusesByStationId: Record<number, readonly string[]>` +
+  `onStationSelect: (id) => void`. The panel
+  (`EVChargingPanel.tsx`) owns the `useQuery(evStationsQueryOptions)`
+  and passes `data.items` through. Rationale: cleaner test surface
+  (no react-query wrapper needed for unit tests), composable with
+  future fixture-driven Storybook stories, and the panel was already
+  the natural owner of the `selectedStationId` state T16 will
+  introduce. Confirms the option flagged in the task brief.
+- **Marker render strategy — `L.divIcon` over JSX `<Marker>`**: chose
+  to render markers via a manual Leaflet effect inside a
+  `useMap()`-aware child component (`StationMarkers`). This lets each
+  marker's `divIcon` HTML embed the `data-station-id` attribute
+  directly — `react-leaflet@4`'s `<Marker>` does not expose a clean
+  `htmlContent` path without going through `icon={L.divIcon(...)}` per
+  instance anyway. Side benefits: clicking the rendered marker DOM
+  with `.click()` is a deterministic test hook; the inline-styled
+  coloured dot carries the resolved CSS-var directly in
+  `style.backgroundColor` so the per-marker color test reads it via
+  `style.backgroundColor.match(/ui-success/)`.
+- **Token resolution boundary**: `markerColors.ts` returns the Chakra
+  TOKEN NAME (`"ui.success"`, `"ui.warning"`, `"ui.error"`,
+  `"ui.text.muted"`). `StationsMap.tsx` resolves each token to a CSS
+  var via `system.token.var("colors.ui.<token>")` once at module load
+  (a 4-entry lookup table). Leaflet's marker `divIcon` HTML accepts
+  the resulting `var(--chakra-colors-ui-success, …)` string directly
+  as a `background-color` value — NO hex literals leak into the
+  render path (hex-literal regex test pinned in
+  `StationsMap.test.tsx`).
+- **`ui.text.muted` use is decorative-only** per CLAUDE.md rule (a):
+  it gates the marker dot color for the no-status / mixed-unknown
+  bucket. NOT used for any body text in the component.
+- **Knip / leaflet CSS**: `import "leaflet/dist/leaflet.css"` is at
+  the top of `StationsMap.tsx`. Knip did NOT flag this — bare-side-
+  effect imports of CSS are tolerated by the current knip config and
+  there's already a precedent in `frontend/src/main.tsx` and
+  `frontend/src/components/Regional/RegionalMap.tsx`. No knip changes
+  needed.
+- **Polyfill**: jsdom doesn't implement `ResizeObserver` but leaflet
+  probes it on the first paint. Stubbed in the test file's
+  `beforeAll` hook (4-line class) so the smoke-mount + subsequent
+  StationsMap cases all see a working ResizeObserver. Not a
+  Boundary-touching change to the global setup file — kept local.
+- **Map height**: 520px in the production card (matches the
+  `RegionalMap` 600px ballpark without dominating the panel — the KPI
+  tile row + map together fit cleanly above the table that T14 lands).
+- **EVChargingPanel wiring**: added `useQuery(evStationsQueryOptions({
+  page: 1, page_size: 100 }))` next to the existing summary query and
+  passes `data.items` through. The `latestStatusesByStationId` v1
+  signal is an empty array per station — `markerColors` collapses
+  no-status + `available_count > 0` to `ui.success` and no-status +
+  `available_count === 0` to `ui.text.muted`, which is the v1
+  two-state map. T16 will populate richer per-connector statuses once
+  it pulls the station-detail data; the contract is forward-
+  compatible.
+- **Gate**: `make check-frontend` exits 0.
+  - lint: pass (1 unused-var caught + fixed in EVChargingPanel)
+  - prettier --check: pass (after one `prettier --write` pass on the
+    4 touched files)
+  - tsc --noEmit: pass
+  - knip: pass
+  - vitest run --coverage: 112 test files / 1000 tests passed / 2
+    skipped. The 17 new T13 tests (10 markerColors + 7 StationsMap)
+    contribute 17 of those passes.
+- **Files touched** (line counts approximate, post-prettier):
+  - CREATE `frontend/src/components/Analytics/EVCharging/markerColors.ts` (~70 LoC)
+  - CREATE `frontend/src/components/Analytics/EVCharging/markerColors.test.ts` (~95 LoC)
+  - CREATE `frontend/src/components/Analytics/EVCharging/StationsMap.tsx` (~200 LoC)
+  - CREATE `frontend/src/components/Analytics/EVCharging/StationsMap.test.tsx` (~225 LoC)
+  - MODIFY `frontend/src/components/Analytics/EVCharging/EVChargingPanel.tsx`
+    (KPI-only shell → adds `useQuery(evStationsQueryOptions)` +
+    `<StationsMap>` mount; ~75 LoC)
+- Attempt count: 1 (RED → GREEN on the smoke-mount after the
+  `maxZoom` fix; one click-test double-fire fix on first iteration).
