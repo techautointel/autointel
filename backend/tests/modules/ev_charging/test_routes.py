@@ -58,6 +58,12 @@ _TEST_EMAIL = "ev-routes-user@example.com"
 _TEST_PASSWORD = "Ev-Routes-T06-Secret"
 _STATIONS_URL = "/api/v1/ev/stations"
 
+
+def _station_detail_url(station_id: int | str) -> str:
+    """Build the ``/api/v1/ev/stations/{id}`` URL for the detail route (T07)."""
+    return f"/api/v1/ev/stations/{station_id}"
+
+
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 
 
@@ -671,4 +677,258 @@ async def test_stations_cache_hit_skips_service_call(
 
         # The route consults the cache before delegating to the
         # service; second identical call must short-circuit.
+        assert spy.await_count == 1
+
+
+# ---------------------------------------------------------------------------
+# T07 — REQ-7 station detail (`GET /api/v1/ev/stations/{id}`)
+# ---------------------------------------------------------------------------
+#
+# The selectors below use the ``_stations_id`` infix so the
+# ``-k "stations_id"`` filter from the T07 Accept check matches only
+# these cases. Each test name follows the
+# ``test_stations_id_<scenario>`` pattern to stay both readable and
+# selectable.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_stations_id_anonymous_returns_401(
+    async_db_session: AsyncSession,  # noqa: ARG001 — fixture wires DB override
+    http_client: AsyncClient,
+) -> None:
+    """REQ-7 / Constraints: anonymous detail request → 401."""
+    response = await http_client.get(_station_detail_url(1))
+    assert response.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_stations_id_missing_returns_404_with_byte_exact_detail(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-7: unknown ``{id}`` → 404 with ``{"detail": "station not found"}``.
+
+    The body MUST be byte-exact per spec acceptance — the openapi-ts
+    client's error mapping relies on this.
+    """
+    await _seed_user(async_db_session)
+    await _login(http_client)
+
+    response = await http_client.get(_station_detail_url(999999))
+    assert response.status_code == 404
+    assert response.json() == {"detail": "station not found"}
+
+
+@pytest.mark.asyncio
+async def test_stations_id_shape_byte_exact_keys(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-7: response JSON shape matches the literal in the spec.
+
+    Top-level keys: ``id``, ``site_id``, ``station_id``,
+    ``operator_name``, ``operator_phone``, ``operator_url``, ``address``,
+    ``municipality``, ``county``, ``latitude``, ``longitude``,
+    ``last_updated``, ``connectors``.
+
+    Each connector carries: ``id``, ``connector_index``,
+    ``connector_type``, ``power_kw``, ``current_type``, ``voltage``,
+    ``amperage``, ``latest_status``, ``latest_status_observed_at``,
+    ``recent_history``. Each ``recent_history`` row carries: ``status``,
+    ``observed_at``.
+    """
+    await _seed_user(async_db_session)
+    ids = await _seed_three_stations(async_db_session)
+    await _seed_status_snapshots(async_db_session, ids)
+    await _login(http_client)
+
+    station_id = ids["EGI-S-101"]
+    response = await http_client.get(_station_detail_url(station_id))
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    expected_top_keys = {
+        "id",
+        "site_id",
+        "station_id",
+        "operator_name",
+        "operator_phone",
+        "operator_url",
+        "address",
+        "municipality",
+        "county",
+        "latitude",
+        "longitude",
+        "last_updated",
+        "connectors",
+    }
+    assert set(body.keys()) == expected_top_keys
+
+    assert body["id"] == station_id
+    assert body["site_id"] == "EGI-S-101"
+    assert body["station_id"] == "EGI-ST-101"
+    assert body["operator_name"] == "Ignitis ON"
+    assert body["address"] == "Konstitucijos pr. 1"
+    assert body["municipality"] == "Vilnius"
+    assert body["county"] == "Vilniaus apskritis"
+    assert body["latitude"] == 54.704954
+    assert body["longitude"] == 25.272475
+
+    # Two connectors per the fixture (c1a + c1b).
+    assert len(body["connectors"]) == 2
+    # Connectors are ordered by ``connector_index`` ascending so the
+    # frontend can render them deterministically.
+    indices = [c["connector_index"] for c in body["connectors"]]
+    assert indices == sorted(indices)
+
+    expected_connector_keys = {
+        "id",
+        "connector_index",
+        "connector_type",
+        "power_kw",
+        "current_type",
+        "voltage",
+        "amperage",
+        "latest_status",
+        "latest_status_observed_at",
+        "recent_history",
+    }
+    for connector in body["connectors"]:
+        assert set(connector.keys()) == expected_connector_keys
+        # Each recent_history row carries exactly two fields.
+        for row in connector["recent_history"]:
+            assert set(row.keys()) == {"status", "observed_at"}
+
+    # Latest status per connector is surfaced verbatim from the latest
+    # snapshot — c1a's latest is AVAILABLE; c1b's latest is OCCUPIED.
+    by_index = {c["connector_index"]: c for c in body["connectors"]}
+    assert by_index[1]["latest_status"] == "AVAILABLE"
+    assert by_index[2]["latest_status"] == "OCCUPIED"
+    # Each connector has 2 historical rows in the fixture seed.
+    assert len(by_index[1]["recent_history"]) == 2
+    assert len(by_index[2]["recent_history"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_stations_id_connector_without_status_returns_nulls(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-7: a connector with NO status rows surfaces null latest +
+    empty ``recent_history``.
+
+    Station EGI-S-103 (Tesla) has one connector and no snapshots in the
+    fixture seed — exercises the LEFT-JOIN edge.
+    """
+    await _seed_user(async_db_session)
+    ids = await _seed_three_stations(async_db_session)
+    await _seed_status_snapshots(async_db_session, ids)
+    await _login(http_client)
+
+    station_id = ids["EGI-S-103"]
+    response = await http_client.get(_station_detail_url(station_id))
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    assert len(body["connectors"]) == 1
+    connector = body["connectors"][0]
+    assert connector["latest_status"] is None
+    assert connector["latest_status_observed_at"] is None
+    assert connector["recent_history"] == []
+
+
+@pytest.mark.asyncio
+async def test_stations_id_recent_history_capped_at_20_desc(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-7: ``recent_history`` is capped at the 20 most-recent rows
+    per connector, ordered ``observed_at DESC``.
+
+    Seed station EGI-S-101's connector c1a with 25 status rows at
+    distinct observed_at offsets; assert exactly 20 rows are returned
+    and they correspond to the 20 most recent.
+    """
+    await _seed_user(async_db_session)
+    ids = await _seed_three_stations(async_db_session)
+    await _login(http_client)
+
+    # Fresh ingestion-run audit row so the FK is satisfied.
+    run = EvIngestionRun(
+        started_at=_now_utc(),
+        finished_at=_now_utc(),
+        source_url="test://recent-history-seed",
+        feed_kind="status",
+        status_rows_inserted=0,
+    )
+    async_db_session.add(run)
+    await async_db_session.flush()
+
+    base = _now_utc()
+    snapshots = [
+        EvStatusSnapshot(
+            connector_id=ids["c1a"],
+            status=f"STATUS-{i:02d}",
+            # Older rows have larger negative offsets — STATUS-24 is the
+            # MOST recent (i=24 → now); STATUS-00 is the OLDEST.
+            observed_at=base - timedelta(minutes=24 - i),
+            ingestion_run_id=run.id,
+        )
+        for i in range(25)
+    ]
+    async_db_session.add_all(snapshots)
+    await async_db_session.commit()
+
+    station_id = ids["EGI-S-101"]
+    response = await http_client.get(_station_detail_url(station_id))
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    by_index = {c["connector_index"]: c for c in body["connectors"]}
+    history = by_index[1]["recent_history"]
+
+    # Capped at 20.
+    assert len(history) == 20
+
+    # Ordered observed_at DESC.
+    observed_at_values = [row["observed_at"] for row in history]
+    assert observed_at_values == sorted(observed_at_values, reverse=True)
+
+    # The 20 rows are the MOST RECENT 20 — STATUS-05 .. STATUS-24
+    # (oldest five — STATUS-00..STATUS-04 — are dropped).
+    statuses = [row["status"] for row in history]
+    assert statuses[0] == "STATUS-24"  # most recent
+    assert statuses[-1] == "STATUS-05"  # 20th-most-recent
+    assert "STATUS-04" not in statuses
+    assert "STATUS-00" not in statuses
+
+
+@pytest.mark.asyncio
+async def test_stations_id_cache_hit_skips_service_call(
+    async_db_session: AsyncSession,
+    http_client: AsyncClient,
+) -> None:
+    """REQ-7: detail route caches the response in Redis with TTL=60s.
+
+    Two identical GETs: ``get_station`` is invoked exactly ONCE; the
+    second call returns the cached blob without re-hitting the DB.
+    Mirrors the T06 ``list_stations`` cache spy pattern.
+    """
+    await _seed_user(async_db_session)
+    ids = await _seed_three_stations(async_db_session)
+    await _login(http_client)
+
+    from app.modules.ev_charging import services as ev_services
+
+    real = ev_services.get_station
+    spy = AsyncMock(side_effect=real)
+
+    with patch.object(ev_services, "get_station", spy):
+        url = _station_detail_url(ids["EGI-S-101"])
+        r1 = await http_client.get(url)
+        assert r1.status_code == 200, r1.text
+        r2 = await http_client.get(url)
+        assert r2.status_code == 200, r2.text
+        assert r1.json() == r2.json()
         assert spy.await_count == 1

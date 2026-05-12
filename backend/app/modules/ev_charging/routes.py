@@ -1,9 +1,15 @@
-"""EV charging bounded-context router (T06).
+"""EV charging bounded-context router (T06, T07).
 
-T06 ships the first endpoint under ``/api/v1/ev/*``:
-``GET /api/v1/ev/stations`` — paginated list of stations with the
-REQ-6 filter / bbox / pagination matrix and a 60 s Redis cache wrapper.
-T07, T08 will append the detail + stats endpoints to this same router.
+T06 ships ``GET /api/v1/ev/stations`` — paginated list of stations
+with the REQ-6 filter / bbox / pagination matrix and a 60 s Redis
+cache wrapper.
+
+T07 appends ``GET /api/v1/ev/stations/{id}`` — station detail with
+connectors + ``recent_history`` (capped at 20 most-recent per
+connector) per REQ-7, 60 s Redis cache, 404 with byte-exact
+``{"detail": "station not found"}`` on unknown id.
+
+T08 will append the stats endpoints to this same router.
 
 Contract per spec REQ-6 + design.md + tasks.md T06:
 
@@ -36,7 +42,11 @@ from app.core.pagination import Page
 from app.core.redis import get_redis_cache
 from app.modules.auth.deps import current_active_user
 from app.modules.ev_charging import services as ev_services
-from app.modules.ev_charging.schemas import StationsListQuery, StationSummary
+from app.modules.ev_charging.schemas import (
+    StationDetail,
+    StationsListQuery,
+    StationSummary,
+)
 
 if TYPE_CHECKING:
     import redis.asyncio
@@ -53,6 +63,19 @@ router = APIRouter(prefix="/ev", tags=["ev-charging"])
 
 # Redis TTL for the ``/stations`` cache entry (REQ-6: 60 s, status-derived).
 _STATIONS_CACHE_TTL = 60
+
+# Redis TTL for the ``/stations/{id}`` cache entry (REQ-7: 60 s,
+# status-derived because ``recent_history`` + ``latest_status`` come
+# from ``ev_status_snapshot``).
+_STATION_DETAIL_CACHE_TTL = 60
+
+
+def _station_detail_cache_key(station_id: int) -> str:
+    """Build the deterministic Redis cache key for the detail route.
+
+    Single-field key (the path id) — no query params on this route.
+    """
+    return f"ev:stations:{station_id}"
 
 
 def _parse_bbox(raw: str | None) -> tuple[float, float, float, float] | None:
@@ -201,6 +224,56 @@ async def list_stations(
         ttl=_STATIONS_CACHE_TTL,
     )
     return page_payload
+
+
+@router.get(
+    "/stations/{station_id}",
+    response_model=StationDetail,
+    responses={404: {"description": "station not found"}},
+)
+async def get_station(
+    station_id: int,
+    user: User = Depends(current_active_user),  # noqa: ARG001 — auth gate
+    session: AsyncSession = Depends(get_db),
+    redis_client: redis.asyncio.Redis = Depends(get_redis_cache),
+) -> StationDetail:
+    """REQ-7: one station with connectors + recent_history (≤20).
+
+    Returns :class:`StationDetail` on success. Unknown id raises
+    ``HTTPException(404, "station not found")`` so the body matches
+    the spec acceptance literal ``{"detail": "station not found"}``
+    byte-exact. Response is cached in Redis for 60 s under
+    ``ev:stations:<id>``; cache failures (Redis down) degrade to a
+    fresh DB call — never fatal, same contract as the list route.
+    """
+    cache_key = _station_detail_cache_key(station_id)
+
+    cached_blob = await _redis_get(redis_client, cache_key)
+    if cached_blob is not None:
+        try:
+            return StationDetail.model_validate_json(cached_blob)
+        except Exception as exc:
+            # Corrupt cache entry — log + refresh; never propagate.
+            logger.warning(
+                "ev station detail cache payload at %s is malformed: %s; refreshing",
+                cache_key,
+                exc,
+            )
+
+    detail = await ev_services.get_station(session, station_id)
+    if detail is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="station not found",
+        )
+
+    await _redis_setex(
+        redis_client,
+        cache_key,
+        detail.model_dump_json().encode("utf-8"),
+        ttl=_STATION_DETAIL_CACHE_TTL,
+    )
+    return detail
 
 
 __all__ = ["router"]

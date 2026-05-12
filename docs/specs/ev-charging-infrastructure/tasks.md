@@ -186,7 +186,7 @@
 
 ## T07 — Read API: `GET /api/v1/ev/stations/{id}` (detail + recent_history)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/ev_charging/schemas.py` (modify — add `StationDetail`, `ConnectorDetail`, `RecentStatusItem`)
   - `backend/app/modules/ev_charging/services.py` (modify — add `get_station(session, station_id) -> StationDetail | None`)

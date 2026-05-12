@@ -88,7 +88,13 @@ from app.modules.ev_charging.parser import (
     parse_catalog_stream,
     parse_status_stream,
 )
-from app.modules.ev_charging.schemas import StationsListQuery, StationSummary
+from app.modules.ev_charging.schemas import (
+    ConnectorDetail,
+    RecentStatusItem,
+    StationDetail,
+    StationsListQuery,
+    StationSummary,
+)
 
 if TYPE_CHECKING:
     from typing import IO
@@ -790,8 +796,177 @@ async def list_stations(
     )
 
 
+# ---------------------------------------------------------------------------
+# T07 — Read API: get_station (REQ-7)
+# ---------------------------------------------------------------------------
+
+
+# Cap for the ``recent_history`` list per connector (REQ-7 acceptance).
+_RECENT_HISTORY_CAP = 20
+
+
+async def get_station(
+    session: AsyncSession,
+    station_id: int,
+) -> StationDetail | None:
+    """REQ-7: return one station with its connectors + recent_history.
+
+    Two SQL round-trips per call (the route's spy-based SQL-count
+    test budget allows ≤2 — the planner's design.md task line
+    explicitly accepts either a LATERAL or a window-limited join
+    approach):
+
+    1. **Station + connectors + latest status**. One SELECT joining
+       ``ev_station`` ← ``ev_connector`` ← latest-per-connector status
+       (via the existing ``_latest_status_subquery`` ``DISTINCT ON``
+       helper). LEFT OUTER joins so connectors / status rows that
+       don't exist still surface NULL columns.
+
+    2. **Recent history (≤20 per connector)**. One SELECT against
+       ``ev_status_snapshot`` with a ``ROW_NUMBER() OVER (PARTITION BY
+       connector_id ORDER BY observed_at DESC)`` window restricted to
+       ``rn <= 20`` and the connectors belonging to this station. The
+       rows are then grouped into per-connector lists in Python.
+
+    Returns ``None`` when no ``ev_station`` row matches; the route
+    converts that to a 404 with the byte-exact spec detail.
+    """
+    latest_status = _latest_status_subquery()
+
+    # --- Query 1: station + per-connector aggregates.
+    stmt = (
+        select(
+            EvStation.id.label("station_id"),
+            EvStation.site_id.label("site_id"),
+            EvStation.station_id.label("station_natural_id"),
+            EvStation.operator_name.label("operator_name"),
+            EvStation.operator_phone.label("operator_phone"),
+            EvStation.operator_url.label("operator_url"),
+            EvStation.address.label("address"),
+            EvStation.municipality.label("municipality"),
+            EvStation.county.label("county"),
+            EvStation.latitude.label("latitude"),
+            EvStation.longitude.label("longitude"),
+            EvStation.last_updated.label("last_updated"),
+            EvConnector.id.label("connector_id"),
+            EvConnector.connector_index.label("connector_index"),
+            EvConnector.connector_type.label("connector_type"),
+            EvConnector.power_kw.label("power_kw"),
+            EvConnector.current_type.label("current_type"),
+            EvConnector.voltage.label("voltage"),
+            EvConnector.amperage.label("amperage"),
+            latest_status.c.status.label("latest_status"),
+            latest_status.c.observed_at.label("latest_status_observed_at"),
+        )
+        .select_from(EvStation)
+        .join(EvConnector, EvConnector.station_id == EvStation.id, isouter=True)
+        .join(
+            latest_status,
+            latest_status.c.connector_id == EvConnector.id,
+            isouter=True,
+        )
+        .where(EvStation.id == station_id)
+        .order_by(EvConnector.connector_index.asc().nulls_last())
+    )
+    rows = (await session.execute(stmt)).mappings().all()
+
+    if not rows:
+        return None
+
+    # The station identity is repeated across every row (single station,
+    # one row per connector). Pull it from the first row.
+    head = rows[0]
+
+    # Walk the rows, building each connector's payload. A station with
+    # zero connectors yields one row with NULL connector columns — skip
+    # the connector entry but keep the station header.
+    connectors_by_id: dict[int, ConnectorDetail] = {}
+    connector_order: list[int] = []
+    for row in rows:
+        connector_id = row["connector_id"]
+        if connector_id is None:
+            # Station has no connectors at all (single row, NULLs on
+            # every connector column). Nothing to append.
+            continue
+        if connector_id in connectors_by_id:
+            # Defensive — should not happen given the WHERE clause +
+            # LEFT JOIN, but keeps the Python side robust.
+            continue
+        # Pydantic v2 coerces Decimal -> float on serialisation; the
+        # column-level Decimal type is preserved on the ORM model.
+        power_kw_raw = row["power_kw"]
+        power_kw = float(power_kw_raw) if power_kw_raw is not None else None
+        connectors_by_id[connector_id] = ConnectorDetail(
+            id=connector_id,
+            connector_index=row["connector_index"],
+            connector_type=row["connector_type"],
+            power_kw=power_kw,
+            current_type=row["current_type"],
+            voltage=row["voltage"],
+            amperage=row["amperage"],
+            latest_status=row["latest_status"],
+            latest_status_observed_at=row["latest_status_observed_at"],
+            recent_history=[],
+        )
+        connector_order.append(connector_id)
+
+    # --- Query 2: recent_history (window-limited to <= 20 per connector).
+    # Only run when there is at least one connector; otherwise the IN-list
+    # would be empty and the SELECT useless.
+    if connector_order:
+        rn = (
+            func.row_number()
+            .over(
+                partition_by=EvStatusSnapshot.connector_id,
+                order_by=EvStatusSnapshot.observed_at.desc(),
+            )
+            .label("rn")
+        )
+        history_subq = (
+            select(
+                EvStatusSnapshot.connector_id.label("connector_id"),
+                EvStatusSnapshot.status.label("status"),
+                EvStatusSnapshot.observed_at.label("observed_at"),
+                rn,
+            )
+            .where(EvStatusSnapshot.connector_id.in_(connector_order))
+            .subquery("recent_history_ranked")
+        )
+        history_stmt = (
+            select(
+                history_subq.c.connector_id,
+                history_subq.c.status,
+                history_subq.c.observed_at,
+            )
+            .where(history_subq.c.rn <= _RECENT_HISTORY_CAP)
+            .order_by(history_subq.c.connector_id, history_subq.c.observed_at.desc())
+        )
+        history_rows = (await session.execute(history_stmt)).all()
+        for connector_id, status_value, observed_at in history_rows:
+            connectors_by_id[connector_id].recent_history.append(
+                RecentStatusItem(status=status_value, observed_at=observed_at)
+            )
+
+    return StationDetail(
+        id=head["station_id"],
+        site_id=head["site_id"],
+        station_id=head["station_natural_id"],
+        operator_name=head["operator_name"],
+        operator_phone=head["operator_phone"],
+        operator_url=head["operator_url"],
+        address=head["address"],
+        municipality=head["municipality"],
+        county=head["county"],
+        latitude=head["latitude"],
+        longitude=head["longitude"],
+        last_updated=head["last_updated"],
+        connectors=[connectors_by_id[cid] for cid in connector_order],
+    )
+
+
 __all__ = [
     "EvIngestionRunResult",
+    "get_station",
     "ingest_catalog",
     "ingest_status",
     "list_stations",

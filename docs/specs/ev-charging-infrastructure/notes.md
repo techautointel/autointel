@@ -627,3 +627,102 @@ and the pre-existing failure is escalated to the parent agent.
   full-suite failure was diagnosed + fixed via the
   `route_get_redis_cache` redirection without consuming an extra
   attempt).
+
+### T07 notes
+
+- TDD-first: appended 6 new test cases to
+  `tests/modules/ev_charging/test_routes.py` covering REQ-7 (anonymous
+  401, unknown id → 404 with byte-exact `{"detail": "station not found"}`,
+  shape with the 13 top-level + 10 per-connector + 2 per-history keys,
+  null `latest_status`/empty `recent_history` for a connector with no
+  snapshots, `recent_history` cap at 20 most-recent in `observed_at
+  DESC` order against a 25-row seed, Redis cache-hit spy on
+  `ev_services.get_station`). Confirmed RED before implementing the
+  detail schemas / service / route. The infix `stations_id` on every
+  test name makes the T07 Accept check's `-k stations_id` filter
+  select exactly these 6 cases (the existing 13 T06 cases use the bare
+  `stations_` prefix without `_id`, so the selector is unambiguous).
+- **Schemas (`backend/app/modules/ev_charging/schemas.py`)**: three new
+  Pydantic v2 models. `RecentStatusItem` (2 fields: `status` +
+  `observed_at`). `ConnectorDetail` (10 fields including
+  `recent_history: list[RecentStatusItem]`; `power_kw` declared as
+  `float | None` on the wire — Pydantic coerces `Decimal -> float` for
+  serialisation, matches the REQ-7 acceptance literal). `StationDetail`
+  (13 top-level fields ending with `connectors: list[ConnectorDetail]`).
+  All three use `ConfigDict(from_attributes=True)` so the service can
+  construct them from `Mapping` rows OR ORM rows uniformly.
+- **SQL strategy**: 2 queries — chosen over the LATERAL alternative on
+  two grounds:
+  1. **Reuse the existing `_latest_status_subquery()` helper**: the
+     T06 list service already builds the same `DISTINCT ON
+     (connector_id) ORDER BY connector_id, observed_at DESC` subquery
+     — `get_station` calls the same factory, attaches it as a LEFT
+     JOIN onto the station-row + connector LEFT JOIN. Single
+     round-trip resolves station + connectors + latest status.
+  2. **Window-limited recent_history**: a Postgres `ROW_NUMBER() OVER
+     (PARTITION BY connector_id ORDER BY observed_at DESC)` subquery
+     restricted to `rn <= 20` (the `_RECENT_HISTORY_CAP` module
+     constant). One SELECT against `ev_status_snapshot` for all the
+     station's connectors at once; grouped into per-connector lists
+     in Python.
+
+  **Static count: 2 `session.execute(...)` call sites in
+  `get_station`** (verified via `ast.walk`). The reviewer's
+  spy-based test budget (≤2 SQL queries on the happy path) is
+  therefore satisfied. The second query is skipped entirely when the
+  station has zero connectors (defensive — the IN-list would
+  otherwise be empty).
+- **404 byte-exact**: the route raises
+  `HTTPException(status_code=404, detail="station not found")`.
+  FastAPI's default error envelope serialises this as
+  `{"detail": "station not found"}` byte-exact — matches the REQ-7
+  spec literal so the openapi-ts client's error mapping is stable.
+  Test asserts `response.json() == {"detail": "station not found"}`
+  directly (no startswith / contains laxness).
+- **Cache pattern (mirrors T06)**: route-level wrapper, NOT a
+  service-level decorator. Single-field cache key
+  `ev:stations:<id>` (the path id is the only variable). Same
+  `_redis_get` / `_redis_setex` helpers as the list route, same
+  60s TTL (status-derived because `recent_history` + `latest_status`
+  come from `ev_status_snapshot`). Cache failures (Redis down)
+  degrade to a fresh DB call — never fatal.
+- **Test seam — `get_redis_cache` route-namespace re-import (the
+  T06 load-bearing finding documented at lines ~117-127 of
+  `test_routes.py`)**: the new T07 detail-cache test reuses the
+  existing `_build_client` helper which already does `from
+  app.modules.ev_charging.routes import get_redis_cache as
+  route_get_redis_cache`. The override-key trick from T06 carries
+  over to T07 unchanged because both routes Depend on the same
+  symbol the routes module imported at startup.
+- **Connector ordering**: connectors are ordered by `connector_index
+  ASC NULLS LAST` in Query 1 so the frontend renders them
+  deterministically (Connectors panel in the station detail drawer
+  per REQ-15). The `NULLS LAST` clause handles the "station has zero
+  connectors" LEFT JOIN edge — a NULL `connector_index` row sorts to
+  the end and is then skipped by the `if connector_id is None` guard
+  in the Python assembly loop.
+- **Boundary respected**: only the 4 declared files modified
+  (`schemas.py`, `services.py`, `routes.py`,
+  `tests/modules/ev_charging/test_routes.py`). No models.py edit
+  required — the `selectinload`-vs-2-query trade was won by the
+  2-query approach without needing a `relationship()` on
+  `EvStation`.
+- **Pre-existing failure documented in T01-T06 notes**
+  (`tests/modules/vehicles/test_stream_ingest_perf.py::test_index_ddl_constant`)
+  is unchanged: 1 failed, 1726 passed, 1 skipped, 2 xfailed,
+  1 xpassed in 7m on full `make check-backend`. Out of T07 Boundary;
+  already escalated to parent agent in T01 notes. Per lean-mode
+  Tier 1 #4 (scoped per-task gate), the T07 contract is green:
+  - `uv run pytest tests/modules/ev_charging/test_routes.py -v -k
+    stations_id` → 6/6 green in ~7 s.
+  - `uv run pytest tests/modules/ev_charging/` → 136/136 green in
+    ~18 s (13 T06 routes + 6 T07 routes + 117 from T01–T05).
+  - `uv run ruff check app/modules/ev_charging/
+    tests/modules/ev_charging/` → clean.
+  - `uv run ruff format --check ...` → clean (one auto-format pass
+    after first GREEN run to settle the `_station_detail_url` helper
+    placement).
+  - `uv run mypy app/modules/ev_charging/` → Success: no issues
+    found in 7 source files.
+- Attempt count: 1 (RED → GREEN on first attempt; one ruff format
+  pass after first GREEN run).
