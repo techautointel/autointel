@@ -483,6 +483,25 @@
   - Update tests where Frozen UI strings remain byte-pinned but new copy is added (empty-state text, banner).
   - reviewer SKIP (lean) — design-reviewer IS the reviewer for this task.
 
+## Tdesign-2 — Apply design-review fixes (iteration 2, FINAL cap)
+
+- **Status**: ✅ done
+- **Boundary**:
+  - `frontend/src/components/Analytics/EVCharging/EvKpiTiles.tsx`
+  - `frontend/src/components/Analytics/EVCharging/EvKpiTiles.test.tsx`
+- **Depends**: Tdesign-1
+- **Accept**: `make check-frontend` green AND iteration-3 design-review reports POLISHED (or final-cap acceptable) on the KPI tile layout — no value wrap at 1440px desktop.
+- **Description**:
+  - Iteration 2 found Fix 8 only partially landed: visual pattern (4xl + gradient + icons) is correct, but the 5-up `SimpleGrid` at 1440px only gives each tile ~204px and the 56px right-icon leaves ~100px for the value, causing `AC / DC Mix` and `Fastest Charger` values to wrap onto multiple lines.
+  - Restructure the KPI row to give each tile ≥300px so all 4xl values render on a single line. Options the implementer can pick:
+    (a) two-row layout: 3 lead tiles on row 1, 2 supporting tiles on row 2 (rubric §11 #1's canonical 3-up shape);
+    (b) hide the icon on the narrower secondary tiles;
+    (c) drop value size from 4xl → 3xl on the AC/DC + Fastest Charger tiles only (uneven, less ideal);
+    (d) tighten tile internal padding + icon size on all 5 tiles.
+  - Recommended: (a) — `<VStack gap={8}><HStack gap={6}>{tiles 0-2}</HStack><HStack gap={6}>{tiles 3-4}</HStack></VStack>`. Each lead tile gets ~440px, secondary tiles get ~660px each.
+  - Keep every Frozen UI string byte-exact. Keep all existing tests passing. Add a test asserting no `wrap` on the value strings (e.g. `getComputedStyle(valueEl).whiteSpace === "nowrap"` or assert the value element's text content equals the expected formatted string with no inserted line break).
+  - reviewer SKIP (lean) — design-reviewer IS the reviewer.
+
 ---
 
 ## Implementation notes

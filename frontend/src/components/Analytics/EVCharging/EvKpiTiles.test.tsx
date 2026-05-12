@@ -256,6 +256,69 @@ describe("EvKpiTiles", () => {
     expect(src).toMatch(/linear-gradient\(/)
   })
 
+  // --- Tdesign-2 — 3+2 stacked layout (no-wrap value regression) ---------
+
+  it("each KPI value Text declares whiteSpace='nowrap' inline (no value wrap)", () => {
+    // Use the long-string fixture that previously wrapped onto 2-3 lines
+    // at the 5-up layout: `AC 1,234 / DC 567` and `350 kW`.
+    const wrapProneFixture: EvStatsSummary = {
+      ...fixture,
+      ac_count: 1234,
+      dc_count: 567,
+      fastest_charger_kw: 350,
+    }
+    renderWithProviders(<EvKpiTiles data={wrapProneFixture} />)
+
+    // For each tile, the value element carries inline whiteSpace: nowrap so
+    // long formatted strings render on a single line regardless of tile
+    // width. Asserting via `style.whiteSpace` (jsdom honours inline styles).
+    const tileValueExpectations: Array<[string, string]> = [
+      ["ev-kpi-tile-total-stations", "1,234"],
+      ["ev-kpi-tile-total-connectors", "5,678"],
+      ["ev-kpi-tile-available-now", "12.5%"],
+      ["ev-kpi-tile-ac-dc-mix", "AC 1,234 / DC 567"],
+      ["ev-kpi-tile-fastest-charger", "350 kW"],
+    ]
+
+    for (const [tileId, expectedText] of tileValueExpectations) {
+      const tile = screen.getByTestId(tileId)
+      const valueEl = Array.from(tile.querySelectorAll("*")).find(
+        (el) => el.textContent === expectedText,
+      ) as HTMLElement | undefined
+      expect(valueEl, `value element for ${tileId} expected text ${expectedText}`).toBeDefined()
+      expect(valueEl!.style.whiteSpace).toBe("nowrap")
+      // The textContent must be byte-exact — no inserted whitespace, no
+      // line break, no stray characters from a wrap helper.
+      expect(valueEl!.textContent).toBe(expectedText)
+    }
+  })
+
+  it("renders the 3-up lead row + 2-up secondary row layout (Tdesign-2)", () => {
+    renderWithProviders(<EvKpiTiles data={fixture} />)
+
+    // Row 1 (lead, 3 tiles): Total Stations, Total Connectors, Available Now.
+    // Row 2 (secondary, 2 tiles): AC / DC Mix, Fastest Charger.
+    const leadRow = screen.getByTestId("ev-kpi-row-lead")
+    const secondaryRow = screen.getByTestId("ev-kpi-row-secondary")
+
+    expect(leadRow).toBeInTheDocument()
+    expect(secondaryRow).toBeInTheDocument()
+
+    // Lead row contains exactly the 3 primary tiles, in spec order.
+    expect(leadRow.querySelector("[data-testid='ev-kpi-tile-total-stations']")).not.toBeNull()
+    expect(leadRow.querySelector("[data-testid='ev-kpi-tile-total-connectors']")).not.toBeNull()
+    expect(leadRow.querySelector("[data-testid='ev-kpi-tile-available-now']")).not.toBeNull()
+    expect(leadRow.querySelector("[data-testid='ev-kpi-tile-ac-dc-mix']")).toBeNull()
+    expect(leadRow.querySelector("[data-testid='ev-kpi-tile-fastest-charger']")).toBeNull()
+
+    // Secondary row contains exactly the 2 supporting tiles.
+    expect(secondaryRow.querySelector("[data-testid='ev-kpi-tile-ac-dc-mix']")).not.toBeNull()
+    expect(secondaryRow.querySelector("[data-testid='ev-kpi-tile-fastest-charger']")).not.toBeNull()
+    expect(secondaryRow.querySelector("[data-testid='ev-kpi-tile-total-stations']")).toBeNull()
+    expect(secondaryRow.querySelector("[data-testid='ev-kpi-tile-total-connectors']")).toBeNull()
+    expect(secondaryRow.querySelector("[data-testid='ev-kpi-tile-available-now']")).toBeNull()
+  })
+
   // Bind the bare-import linter — render() is exported for vitest-typing
   // smoke imports to keep knip from flagging.
   it("imports render", () => {

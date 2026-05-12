@@ -2037,3 +2037,48 @@ edits to `strings.ts`.)
   the flow test continues to mount the stubbed Leaflet API unchanged.
   This keeps the per-task commit narrowly scoped.
 
+### Tdesign-2 notes
+
+- Attempt count: 1 (RED → GREEN in one pass).
+- Single remaining iteration-2 design-review finding (KPI tile value wrap
+  at 1440px) addressed via the recommended option (a): split the 5-up
+  HStack into a 3-up lead row + 2-up secondary row inside an outer
+  VStack. Frozen UI strings unchanged; tile order across the two rows
+  matches the natural information hierarchy
+  (lead: `Total Stations`, `Total Connectors`, `Available Now`;
+  secondary: `AC / DC Mix`, `Fastest Charger`).
+- Belt-and-braces: added `whiteSpace: "nowrap"` to the shared
+  `TABULAR_NUMS_STYLE` inline-style constant applied to every KPI value
+  Text. Even if a future layout tweak shrinks per-tile width, the value
+  string will not wrap.
+- Layout sizing math @ 1440px desktop (sidebar ~220px, container ~1180px):
+  lead row = (1180 - 2×24) / 3 ≈ 377px per tile; secondary row =
+  (1180 - 24) / 2 ≈ 578px per tile. Both well over the ~300px the
+  design-reviewer flagged as the wrap-free threshold for the longest
+  4xl-bold strings (`AC 1,234 / DC 567` ≈ 280px; `350 kW` ≈ 110px).
+
+#### Tests added
+
+- `each KPI value Text declares whiteSpace='nowrap' inline (no value wrap)` —
+  uses a wrap-prone fixture (`ac_count=1234`, `dc_count=567`,
+  `fastest_charger_kw=350`) and asserts every tile's value element
+  carries `style.whiteSpace === "nowrap"` AND its `textContent` is
+  byte-exact (no inserted whitespace, no newline).
+- `renders the 3-up lead row + 2-up secondary row layout (Tdesign-2)` —
+  asserts the two row containers (`ev-kpi-row-lead`,
+  `ev-kpi-row-secondary`) exist and that the correct subset of tile
+  testids is scoped under each.
+
+#### Final gate
+
+- `make check-frontend`: PASS (exit 0). 121 files / 1106 passed / 2
+  skipped.
+- `cd frontend && npx vitest run src/components/Analytics/EVCharging/EvKpiTiles.test.tsx`:
+  PASS — 17 / 17 (15 prior + 2 new).
+
+#### Boundary
+
+- Touched only the two declared files:
+  `frontend/src/components/Analytics/EVCharging/EvKpiTiles.tsx` and
+  `frontend/src/components/Analytics/EVCharging/EvKpiTiles.test.tsx`.
+

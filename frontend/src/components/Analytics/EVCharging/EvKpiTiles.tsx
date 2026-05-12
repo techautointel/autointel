@@ -1,8 +1,7 @@
 // T12: 5-tile KPI row for the EV Charging dashboard (REQ-11 acceptance).
 //
 // The KPI row is the only multi-column layout permitted by ADR-0027 in the
-// EV panel (KPI exemption). 5 tiles fit horizontally at desktop width so
-// we use an `<HStack>` rather than `SimpleGrid` per the task spec.
+// EV panel (KPI exemption).
 //
 // Frozen labels (REQ-11 + spec § "Frozen UI strings"):
 //   Total Stations · Total Connectors · Available Now · AC / DC Mix · Fastest Charger
@@ -31,6 +30,17 @@
 //     (Total Stations → FiZap, Total Connectors → FiBatteryCharging,
 //     Available Now → FiCheckCircle, AC / DC Mix → FiActivity,
 //     Fastest Charger → FiTrendingUp)
+//
+// Tdesign-2 — 3+2 stacked layout (no-wrap regression fix).
+// Iteration-2 design-review found that the 5-up `<HStack>` at 1440px gives
+// each tile ~204px and after the 56px icon + padding leaves ~100px for the
+// 4xl value, causing `AC 1,234 / DC 567` and `350 kW` to wrap onto 2-3
+// lines. We split the row into a 3-up lead row (`Total Stations`,
+// `Total Connectors`, `Available Now`) and a 2-up secondary row
+// (`AC / DC Mix`, `Fastest Charger`). Each lead tile now gets ~440px and
+// each secondary tile ~660px — every 4xl value fits on a single line. We
+// also belt-and-braces every value Text with `whiteSpace: "nowrap"`
+// inline so future layout changes cannot regress the wrap.
 
 import { Box, Card, HStack, Text, VStack } from "@chakra-ui/react"
 import { FiActivity, FiBatteryCharging, FiCheckCircle, FiTrendingUp, FiZap } from "react-icons/fi"
@@ -51,7 +61,10 @@ const percentFormatter = new Intl.NumberFormat("en-US", {
   maximumFractionDigits: 1,
 })
 
-const TABULAR_NUMS_STYLE = { fontVariantNumeric: "tabular-nums" as const }
+const TABULAR_NUMS_STYLE = {
+  fontVariantNumeric: "tabular-nums" as const,
+  whiteSpace: "nowrap" as const,
+}
 
 // Per-tile horizontal gradient — endpoints from Chakra's stock palette so
 // the labels (promoted to `ui.text.primary`) keep AA contrast on the
@@ -115,74 +128,82 @@ export function EvKpiTiles({ data }: EvKpiTilesProps) {
       : `${integerFormatter.format(data.fastest_charger_kw)} kW`
 
   return (
-    <HStack gap={4} align="stretch">
-      <KpiTile
-        label={KPI_LABEL_TOTAL_STATIONS}
-        testId="ev-kpi-tile-total-stations"
-        gradient={GRADIENT_BLUE}
-        iconColor="ui.primary"
-        icon={<FiZap size={56} aria-hidden data-testid="ev-kpi-icon-total-stations" />}
-      >
-        <Text fontSize="4xl" fontWeight="bold" color="ui.text.primary" style={TABULAR_NUMS_STYLE}>
-          {integerFormatter.format(data.station_count)}
-        </Text>
-      </KpiTile>
-
-      <KpiTile
-        label={KPI_LABEL_TOTAL_CONNECTORS}
-        testId="ev-kpi-tile-total-connectors"
-        gradient={GRADIENT_ORANGE}
-        iconColor="ui.warning"
-        icon={
-          <FiBatteryCharging size={56} aria-hidden data-testid="ev-kpi-icon-total-connectors" />
-        }
-      >
-        <Text fontSize="4xl" fontWeight="bold" color="ui.text.primary" style={TABULAR_NUMS_STYLE}>
-          {integerFormatter.format(data.connector_count)}
-        </Text>
-      </KpiTile>
-
-      <KpiTile
-        label={KPI_LABEL_AVAILABLE_NOW}
-        testId="ev-kpi-tile-available-now"
-        gradient={GRADIENT_CYAN}
-        iconColor="ui.success"
-        icon={<FiCheckCircle size={56} aria-hidden data-testid="ev-kpi-icon-available-now" />}
-      >
-        <Text fontSize="4xl" fontWeight="bold" color="ui.text.primary" style={TABULAR_NUMS_STYLE}>
-          {`${percentFormatter.format(data.pct_available)}%`}
-        </Text>
-      </KpiTile>
-
-      <KpiTile
-        label={KPI_LABEL_AC_DC_MIX}
-        testId="ev-kpi-tile-ac-dc-mix"
-        gradient={GRADIENT_BLUE}
-        iconColor="ui.primary"
-        icon={<FiActivity size={56} aria-hidden data-testid="ev-kpi-icon-ac-dc-mix" />}
-      >
-        <Text
-          fontSize="4xl"
-          fontWeight="bold"
-          color="ui.text.primary"
-          style={TABULAR_NUMS_STYLE}
-          data-testid="ev-kpi-tile-ac-dc-mix-value"
+    <VStack gap={6} align="stretch">
+      {/* Lead row: 3 primary KPIs — Total Stations, Total Connectors, Available Now. */}
+      <HStack gap={6} align="stretch" data-testid="ev-kpi-row-lead">
+        <KpiTile
+          label={KPI_LABEL_TOTAL_STATIONS}
+          testId="ev-kpi-tile-total-stations"
+          gradient={GRADIENT_BLUE}
+          iconColor="ui.primary"
+          icon={<FiZap size={56} aria-hidden data-testid="ev-kpi-icon-total-stations" />}
         >
-          {`AC ${integerFormatter.format(data.ac_count)} / DC ${integerFormatter.format(data.dc_count)}`}
-        </Text>
-      </KpiTile>
+          <Text fontSize="4xl" fontWeight="bold" color="ui.text.primary" style={TABULAR_NUMS_STYLE}>
+            {integerFormatter.format(data.station_count)}
+          </Text>
+        </KpiTile>
 
-      <KpiTile
-        label={KPI_LABEL_FASTEST_CHARGER}
-        testId="ev-kpi-tile-fastest-charger"
-        gradient={GRADIENT_ORANGE}
-        iconColor="ui.warning"
-        icon={<FiTrendingUp size={56} aria-hidden data-testid="ev-kpi-icon-fastest-charger" />}
-      >
-        <Text fontSize="4xl" fontWeight="bold" color="ui.text.primary" style={TABULAR_NUMS_STYLE}>
-          {fastestChargerText}
-        </Text>
-      </KpiTile>
-    </HStack>
+        <KpiTile
+          label={KPI_LABEL_TOTAL_CONNECTORS}
+          testId="ev-kpi-tile-total-connectors"
+          gradient={GRADIENT_ORANGE}
+          iconColor="ui.warning"
+          icon={
+            <FiBatteryCharging size={56} aria-hidden data-testid="ev-kpi-icon-total-connectors" />
+          }
+        >
+          <Text fontSize="4xl" fontWeight="bold" color="ui.text.primary" style={TABULAR_NUMS_STYLE}>
+            {integerFormatter.format(data.connector_count)}
+          </Text>
+        </KpiTile>
+
+        <KpiTile
+          label={KPI_LABEL_AVAILABLE_NOW}
+          testId="ev-kpi-tile-available-now"
+          gradient={GRADIENT_CYAN}
+          iconColor="ui.success"
+          icon={<FiCheckCircle size={56} aria-hidden data-testid="ev-kpi-icon-available-now" />}
+        >
+          <Text fontSize="4xl" fontWeight="bold" color="ui.text.primary" style={TABULAR_NUMS_STYLE}>
+            {`${percentFormatter.format(data.pct_available)}%`}
+          </Text>
+        </KpiTile>
+      </HStack>
+
+      {/* Secondary row: 2 supporting KPIs — AC / DC Mix, Fastest Charger.
+          Wider per-tile budget (~660px @ 1440px desktop) so the longer
+          formatted strings render on a single line. */}
+      <HStack gap={6} align="stretch" data-testid="ev-kpi-row-secondary">
+        <KpiTile
+          label={KPI_LABEL_AC_DC_MIX}
+          testId="ev-kpi-tile-ac-dc-mix"
+          gradient={GRADIENT_BLUE}
+          iconColor="ui.primary"
+          icon={<FiActivity size={56} aria-hidden data-testid="ev-kpi-icon-ac-dc-mix" />}
+        >
+          <Text
+            fontSize="4xl"
+            fontWeight="bold"
+            color="ui.text.primary"
+            style={TABULAR_NUMS_STYLE}
+            data-testid="ev-kpi-tile-ac-dc-mix-value"
+          >
+            {`AC ${integerFormatter.format(data.ac_count)} / DC ${integerFormatter.format(data.dc_count)}`}
+          </Text>
+        </KpiTile>
+
+        <KpiTile
+          label={KPI_LABEL_FASTEST_CHARGER}
+          testId="ev-kpi-tile-fastest-charger"
+          gradient={GRADIENT_ORANGE}
+          iconColor="ui.warning"
+          icon={<FiTrendingUp size={56} aria-hidden data-testid="ev-kpi-icon-fastest-charger" />}
+        >
+          <Text fontSize="4xl" fontWeight="bold" color="ui.text.primary" style={TABULAR_NUMS_STYLE}>
+            {fastestChargerText}
+          </Text>
+        </KpiTile>
+      </HStack>
+    </VStack>
   )
 }
