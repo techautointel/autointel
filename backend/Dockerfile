@@ -5,7 +5,7 @@
 # Stage 1: Frontend build (Vite → /frontend/dist).
 FROM node:20-slim AS frontend-builder
 WORKDIR /frontend
-COPY frontend/package*.json ./
+COPY frontend/package*.json frontend/.npmrc ./
 RUN npm ci --no-audit --no-fund
 COPY frontend/ ./
 RUN npm run build
