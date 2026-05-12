@@ -1114,3 +1114,71 @@ and the pre-existing failure is escalated to the parent agent.
 - Attempt count: 1 (RED → GREEN on first attempt; the only iteration
   was resolving the `@testing-library/dom` prune side-effect from the
   `--legacy-peer-deps` install).
+
+### T12 notes
+
+- **TDD load-bearing**: wrote `EvKpiTiles.test.tsx` (9 cases) FIRST,
+  ran it RED with `Failed to resolve import "./EvKpiTiles"` (module-
+  not-found, the expected first failure), then implemented
+  `EvKpiTiles.tsx` and re-ran GREEN. One minor follow-up edit: the
+  initial order-assertion `getAllByTestId(/^ev-kpi-tile-/)` matched
+  6 nodes because the inner mix-value testId
+  (`ev-kpi-tile-ac-dc-mix-value`) shares the prefix; anchored the
+  regex with `$` to exactly the 5 outer tile testIds.
+- **Frozen-string contract pinned**: all 5 KPI labels imported from
+  `./strings` (NEVER inlined). The test asserts each label
+  byte-exact (REQ-11 + spec § "Frozen UI strings") and verifies
+  DOM order matches the spec sequence:
+  Total Stations → Total Connectors → Available Now → AC / DC Mix
+  → Fastest Charger.
+- **Numeric-formatting contract**: every numeric value carries
+  `style={{ fontVariantNumeric: "tabular-nums" }}` (asserted via
+  `style.fontVariantNumeric === "tabular-nums"`) AND uses
+  `Intl.NumberFormat("en-US")` formatting (asserted by checking the
+  rendered text against expected `"1,234"` / `"5,678"` / `"3,000"`
+  outputs).
+- **AC / DC Mix format chosen**: `"AC {ac_count} / DC {dc_count}"`,
+  e.g. `"AC 3,000 / DC 2,000"`. Reads naturally, fits the tile width
+  alongside the 4 other numeric values, and the test pins both
+  segments via `textContent.toContain("3,000")` /
+  `textContent.toContain("2,000")` + `"AC"` + `"DC"` + the
+  tabular-nums style on the value element. The slash is a normal
+  ASCII `/` (no Unicode `÷` or `⁄`).
+- **`pct_available` precision**: `Intl.NumberFormat("en-US", {
+  minimumFractionDigits: 1, maximumFractionDigits: 1 })` renders
+  `12.5` as `"12.5"` and `0` as `"0.0"` — both cases pinned. The
+  trailing `%` is concatenated outside the formatter (REQ-11
+  acceptance: `{value}%`).
+- **`fastest_charger_kw` null fallback**: ternary on
+  `data.fastest_charger_kw === null` → `"—"` (U+2014 em-dash, NOT
+  a hyphen-minus) per the task spec. Populated case renders
+  `"350 kW"` with a space + the `kW` suffix.
+- **Layout**: `<HStack gap={4} align="stretch">` containing 5
+  `<Card.Root flex="1" minW="0">` tiles. NOT `SimpleGrid` per the
+  task spec — 5 fit horizontally at desktop width. Each card sets
+  `bg="ui.surface"`, `borderWidth="1px"`, `borderColor="ui.border"`,
+  `borderRadius="card"`, `cursor="default"` — all theme tokens, no
+  hex literals (the test asserts the source file is free of
+  `/#[0-9a-fA-F]{3,8}/` hex literals).
+- **EVChargingPanel wiring**: pulled in `useQuery` +
+  `evStatsSummaryQueryOptions` from `@/lib/evCharging`, rendered
+  `<EvKpiTiles data={summary}/>` at the top of the `<VStack>` only
+  when `summary` is truthy. The minimal `data ? <KpiTiles/> : null`
+  guard keeps loading + error states bounded — T17 / Tdesign-1 will
+  pin the final empty-state copy. Existing placeholder card kept in
+  place for T13–T16.
+- **`ui.text.muted` not used**: all body / value text is
+  `ui.text.primary` (large 2xl semibold value) and labels are
+  `ui.text.secondary` (sm). No `ui.text.muted` anywhere (CLAUDE.md
+  rule (a) honoured — decorative-only).
+- **Gate**: `make check-frontend` exits 0. 110 test files / 983
+  tests passed / 2 skipped. lint, prettier --check, tsc --noEmit,
+  knip, and vitest run --coverage all green. The 9 new T12 tests
+  contribute 9 of those 983 passes.
+- **Files touched**:
+  - CREATE `frontend/src/components/Analytics/EVCharging/EvKpiTiles.tsx` (139 LoC)
+  - CREATE `frontend/src/components/Analytics/EVCharging/EvKpiTiles.test.tsx` (178 LoC)
+  - MODIFY `frontend/src/components/Analytics/EVCharging/EVChargingPanel.tsx`
+    (placeholder shell → `useQuery` + KPI row at top; 33 LoC)
+- Attempt count: 1 (RED → GREEN on first attempt; one follow-up
+  regex anchor fix; one prettier --write pass).

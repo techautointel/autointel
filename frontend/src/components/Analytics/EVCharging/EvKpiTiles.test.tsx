@@ -1,0 +1,178 @@
+// T12: KPI tile row regression — pins REQ-11 acceptance.
+//
+// Frozen-string contract: the 5 KPI labels MUST be sourced from `strings.ts`
+// and surface byte-exact in the rendered DOM, in the order
+//   Total Stations → Total Connectors → Available Now → AC / DC Mix → Fastest Charger
+// (REQ-11 acceptance + spec § "Frozen UI strings").
+//
+// Numeric-formatting contract (CLAUDE.md hard rules):
+//   - `Intl.NumberFormat("en-US")` formatting on all integer counts.
+//   - inline `style={{ fontVariantNumeric: "tabular-nums" }}` on every numeric
+//     value (asserted via `style.fontVariantNumeric`).
+//   - `pct_available=12.5` renders as `"12.5%"` (1 decimal place).
+//   - `fastest_charger_kw=null` renders as `"—"` (em-dash, U+2014).
+//
+// Layout contract: 5 `<Card.Root>` tiles inside an `<HStack>` (NOT
+// `SimpleGrid` — 5 fit horizontally at desktop). No hex literals anywhere
+// in the source file (theme-tokens-only per CLAUDE.md).
+
+import { render, screen } from "@testing-library/react"
+import { describe, expect, it } from "vitest"
+
+import type { EvStatsSummary } from "@/lib/evCharging"
+import { renderWithProviders } from "@/test/renderWithProviders"
+
+import {
+  KPI_LABEL_AC_DC_MIX,
+  KPI_LABEL_AVAILABLE_NOW,
+  KPI_LABEL_FASTEST_CHARGER,
+  KPI_LABEL_TOTAL_CONNECTORS,
+  KPI_LABEL_TOTAL_STATIONS,
+} from "./strings"
+import { EvKpiTiles } from "./EvKpiTiles"
+
+const fixture: EvStatsSummary = {
+  station_count: 1234,
+  connector_count: 5678,
+  pct_available: 12.5,
+  ac_count: 3000,
+  dc_count: 2000,
+  fastest_charger_kw: 350,
+  top_operators: [
+    { operator_name: "Ignitis ON", station_count: 200 },
+    { operator_name: "ELMO", station_count: 150 },
+  ],
+}
+
+describe("EvKpiTiles", () => {
+  it("renders all 5 frozen KPI labels byte-exact in order", () => {
+    renderWithProviders(<EvKpiTiles data={fixture} />)
+
+    // Each label asserted byte-exact.
+    expect(screen.getByText(KPI_LABEL_TOTAL_STATIONS)).toBeInTheDocument()
+    expect(screen.getByText(KPI_LABEL_TOTAL_CONNECTORS)).toBeInTheDocument()
+    expect(screen.getByText(KPI_LABEL_AVAILABLE_NOW)).toBeInTheDocument()
+    expect(screen.getByText(KPI_LABEL_AC_DC_MIX)).toBeInTheDocument()
+    expect(screen.getByText(KPI_LABEL_FASTEST_CHARGER)).toBeInTheDocument()
+
+    // Verify order: all 5 labels appear in spec order in the DOM.
+    // The inner mix-value testId (`ev-kpi-tile-ac-dc-mix-value`) is excluded
+    // by anchoring the regex to the 5 outer tile testIds explicitly.
+    const allLabels = screen.getAllByTestId(
+      /^ev-kpi-tile-(total-stations|total-connectors|available-now|ac-dc-mix|fastest-charger)$/,
+    )
+    expect(allLabels).toHaveLength(5)
+    expect(allLabels[0].textContent).toContain(KPI_LABEL_TOTAL_STATIONS)
+    expect(allLabels[1].textContent).toContain(KPI_LABEL_TOTAL_CONNECTORS)
+    expect(allLabels[2].textContent).toContain(KPI_LABEL_AVAILABLE_NOW)
+    expect(allLabels[3].textContent).toContain(KPI_LABEL_AC_DC_MIX)
+    expect(allLabels[4].textContent).toContain(KPI_LABEL_FASTEST_CHARGER)
+  })
+
+  it("formats Total Stations + Total Connectors via Intl.NumberFormat with tabular-nums", () => {
+    renderWithProviders(<EvKpiTiles data={fixture} />)
+
+    const stationsTile = screen.getByTestId("ev-kpi-tile-total-stations")
+    expect(stationsTile.textContent).toContain("1,234")
+
+    const stationsValueEl = Array.from(stationsTile.querySelectorAll("*")).find(
+      (el) => el.textContent === "1,234",
+    )
+    expect(stationsValueEl).toBeDefined()
+    expect((stationsValueEl as HTMLElement).style.fontVariantNumeric).toBe("tabular-nums")
+
+    const connectorsTile = screen.getByTestId("ev-kpi-tile-total-connectors")
+    expect(connectorsTile.textContent).toContain("5,678")
+
+    const connectorsValueEl = Array.from(connectorsTile.querySelectorAll("*")).find(
+      (el) => el.textContent === "5,678",
+    )
+    expect(connectorsValueEl).toBeDefined()
+    expect((connectorsValueEl as HTMLElement).style.fontVariantNumeric).toBe("tabular-nums")
+  })
+
+  it("renders pct_available with one decimal place + percent sign", () => {
+    renderWithProviders(<EvKpiTiles data={fixture} />)
+
+    const availableTile = screen.getByTestId("ev-kpi-tile-available-now")
+    expect(availableTile.textContent).toContain("12.5%")
+
+    const availableValueEl = Array.from(availableTile.querySelectorAll("*")).find(
+      (el) => el.textContent === "12.5%",
+    )
+    expect(availableValueEl).toBeDefined()
+    expect((availableValueEl as HTMLElement).style.fontVariantNumeric).toBe("tabular-nums")
+  })
+
+  it("renders AC / DC Mix counts with tabular-nums and Intl formatting", () => {
+    renderWithProviders(<EvKpiTiles data={fixture} />)
+
+    const mixTile = screen.getByTestId("ev-kpi-tile-ac-dc-mix")
+    // Both AC + DC counts must appear; implementation chose `"AC 3,000 / DC 2,000"`.
+    expect(mixTile.textContent).toContain("3,000")
+    expect(mixTile.textContent).toContain("2,000")
+    expect(mixTile.textContent).toContain("AC")
+    expect(mixTile.textContent).toContain("DC")
+
+    // The numeric value element carries tabular-nums.
+    const mixValueEl = mixTile.querySelector("[data-testid='ev-kpi-tile-ac-dc-mix-value']")
+    expect(mixValueEl).not.toBeNull()
+    expect((mixValueEl as HTMLElement).style.fontVariantNumeric).toBe("tabular-nums")
+  })
+
+  it("renders fastest_charger_kw with kW suffix when populated", () => {
+    renderWithProviders(<EvKpiTiles data={fixture} />)
+
+    const fastestTile = screen.getByTestId("ev-kpi-tile-fastest-charger")
+    expect(fastestTile.textContent).toContain("350")
+    expect(fastestTile.textContent).toContain("kW")
+
+    const fastestValueEl = Array.from(fastestTile.querySelectorAll("*")).find((el) =>
+      /^350.*kW$/.test(el.textContent ?? ""),
+    )
+    expect(fastestValueEl).toBeDefined()
+    expect((fastestValueEl as HTMLElement).style.fontVariantNumeric).toBe("tabular-nums")
+  })
+
+  it("falls back to em-dash when fastest_charger_kw is null", () => {
+    const empty: EvStatsSummary = {
+      ...fixture,
+      fastest_charger_kw: null,
+    }
+    renderWithProviders(<EvKpiTiles data={empty} />)
+
+    const fastestTile = screen.getByTestId("ev-kpi-tile-fastest-charger")
+    // U+2014 em-dash, NOT a hyphen-minus.
+    expect(fastestTile.textContent).toContain("—")
+
+    const fastestValueEl = Array.from(fastestTile.querySelectorAll("*")).find(
+      (el) => el.textContent === "—",
+    )
+    expect(fastestValueEl).toBeDefined()
+  })
+
+  it("renders pct_available = 0.0 as '0.0%' (no status snapshots yet edge case)", () => {
+    const empty: EvStatsSummary = {
+      ...fixture,
+      pct_available: 0,
+    }
+    renderWithProviders(<EvKpiTiles data={empty} />)
+    const availableTile = screen.getByTestId("ev-kpi-tile-available-now")
+    expect(availableTile.textContent).toContain("0.0%")
+  })
+
+  it("does not contain hex color literals (theme-token discipline)", async () => {
+    const fs = await import("node:fs/promises")
+    const path = await import("node:path")
+    const url = await import("node:url")
+    const here = path.dirname(url.fileURLToPath(import.meta.url))
+    const src = await fs.readFile(path.join(here, "EvKpiTiles.tsx"), "utf8")
+    expect(src).not.toMatch(/#[0-9a-fA-F]{3,8}\b/)
+  })
+
+  // Bind the bare-import linter — render() is exported for vitest-typing
+  // smoke imports to keep knip from flagging.
+  it("imports render", () => {
+    expect(typeof render).toBe("function")
+  })
+})

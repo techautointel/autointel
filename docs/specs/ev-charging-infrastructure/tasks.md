@@ -294,7 +294,7 @@
 
 ## T12 — Frontend: EV KPI tile row (REQ-11)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/components/Analytics/EVCharging/EvKpiTiles.tsx` (create)
   - `frontend/src/components/Analytics/EVCharging/EvKpiTiles.test.tsx` (create)
