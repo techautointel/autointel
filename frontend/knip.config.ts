@@ -21,6 +21,11 @@ const config = {
     // tasks (T07–T12) consume.
     "src/lib/auth.ts",
     "src/hooks/useAuth.ts",
+    // EV Charging frozen-strings module (ev-charging-infrastructure spec
+    // REQ-17). Downstream tasks (T12–T16) consume the named exports; T11
+    // ships the full module so the contract is pinned in one diff. Treat
+    // as an entry so knip does not flag the unused-export hits.
+    "src/components/Analytics/EVCharging/strings.ts",
   ],
   project: ["src/**/*.{ts,tsx}"],
   ignoreDependencies: [
@@ -33,6 +38,11 @@ const config = {
     // recharts: charting library pre-installed for the dashboard features;
     // keep declared so it survives `uv`-style clean installs.
     "recharts",
+    // react-leaflet-cluster: clustered marker primitive consumed by the
+    // EV Charging StationsMap (T13). Declared up-front in T11 alongside
+    // the leaflet / react-leaflet / @types/leaflet deps so the lockfile
+    // is stable for the rest of the loop.
+    "react-leaflet-cluster",
   ],
 } satisfies KnipConfig
 

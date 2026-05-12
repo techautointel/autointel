@@ -268,7 +268,7 @@
 
 ## T11 — Frontend: `/analytics` tabbed refactor (AI tab byte-exact regression FIRST)
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/components/Analytics/AnalyticsAIPanel.tsx` (create — lift the existing AI page content verbatim)
   - `frontend/src/components/Analytics/AnalyticsAIPanel.test.tsx` (create — byte-exact regression)

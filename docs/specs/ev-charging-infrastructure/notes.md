@@ -1027,3 +1027,90 @@ and the pre-existing failure is escalated to the parent agent.
   case above.
 - Attempt count: 1 (RED → GREEN on first attempt; one prettier
   re-format pass after first green run).
+
+### T11 notes
+
+- **TDD load-bearing**: wrote `AnalyticsAIPanel.test.tsx` FIRST, ran it
+  RED with `Failed to resolve import "./AnalyticsAIPanel"` (module-not-
+  found, the expected first failure), then cut-and-paste-lifted the AI
+  JSX subtree from `frontend/src/routes/_layout/analytics.tsx` into
+  `frontend/src/components/Analytics/AnalyticsAIPanel.tsx` verbatim and
+  re-ran the test GREEN on first attempt (3/3 passing).
+- **Byte-exact strings pinned** by the regression test (REQ-10 lift-
+  verbatim contract):
+  1. `"AI Analytics"` (Text heading, 3xl)
+  2. `"AI-driven insights, parts demand estimation, and recommendations"`
+     (subtitle, lg)
+  3. `"Parts demand estimation, market insights, stocking recommendations
+     — coming soon."` (placeholder card body — note em-dash `—`, not
+     hyphen-minus)
+- **`analytics.tsx` refactor**: replaced the inline content with
+  `<Tabs.Root defaultValue="ai" variant="line">` containing two
+  `<Tabs.Trigger>` entries (`{TAB_LABEL_AI}` + `{TAB_LABEL_EV_CHARGING}`)
+  and two `<Tabs.Content>` panels rendering `<AnalyticsAIPanel />` and
+  `<EVChargingPanel />`. Default value `"ai"` so any pre-refactor
+  bookmark lands on the unchanged AI surface. URL-search-param tab
+  persistence is OPTIONAL per spec REQ-10 — deliberately deferred.
+- **`EVChargingPanel.tsx`**: minimal placeholder shell — one
+  `<Card.Root>` with body text `"EV Charging dashboard"`. Real KPI
+  tiles (T12), map (T13), table (T14), charts (T15), drawer (T16)
+  all land in follow-up tasks. The shell uses `ui.text.primary` (NOT
+  `ui.text.muted` on body text per CLAUDE.md rule (a)).
+- **`strings.ts`**: 26 named exports covering every Frozen UI string
+  from spec § "Frozen UI strings" — 2 tab labels, 5 KPI labels, 6
+  section headings, 7 table column headers, 6 filter labels, 2 drawer
+  headings. Tab labels are consumed by `analytics.tsx`; the other 24
+  exports are consumed by T12–T16. T17 will write the byte-exact pin
+  test for every entry.
+- **Dependencies added** (surfacing per autonomous-grant requirement):
+  - `react-leaflet-cluster@^4.1.3` — **new** declaration in
+    `dependencies`. Peer-dep conflict: this version pins
+    `@react-leaflet/core@^3.0.0` while `react-leaflet@4.2.1`
+    transitively ships `@react-leaflet/core@^2.x`. Installed with
+    `--legacy-peer-deps` (the only viable option short of bumping
+    `react-leaflet` to v5 which would cascade through the rest of the
+    map work in T13). **Follow-up flag for T13**: re-evaluate
+    `react-leaflet` v5 upgrade vs. an alternative cluster library if
+    the peer-conflict creates a runtime issue when the map mounts.
+  - `leaflet@^1.9.4`, `react-leaflet@^4.2.1`, `@types/leaflet@^1.9` —
+    **already present** in `package.json` before T11 started; the task
+    Boundary listed all four for completeness. No version change.
+  - **Side-effect**: the `--legacy-peer-deps` install pruned
+    `@testing-library/dom` (an undeclared transitive peer of
+    `@testing-library/react`). Reinstated it explicitly as a
+    `devDependency` (`^10.4.1`) so the test runner has its required
+    DOM API surface. Without this, 96/109 vitest files would fail
+    with `Cannot find module '@testing-library/dom'`. This is the
+    only outside-original-Boundary `package.json` line that landed in
+    T11; surfaced here per autonomous-grant disclosure rule.
+- **Bundle-size note** (from the risk register): adding
+  `react-leaflet-cluster` is expected to add ~150 KB minified once
+  T13 wires it on the render path. Mitigation flagged for T14:
+  dynamic-import the map component inside the EV tab so the AI tab /
+  unrelated routes don't pay the cost.
+- **`knip.config.ts` Boundary expansion (1-block tweak)**: added
+  `react-leaflet-cluster` to `ignoreDependencies` (T13 will consume
+  it on the render path) AND added
+  `src/components/Analytics/EVCharging/strings.ts` to the `entry`
+  list (T12–T17 will consume the 24 non-tab-label exports; T17 will
+  write the pinning test). Same pattern T10 used for the
+  `evQueryKeyPrefix` knip hit — meta-config tweak, no runtime code
+  change.
+- **Gate**: `make check-frontend` exits 0. lint, prettier --check, tsc
+  --noEmit, knip, and vitest run --coverage all green; 109 test files
+  / 974 tests passed / 2 skipped. The AI regression test contributes
+  3 of those passes.
+- **Files touched**:
+  - CREATE `frontend/src/components/Analytics/AnalyticsAIPanel.tsx` (29 LoC)
+  - CREATE `frontend/src/components/Analytics/AnalyticsAIPanel.test.tsx` (33 LoC)
+  - CREATE `frontend/src/components/Analytics/EVCharging/EVChargingPanel.tsx` (18 LoC)
+  - CREATE `frontend/src/components/Analytics/EVCharging/strings.ts` (47 LoC)
+  - MODIFY `frontend/src/routes/_layout/analytics.tsx` (rewritten; 28 LoC)
+  - MODIFY `frontend/package.json` (+1 dependency; restored
+    `@testing-library/dom` in devDependencies)
+  - MODIFY `frontend/package-lock.json` (regenerated by npm install)
+  - MODIFY `frontend/knip.config.ts` (Boundary expansion — entry +
+    ignoreDependencies)
+- Attempt count: 1 (RED → GREEN on first attempt; the only iteration
+  was resolving the `@testing-library/dom` prune side-effect from the
+  `--legacy-peer-deps` install).
