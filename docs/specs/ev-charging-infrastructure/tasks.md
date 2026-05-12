@@ -249,7 +249,7 @@
 
 ## T10 — Frontend: regenerate openapi-ts client + `lib/evCharging.ts` query options
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `frontend/src/client/` (regenerate — output of `make generate-client`)
   - `frontend/src/lib/evCharging.ts` (create — typed `*QueryOptions()` factories on top of the regenerated client)
