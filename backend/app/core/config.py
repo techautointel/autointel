@@ -222,6 +222,23 @@ class Settings(BaseSettings):
         "https://ev.vialietuva.lt/publicdata/EnergyInfrastructureStatusPublication"
     )
 
+    # --- Regitra auto-ingest settings (regitra-auto-ingest T02) ----------
+    # REQ-11: ``REGITRA_TP_SOURCE_URL`` is the publisher's ZIP URL (the
+    # daily HEAD-compare + stream-download target). ``REGITRA_AUTO_INGEST_CACHE_DIR``
+    # is the on-disk cache root for downloaded ZIPs + extracted CSVs; the
+    # default differs by ``ENVIRONMENT`` (production → ``/tmp/regitra-auto-ingest``;
+    # local / staging → ``./data/regitra-cache``). The env-keyed default is
+    # applied in ``_apply_regitra_cache_dir_default`` below as a
+    # ``model_validator(mode="after")`` so an explicit
+    # ``REGITRA_AUTO_INGEST_CACHE_DIR`` env override still wins (pydantic-settings
+    # populates the field from env BEFORE this validator runs; the None
+    # sentinel signals "no override, pick the env-keyed default").
+    # Non-secret, env-readable per ADR-0016.
+    REGITRA_TP_SOURCE_URL: str = (
+        "https://www.regitra.lt/wp-content/uploads/failai/Atviri_TP_parko_duomenys.zip"
+    )
+    REGITRA_AUTO_INGEST_CACHE_DIR: Path | None = None
+
     @computed_field  # type: ignore[prop-decorator]
     @property
     def all_cors_origins(self) -> list[str]:
@@ -359,6 +376,30 @@ class Settings(BaseSettings):
         used; ``AUTH_SESSION_SECRET`` has no generated default, so an
         absent value fails fast via the provider."""
         self._check_default_secret("POSTGRES_PASSWORD", self.POSTGRES_PASSWORD)
+        return self
+
+    @model_validator(mode="after")
+    def _apply_regitra_cache_dir_default(self) -> Self:
+        """regitra-auto-ingest REQ-11: apply the environment-keyed default
+        for ``REGITRA_AUTO_INGEST_CACHE_DIR`` when no explicit env
+        override was supplied.
+
+        Pydantic-settings populates the field from the env var BEFORE
+        this validator runs, so an explicit value (any non-None ``Path``)
+        wins. A leftover ``None`` means "no override" — pick the
+        per-environment default: ``/tmp/regitra-auto-ingest`` in
+        production, ``./data/regitra-cache`` everywhere else
+        (local + staging per the spec Pre-resolved decision §4).
+        """
+        if self.REGITRA_AUTO_INGEST_CACHE_DIR is None:
+            if self.ENVIRONMENT == "production":
+                default = Path("/tmp/regitra-auto-ingest")  # noqa: S108 — REQ-11 production default
+            else:
+                default = Path("./data/regitra-cache")
+            # ``model_config`` does not set ``frozen=True``, so direct
+            # assignment is supported; this is the same pattern other
+            # ``mode="after"`` validators use across the codebase.
+            object.__setattr__(self, "REGITRA_AUTO_INGEST_CACHE_DIR", default)
         return self
 
 

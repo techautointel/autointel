@@ -121,7 +121,61 @@ passes. Required bullets per `tasks.md` T06 Accept:
 
 ### T02 notes
 
-- (empty)
+- Attempt 1 (2026-05-13).
+- TDD-first: wrote `tests/modules/vehicles/test_auto_ingest.py` with 7
+  failing tests (4 config-default cases, 1 env-override round-trip, 1
+  `resolved_cache_dir` idempotency, 1 `make_run_dir` ISO-8601 shape).
+  Confirmed RED at `ModuleNotFoundError` / `AttributeError` before any
+  code change.
+- Implemented two `Settings` fields in `app/core/config.py`:
+  - `REGITRA_TP_SOURCE_URL: str = "<spec literal URL>"` (plain default).
+  - `REGITRA_AUTO_INGEST_CACHE_DIR: Path | None = None` paired with a new
+    `_apply_regitra_cache_dir_default` `model_validator(mode="after")`
+    that fills in the env-keyed default (`/tmp/regitra-auto-ingest` in
+    production, `./data/regitra-cache` in local + staging) WHEN the
+    field is still the `None` sentinel after pydantic-settings has read
+    env. Mechanism choice: **validator (mode="after")** over
+    `computed_field` because pydantic-settings populates fields from env
+    BEFORE `mode="after"` runs, so an explicit `REGITRA_AUTO_INGEST_CACHE_DIR`
+    env override naturally wins (the validator sees a non-None value and
+    leaves it alone); `computed_field` would have forced a parallel
+    overlay field and complicated the override path. Reviewer note from
+    tasks.md T02 explicitly accepts either choice as long as the env
+    override wins.
+- Implemented `app/modules/vehicles/auto_ingest.py` with the module
+  docstring plus the two helpers:
+  - `resolved_cache_dir(settings)`: `Path(settings.REGITRA_AUTO_INGEST_CACHE_DIR)`
+    + `mkdir(parents=True, exist_ok=True)`; idempotent.
+  - `make_run_dir(settings)`: `datetime.now(tz=UTC).strftime("%Y-%m-%dT%H-%M-%SZ")`
+    appended under `resolved_cache_dir`; `mkdir(parents=True, exist_ok=True)`.
+  Stdlib-only imports: `datetime` (UTC + datetime) + `pathlib.Path`. The
+  orchestrator (`auto_ingest_if_new`) is explicitly **out of scope for
+  T02** — lands in T03.
+- Cwd choice for non-production default: `./data/regitra-cache` is
+  literally `pathlib.Path("./data/regitra-cache")` (relative path object,
+  resolved against the process cwd at filesystem-access time). This
+  matches the spec language "resolved relative to the repo root or cwd —
+  implementer picks". Resolving relative to cwd is the lower-blast-radius
+  option: it matches how the manual `ingest` CLI accepts user-supplied
+  paths, and tests always set an explicit absolute path so cwd-dependence
+  is invisible to them. Operators running `make regitra-pull` from the
+  repo root land at `<repo>/data/regitra-cache/` — same place a `make
+  backend-dev` run would write to.
+- **Test-isolation pattern**: production / staging `Settings()` runs hit
+  the `SecretManagerProvider` path which requires `GCP_PROJECT_ID`. The
+  three production-and-explicit-override tests use a `_build_settings_with_env_provider`
+  helper that mocks `app.core.secrets.get_secret_provider` with a
+  spy-wrapped `EnvSecretProvider`, mirroring the same pattern the
+  existing `tests/core/test_settings_integration.py` uses for its
+  multi-env coverage.
+- Carry-forward gate state: `make check-backend` still has the
+  pre-existing `tests/modules/vehicles/test_stream_ingest_perf.py::test_index_ddl_constant`
+  failure (documented under T01 notes — outside T02 boundary; same
+  carry-forward decision applies). Scoped tests
+  (`pytest tests/modules/vehicles/test_auto_ingest.py -v -k "config or cache_dir or run_dir"`)
+  are 7/7 green; ruff, ruff format --check, mypy all pass on the touched
+  files; coverage on the new `auto_ingest.py` module is 100%
+  (16/16 lines).
 
 ### T03 notes
 

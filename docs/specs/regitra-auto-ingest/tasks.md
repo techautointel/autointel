@@ -51,7 +51,7 @@
 
 ## T02 — Config settings + cache-dir helpers + failing tests
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/core/config.py` (modify — add `REGITRA_TP_SOURCE_URL` + `REGITRA_AUTO_INGEST_CACHE_DIR` next to the `EV_*` block)
   - `backend/app/modules/vehicles/auto_ingest.py` (create — only the two helpers `resolved_cache_dir` + `make_run_dir` in this task; the orchestrator lands in T03)
