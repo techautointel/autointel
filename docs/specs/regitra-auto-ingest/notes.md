@@ -266,7 +266,62 @@ passes. Required bullets per `tasks.md` T06 Accept:
 
 ### T04 notes
 
-- (empty)
+- Attempt 1 (2026-05-13).
+- TDD-first: wrote `tests/modules/vehicles/test_regitra_cli.py` with 6
+  failing tests (default-dispatches-with-force-false /
+  --force-dispatches-with-force-true / exception-exits-nonzero /
+  uses-session-factory-seam / present-in-help / force-flag-in-help).
+  Confirmed RED: 6/6 failed because `regitra-pull` did not exist on the
+  Typer app (`No such command 'regitra-pull'`).
+- Mirrored the `ingest` subcommand shape in `app/modules/vehicles/cli.py`:
+  - New `@app.command("regitra-pull")` with a single `force: bool` Option.
+  - Helper `_regitra_pull_async(*, force)` opens an `async with
+    _SESSION_FACTORY() as session:` and calls `auto_ingest_if_new(session,
+    settings=settings, force=force)` — same test-seam pattern as
+    `_ingest_async`. The service is resolved via `sys.modules[__name__]`
+    attribute lookup so `patch.object(cli_module, "auto_ingest_if_new", ...)`
+    in tests reaches the real callable.
+  - On `outcome="failed"` the helper raises `RuntimeError` so
+    `_run_async` propagates a non-zero exit code via the existing thread /
+    error-box plumbing (REQ-9 acceptance bullet 3). Verified by the
+    `test_cli_regitra_pull_exception_exits_nonzero` case.
+- Added two Makefile targets next to `migration` (the existing local-CLI
+  block; `migrate-prod` and `seed-admin-prod` are GCP-side remote ops, not
+  the right neighbours for a local CLI shim): `regitra-pull` (no flag) +
+  `regitra-pull-force` (with `--force`). Both shell out to `cd backend &&
+  uv run python -m app.modules.vehicles.cli regitra-pull [--force]`.
+  Added the two target names to the top-level `.PHONY` line.
+- **Settings injection choice**: the CLI body imports `settings` from
+  `app.core.config` at module import time (aliased as `_runtime_settings`)
+  rather than constructing a fresh `Settings()` inside the command body.
+  Rationale: the same module-level singleton the auto-ingest service
+  expects when invoked from Celery (T05); using the singleton keeps env
+  precedence + secret-resolution consistent across CLI + Celery paths.
+- **No parts-demand dispatch hook**: the existing `ingest` command
+  dispatches `refresh_parts_demand_estimate.delay(...)` after a successful
+  ingest (ai-1-parts-demand-foundation REQ-6). The `regitra-pull` command
+  does NOT — tasks.md T04 description explicitly notes "Do NOT dispatch
+  the parts-demand refresh task". The parts-demand task is `ingest`-CLI-
+  specific. If the daily auto-ingest needs to refresh parts-demand too,
+  that's a follow-up spec (or it lands in T05's Celery task body so the
+  hook only fires once per beat tick).
+- Scoped tests green: 6/6 pass under
+  `pytest tests/modules/vehicles/test_regitra_cli.py -v` in ~3.4s.
+- Manual --help verification (Accept criterion): `python -m
+  app.modules.vehicles.cli --help` shows both `ingest` and `regitra-pull`
+  in the Commands list; `python -m app.modules.vehicles.cli regitra-pull
+  --help` shows the `--force` flag with its help text.
+- Carry-forward gate state: `make check-backend` is green except the same
+  pre-existing `tests/modules/vehicles/test_stream_ingest_perf.py::
+  test_index_ddl_constant` failure carried forward since T01 (1 failed,
+  1797 passed, 1 skipped, 2 xfailed, 1 xpassed). No T04-introduced
+  regressions; ruff / ruff format / mypy / vulture / deptry all clean.
+- Coverage delta: `auto_ingest.py` stayed at 87% (no service-code changes
+  in T04); `cli.py` rose to 93% (new `_regitra_pull_async` + `regitra_pull`
+  body are covered by the 4 dispatch tests; the 4 uncovered lines are
+  the production `_runtime_settings` import alias + the synchronous
+  fallback path inside `_run_async` which the existing `ingest` tests
+  exercise).
 
 ### T05 notes
 

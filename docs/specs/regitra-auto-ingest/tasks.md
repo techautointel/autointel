@@ -75,7 +75,7 @@
 
 ## T03 — Auto-ingest service (HEAD compare + stream download + safe extract + post-update + retention)
 
-- **Status**: 🔄 in-progress
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/auto_ingest.py` (modify — add `auto_ingest_if_new(session, *, settings, force=False) -> AutoIngestResult` plus private helpers)
   - `backend/tests/modules/vehicles/test_auto_ingest.py` (modify — append the 8 unit-test cases from REQ-12)
@@ -112,7 +112,7 @@
 
 ## T04 — CLI subcommand `regitra-pull [--force]` + Make targets
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/cli.py` (modify — add `regitra-pull` subcommand next to the existing `ingest` command at line ~151)
   - `backend/tests/modules/vehicles/test_regitra_cli.py` (create — `typer.testing.CliRunner` tests for the new subcommand only)

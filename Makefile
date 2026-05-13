@@ -1,6 +1,7 @@
 .PHONY: dev up down build logs backend-logs frontend-logs db-logs \
         backend-logs-tail frontend-logs-tail probe-init \
         generate-client check check-backend check-frontend \
+        regitra-pull regitra-pull-force \
         gcp-config gcp-whoami \
         tf-init tf-plan tf-apply tf-output \
         docker-build docker-push deploy-backend \
@@ -89,6 +90,16 @@ migrate:
 
 migration:
 	cd backend && uv run alembic revision --autogenerate -m "$(msg)"
+
+# Regitra auto-ingest CLI shims (regitra-auto-ingest REQ-9). The Celery
+# beat task at 04:00 UTC (REQ-10) is the production path; these Make
+# targets are the operator escape hatch for forcing a pull / verifying
+# the HEAD compare locally.
+regitra-pull:
+	cd backend && uv run python -m app.modules.vehicles.cli regitra-pull
+
+regitra-pull-force:
+	cd backend && uv run python -m app.modules.vehicles.cli regitra-pull --force
 
 # Code quality gate (ADR-0006)
 check-backend:

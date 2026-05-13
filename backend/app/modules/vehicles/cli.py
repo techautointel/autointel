@@ -47,12 +47,14 @@ from pathlib import Path  # noqa: TC003 — runtime-resolved by Typer Option typ
 
 import typer
 
+from app.core.config import settings as _runtime_settings
 from app.core.db import async_session as _default_session_factory
 
 # Imports are referenced lazily via module attribute lookup in
 # ``_ingest_async`` so ``unittest.mock.patch.object(cli_module, ...)``
 # can swap them at test time. The ``noqa`` keeps ruff happy without
 # papering over genuinely unused names elsewhere.
+from app.modules.vehicles.auto_ingest import auto_ingest_if_new  # noqa: F401
 from app.modules.vehicles.services import (  # noqa: F401
     stream_ingest,
     stream_ingest_legacy,
@@ -217,6 +219,66 @@ def ingest(
     _run_async(coro)
 
 
+async def _regitra_pull_async(*, force: bool) -> None:
+    """Open a session and invoke the auto-ingest service (REQ-9).
+
+    Mirrors :func:`_ingest_async`'s separation of session plumbing from
+    the Typer command body. The service call is resolved via module
+    attribute lookup so ``patch.object(cli_module, "auto_ingest_if_new", ...)``
+    swap-in at test time reaches the real callable.
+
+    On ``outcome="failed"`` we raise so :func:`_run_async` surfaces a
+    non-zero CLI exit code (REQ-9 acceptance bullet 3). On ``"skipped"``
+    / ``"succeeded"`` we return normally — the operator sees exit code 0.
+    """
+    import sys as _sys
+
+    cli_module = _sys.modules[__name__]
+    async with _SESSION_FACTORY() as session:
+        result = await cli_module.auto_ingest_if_new(
+            session,
+            settings=_runtime_settings,
+            force=force,
+        )
+
+    if result.outcome == "failed":
+        raise RuntimeError(
+            f"regitra-pull failed: {result.error_summary or 'unknown error'}"
+        )
+
+
+@app.command("regitra-pull")
+def regitra_pull(
+    force: bool = typer.Option(
+        False,
+        "--force",
+        help=(
+            "Skip the HEAD compare and always download + ingest the upstream "
+            "ZIP. Default (False) honors REQ-2 — when the publisher's "
+            "Last-Modified + ETag match the latest succeeded run, the "
+            "subcommand returns exit 0 without writing to the DB or the "
+            "filesystem."
+        ),
+    ),
+) -> None:
+    """Pull the upstream Regitra TP ZIP if the publisher has a new version.
+
+    Wraps :func:`app.modules.vehicles.auto_ingest.auto_ingest_if_new` —
+    the same service the daily Celery beat task invokes. Defaults to the
+    HEAD-compare path; pass ``--force`` to bypass the compare and always
+    download + ingest (operator escape hatch for re-pulling the same
+    upstream file).
+
+    REQ-9 contract:
+
+    * Exit code 0 on ``outcome="skipped"`` (REQ-2 HEAD match) and on
+      ``outcome="succeeded"``.
+    * Non-zero on ``outcome="failed"`` (REQ-7 — any uncaught exception
+      in the HEAD / download / extract / ingest section).
+    """
+    _run_async(_regitra_pull_async(force=force))
+
+
 def _run_async(coro: object) -> None:
     """Execute ``coro`` whether or not an event loop is already running.
 
@@ -256,7 +318,7 @@ def main() -> None:  # pragma: no cover — entry-point shim for console scripts
     sys.exit(app(prog_name="autointel-vehicles") or 0)
 
 
-__all__ = ["app", "ingest", "main"]
+__all__ = ["app", "ingest", "main", "regitra_pull"]
 
 
 if __name__ == "__main__":  # pragma: no cover — script-mode entry
