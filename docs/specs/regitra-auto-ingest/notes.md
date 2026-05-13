@@ -179,8 +179,90 @@ passes. Required bullets per `tasks.md` T06 Accept:
 
 ### T03 notes
 
-- (empty — append the Risk 3 `services.py` re-read findings + the Risk 4
-  worker-VM mount-type check)
+- Attempt 2 (2026-05-13). Attempt 1 died with an internal API error before
+  producing output; this attempt is a clean retry per orchestrator guidance.
+- TDD-first: appended 8 failing tests to `tests/modules/vehicles/test_auto_ingest.py`
+  (HEAD-match no-op / HEAD-mismatch download+ingest / partial-upstream-cols /
+  --force bypass / 10x size guard / HEAD-failure baseline / 7-day retention
+  prune / prune-failure WARNING tolerance). Confirmed RED at `AttributeError`
+  before any code change in the orchestrator.
+- Built two fixtures under `tests/modules/vehicles/fixtures/regitra/`:
+  `tiny-atviri-tp-sample.zip` (818 bytes; 3 rows VW Passat + Toyota + Yamaha
+  with the full 69-column header); `oversized-tp-sample.zip` (205 bytes,
+  decompresses to 20 KB = 97.5x ratio — trips the 10x guard deterministically).
+- **Risk 3 pre-flight (re-read `services.py:2014-2128` AND the new
+  COPY-pipeline `stream_ingest` at services.py:2486-2836)**: the legacy
+  loader writes the running row inside the same SA session and re-INSERTs
+  a `failed` baseline row on uncaught exception in a fresh tx (lines
+  2104-2128). The NEW COPY-pipeline loader at line 2554 inserts the
+  `running` row AND commits it (line 2566) so the row is durable across
+  exceptions, then UPDATEs to `succeeded`/`failed` on commit (lines
+  2796-2825). Both paths leave a row in `import_log` whose
+  `source_file_path = str(csv_path)` AND `started_at >= ts_pre_invoke`,
+  so the REQ-5 implementer-note lookup contract is feasible on BOTH
+  branches. Auto-ingest's UPDATE touches ONLY `upstream_last_modified` +
+  `upstream_etag` — verified via the explicit `.values(...)` in
+  `_post_update_upstream_columns`.
+- **Cleanup-timestamp source choice**: use the parsed ISO-8601 dir name
+  (`datetime.strptime(child.name, "%Y-%m-%dT%H-%M-%SZ").replace(tzinfo=UTC)`),
+  NOT mtime. Rationale: the dir name encodes the run's start time
+  precisely; mtime is mutated by every later write into the dir (e.g.
+  extracting the CSV after creating the dir) so mtime-pruning would
+  effectively retain debris longer than the spec intends. The retention
+  test exercises this by `os.utime(...)`-ing the dirs to a fake mtime
+  AND naming them with old-enough ISO-8601 names — the name-based prune
+  is what fires.
+- **httpx mocking gotcha (caught in attempt 2 mid-run)**: my first
+  implementation used `async def _stream_download(url, target, *,
+  client_factory=httpx.AsyncClient)` — the default kwarg was bound at
+  module-import time and captured the real `httpx.AsyncClient` BEFORE
+  test monkeypatches reached. As a result, the streaming-download path
+  bypassed the patch and tried a real network call to Regitra (one
+  3-minute test run did successfully download the live 155 MB ZIP and
+  ingest it!). Fix: drop the default kwarg, reference `httpx.AsyncClient`
+  directly inside the function body so `monkeypatch.setattr(auto_ingest.httpx,
+  "AsyncClient", factory)` reaches both the HEAD and the stream paths.
+  Reviewer hint: keep an eye on any future helper that takes
+  `client_factory=httpx.AsyncClient` as a default — same trap.
+- **Chunk size**: 1 MiB (`_DOWNLOAD_CHUNK_BYTES = 1_048_576`) per the
+  spec's "default chunk size suggestion: ~1 MB" REQ-4 acceptance bullet.
+- **10x guard placement**: PRE-extract. Sum `ZipInfo.file_size` for every
+  member via `zipfile.ZipFile.infolist()`, compare cumulative to
+  `10 * on_disk_size`, raise `ExtractionSizeGuardError` BEFORE any
+  `.extract(...)` call. The ZIP file itself is kept on disk for forensics
+  (REQ-7 acceptance: "the cache subdir for the failed run is NOT deleted").
+- **Risk 4 worker-VM `/tmp` mount-type check** (deployment-time follow-up,
+  NOT a code change in this spec): in production, log into the GCE worker
+  VM and run `mount | grep '/tmp'`. If `/tmp` is tmpfs / RAM-backed, set
+  `REGITRA_AUTO_INGEST_CACHE_DIR=/var/tmp/regitra-auto-ingest/` via
+  Secret Manager / environment so the ~155 MB ZIP + ~1 GB CSV land on
+  disk-backed storage. The default in production
+  (`/tmp/regitra-auto-ingest`) stays unchanged. Documented in `notes.md`
+  Risk 4 placeholder; no override applied until the actual production
+  worker VM is up.
+- **Scoped tests green**: 15/15 pass under
+  `pytest tests/modules/vehicles/test_auto_ingest.py -v` in ~6 s with a
+  fresh testcontainers Postgres. Coverage on the new orchestrator
+  (`auto_ingest.py`) is 87% (159/182 lines) — the 13% unreached are the
+  defensive branches (`mid-flight stream_ingest exception with
+  post_update missing row` + `prune_unexpected_error pragma: no cover`).
+- **Carry-forward gate state**: `make check-backend` is green except the
+  same pre-existing `tests/modules/vehicles/test_stream_ingest_perf.py::test_index_ddl_constant`
+  failure (carried forward through T01 / T02 and the entire
+  `ev-charging-infrastructure` feature). 1 failed, 1791 passed, 1 skipped,
+  2 xfailed, 1 xpassed — no T03-introduced regressions.
+- **Flaky-environment notes (do NOT roll into a follow-up unless
+  recurrent)**: an early test run on a separate disk filled the local
+  filesystem to 99% (894 MB free of 460 GB; left-over Docker build cache
+  + 2 orphaned testcontainer postgres images). The testcontainer Postgres
+  hit `psycopg.errors.IoError: could not fsync file "pg_wal/xlogtemp.102":
+  Input/output error` and went into recovery mode, cascading failures
+  across the suite. Fix: `docker builder prune -af` freed 33 GB. Also,
+  orphaned ryuk containers from previous test sessions blocked port 8080
+  → testcontainers reported "Port mapping for container <id> and port 8080
+  is not available" and `pytest.skip`-ed the async test fixtures.
+  Mitigation: `docker ps --format '{{.Names}}' | grep ryuk | xargs docker
+  rm -f` before each test session. Both environmental, not code.
 
 ### T04 notes
 

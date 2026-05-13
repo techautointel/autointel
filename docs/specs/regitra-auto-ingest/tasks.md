@@ -75,7 +75,7 @@
 
 ## T03 — Auto-ingest service (HEAD compare + stream download + safe extract + post-update + retention)
 
-- **Status**: ⬜ pending
+- **Status**: 🔄 in-progress
 - **Boundary**:
   - `backend/app/modules/vehicles/auto_ingest.py` (modify — add `auto_ingest_if_new(session, *, settings, force=False) -> AutoIngestResult` plus private helpers)
   - `backend/tests/modules/vehicles/test_auto_ingest.py` (modify — append the 8 unit-test cases from REQ-12)
