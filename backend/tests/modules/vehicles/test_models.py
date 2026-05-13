@@ -532,7 +532,13 @@ def test_import_log_table_registered() -> None:
 
 
 def test_import_log_column_set() -> None:
-    """REQ-1: ``import_log`` has exactly the columns from design.md."""
+    """REQ-1: ``import_log`` has exactly the columns from design.md.
+
+    The ``regitra-auto-ingest`` spec (T01) widens the column set from 10
+    -> 12 by appending two nullable upstream-anchor columns
+    (``upstream_last_modified`` TIMESTAMPTZ + ``upstream_etag`` Text) so
+    the daily HEAD-compare beat task has an anchor row to diff against.
+    """
     columns = {c.name for c in ImportLog.__table__.columns}
     expected = {
         "id",
@@ -545,6 +551,8 @@ def test_import_log_column_set() -> None:
         "finished_at",
         "status",
         "error_summary",
+        "upstream_last_modified",
+        "upstream_etag",
     }
     assert columns == expected, (
         f"import_log columns mismatch — missing: {expected - columns!r}; "
@@ -591,6 +599,60 @@ def test_import_log_column_types_and_nullability() -> None:
     err = cols["error_summary"]
     assert isinstance(err.type, String)
     assert err.nullable is True
+
+
+def test_import_log_upstream_columns_shape() -> None:
+    """regitra-auto-ingest REQ-1: ``upstream_last_modified`` +
+    ``upstream_etag`` shape contract.
+
+    The auto-ingest service writes these via a post-`stream_ingest`
+    UPDATE so the next day's HEAD compare has an anchor. Historical
+    rows (`data-ingestion-tp` / `-perf` provenance) MUST remain NULL —
+    so the columns must be:
+    - nullable;
+    - have NO `server_default` (no DDL-time backfill);
+    - have NO Python `default` (no ORM-time backfill).
+
+    ``upstream_last_modified`` is a TIMESTAMPTZ (DateTime with
+    ``timezone=True``) — the publisher's `Last-Modified` header carries
+    a UTC instant which we want to round-trip without dropping the tz.
+    ``upstream_etag`` is a String (the publisher emits an opaque ASCII
+    token — strong or weak ETag — and we persist it verbatim).
+    """
+    cols = ImportLog.__table__.columns
+
+    last_mod = cols["upstream_last_modified"]
+    assert isinstance(last_mod.type, DateTime), (
+        f"upstream_last_modified must be DateTime, got {type(last_mod.type).__name__}"
+    )
+    # TIMESTAMPTZ — the publisher's Last-Modified is a UTC instant.
+    assert last_mod.type.timezone is True, (
+        "upstream_last_modified must be TIMESTAMPTZ (timezone=True)"
+    )
+    assert last_mod.nullable is True, (
+        "upstream_last_modified must be nullable so historical rows stay NULL"
+    )
+    assert last_mod.server_default is None, (
+        "upstream_last_modified must have no server_default per REQ-1"
+    )
+    assert last_mod.default is None, (
+        "upstream_last_modified must have no Python default per REQ-1"
+    )
+    assert last_mod.primary_key is False
+
+    etag = cols["upstream_etag"]
+    assert isinstance(etag.type, String), (
+        f"upstream_etag must be String, got {type(etag.type).__name__}"
+    )
+    assert etag.type.python_type is str
+    assert etag.nullable is True, (
+        "upstream_etag must be nullable so historical rows stay NULL"
+    )
+    assert etag.server_default is None, (
+        "upstream_etag must have no server_default per REQ-1"
+    )
+    assert etag.default is None, "upstream_etag must have no Python default per REQ-1"
+    assert etag.primary_key is False
 
 
 def test_import_log_status_enum_values() -> None:

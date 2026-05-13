@@ -529,6 +529,15 @@ class ImportLog(Base):
         nullable=False,
     )
     error_summary: Mapped[str | None] = mapped_column(String, nullable=True)
+    # ``regitra-auto-ingest`` REQ-1: two nullable anchor columns the
+    # auto-ingest service populates via a post-``stream_ingest`` UPDATE so
+    # the next day's HEAD compare has an anchor. Historical rows (from
+    # ``data-ingestion-tp`` + ``-perf``) stay NULL — no server_default and
+    # no Python default so the manual ``ingest`` CLI keeps writing NULL.
+    upstream_last_modified: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    upstream_etag: Mapped[str | None] = mapped_column(String, nullable=True)
 
 
 __all__ = [
