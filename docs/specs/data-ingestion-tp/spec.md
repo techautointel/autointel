@@ -420,8 +420,7 @@ frontend, no delta detection, no scheduling — those are separate specs.
 
 - Real-time / scheduled ETL (Airflow, Prefect, cron). Manual CLI is fine for
   MVP — scheduling is a later spec.
-- Other CSVs (corporate 1212, traffic 1249, EV charging 1854, drivers, JTP).
-  Each is a separate spec.
+- CSVs other than the Regitra TP vehicle-registry export are out of scope here.
 - Frontend / UI. DB-1, DB-3, DB-4 dashboards are separate specs.
 - Cross-snapshot row-level delta detection (`delta-tracker` is a separate
   spec; the storage shape here — including `soft_identity_hash` — is the

@@ -1,2 +1,0 @@
-[     555ms] [ERROR] Failed to load resource: the server responded with a status of 401 () @ https://autointel-production-backend-l7dbuk2lba-ez.a.run.app/api/v1/users/me:0
-[   20360ms] [ERROR] Failed to load resource: the server responded with a status of 404 () @ https://autointel-production-backend-l7dbuk2lba-ez.a.run.app/api/v1/vehicles/snapshots/latest:0
