@@ -325,7 +325,65 @@ passes. Required bullets per `tasks.md` T06 Accept:
 
 ### T05 notes
 
-- (empty)
+- Attempt 1 (2026-05-13).
+- TDD-first: wrote `tests/modules/vehicles/test_regitra_tasks.py` with 8
+  failing tests (autodiscover-imports-vehicles-tasks /
+  task-registered-under-canonical-name / beat-entry-present /
+  beat-entry-task-name / beat-entry-is-crontab-4-00-UTC /
+  task-reference-resolves-to-real-callable / body-grep-for-auto_ingest_if_new /
+  celery.py-source-grep-for-vehicles-in-autodiscover-list). Confirmed RED
+  (8/8 failures, ModuleNotFoundError + assertion misses).
+- Created `app/modules/vehicles/tasks.py`. The module did NOT exist
+  (verified via Glob; the parts-demand task lives at
+  `app/modules/parts/tasks.py` instead). Single `@celery_app.task(
+  name="girena.vehicles.regitra_auto_ingest")` wrapper named
+  `regitra_auto_ingest`; body uses `asyncio.run(_run_auto_ingest())`
+  which opens `async with async_session() as session` and dispatches
+  `auto_ingest_if_new(session, settings=settings)`. Returns a dict
+  with the `AutoIngestResult` fields so the result backend records
+  outcome / row id / error summary per run. No in-task retry (REQ-7 /
+  Pre-resolved decision §8) — surface raised exceptions to Celery so
+  the next day's beat is the retry surface.
+- Updated `app/core/celery.py` in two places:
+  1. Appended `regitra_auto_ingest` entry to `_BEAT_SCHEDULE` with
+     `task="girena.vehicles.regitra_auto_ingest"` and
+     `schedule=crontab(hour="4", minute="0")`. Inline comment cites
+     REQ-10 + spec Pre-resolved decision §7 and notes the 04:00 UTC
+     cadence sits between the three ev-charging cadences (02:00 prune /
+     05-min status / 6-hour catalog) so beat overlap stays minimal.
+  2. Appended `"app.modules.vehicles"` to the
+     `celery_app.autodiscover_tasks([...])` list (it was NOT there —
+     the previous list ended at `app.modules.ev_charging`). This
+     change is what makes `from app.modules.vehicles import tasks`
+     resolve at worker / beat boot.
+- **`autodiscover_tasks` was NOT already wired for vehicles** — answer
+  to the T05 invocation question: "Whether `vehicles` needed adding to
+  `autodiscover_tasks` or was already there". Added in this task.
+- Settings injection choice: the Celery task body imports `settings`
+  from `app.core.config` at module-import time (same as the CLI and
+  ev-charging tasks). Keeps env precedence + secret-resolution
+  consistent across CLI + Celery paths.
+- Scoped tests green: 8/8 pass under
+  `pytest tests/modules/vehicles/test_regitra_tasks.py -v` in ~0.3s.
+- Carry-forward gate state: `make check-backend` is green except the
+  same pre-existing `tests/modules/vehicles/test_stream_ingest_perf.py::
+  test_index_ddl_constant` failure carried forward since T01 (1 failed,
+  1805 passed, 1 skipped, 2 xfailed, 1 xpassed in ~7.5 min). No
+  T05-introduced regressions; ruff / ruff format / mypy / vulture /
+  deptry all clean (one initial I001 import-block sort fixed by
+  removing the extra blank line between `import inspect` and the
+  module-level constant block).
+- Coverage delta: new `vehicles/tasks.py` is 13 statements at 69%
+  coverage (the executed lines are the import block + decorator + task
+  body; the unreached lines are the `_run_auto_ingest` async helper +
+  the `asyncio.run` call which would need a Celery worker / event-loop
+  fixture to drive end-to-end — out of scope for source-grep + beat-
+  schedule tests). `core/celery.py` is unchanged in coverage (additive
+  beat entry + autodiscover string).
+- Lean-mode T05: reviewer SKIPPED per the orchestrator's standing
+  decision (T01 / T02 / T04 / T05 mechanical / wiring tasks are
+  scoped-green-and-commit; T03 / T06 keep reviewer). Gate-green +
+  per-task commit is the canonical check.
 
 ### T06 notes
 

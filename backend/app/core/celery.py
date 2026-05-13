@@ -79,6 +79,16 @@ _BEAT_SCHEDULE = {
         # ingest window so the DELETE doesn't contend with an INSERT.
         "schedule": crontab(hour="2", minute="0"),
     },
+    # regitra-auto-ingest REQ-10 / Pre-resolved decision §7: daily 04:00
+    # UTC HEAD-compare against the publisher's TP CSV ZIP URL. Cheap on
+    # no-change days (single HEAD request, no DB row), full
+    # download+extract+ingest on mismatch. 04:00 UTC sits between the
+    # ev-charging cadences (02:00 UTC prune / 05-min status / 6-hour
+    # catalog) so beat overlap is minimal.
+    "regitra_auto_ingest": {
+        "task": "girena.vehicles.regitra_auto_ingest",
+        "schedule": crontab(hour="4", minute="0"),
+    },
 }
 
 celery_app.conf.update(
@@ -102,5 +112,6 @@ celery_app.autodiscover_tasks(
         "app.modules.recommendations",
         "app.modules.parts",
         "app.modules.ev_charging",
+        "app.modules.vehicles",
     ]
 )

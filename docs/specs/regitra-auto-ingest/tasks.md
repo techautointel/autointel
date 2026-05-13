@@ -147,7 +147,7 @@
 
 ## T05 — Celery task + beat schedule entry
 
-- **Status**: ⬜ pending
+- **Status**: ✅ done
 - **Boundary**:
   - `backend/app/modules/vehicles/tasks.py` (create OR modify if it already exists — add `@celery_app.task(name="girena.vehicles.regitra_auto_ingest") def regitra_auto_ingest()` that delegates to `auto_ingest_if_new`)
   - `backend/app/core/celery.py` (modify — append the new entry to `_BEAT_SCHEDULE` and ensure `app.modules.vehicles` is in `autodiscover_tasks`)
