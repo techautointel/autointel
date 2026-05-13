@@ -46,15 +46,152 @@ the live state alongside them.
 
 ## Final-gate findings
 
-(Placeholder — T06 appends here after the final-gate integration test
-passes. Required bullets per `tasks.md` T06 Accept:
-(a) migration applied + `import_log` carries the two new nullable columns,
-(b) HEAD-match no-op writes no row,
-(c) HEAD-mismatch path writes one succeeded row with upstream cols populated,
-(d) failure path writes one failed baseline row,
-(e) retention prune deletes only old ISO-8601-named dirs,
-(f) beat schedule contains the new `regitra_auto_ingest` entry at 04:00 UTC,
-(g) any worker-VM `/tmp` mount-type deployment follow-up noted (Risk 4).)
+Final-gate integration test landed at
+`backend/tests/modules/vehicles/test_regitra_final_gate.py`. 5/5 cases
+green in ~4.5s under `uv run pytest`. Cross-REQ flow exercised in a
+single asyncio test function (`test_cross_req_full_flow_new_file_then_no_op_then_failure`)
+that runs three sequential phases against the testcontainer Postgres
+session (no live network — `httpx.AsyncClient` is monkey-patched
+module-locally).
+
+REQ-to-test mapping:
+
+- **REQ-1** → `test_req1_import_log_has_new_upstream_columns` — queries
+  `information_schema.columns` for `import_log.upstream_last_modified`
+  + `import_log.upstream_etag`; asserts both are present, both are
+  `is_nullable='YES'`, types are `timestamp with time zone` + a
+  text-like type (`text`/`character varying`). Live test schema is the
+  source of truth — same surface Alembic / production consult.
+- **REQ-2 (no-op)** → cross-flow Phase 2 — second invocation with the
+  SAME HEAD headers returns `outcome='skipped'`, `import_log_id is None`,
+  row count unchanged from Phase 1 (1 → 1), the Phase 2 fake client
+  saw exactly 1 HEAD call and 0 stream calls.
+- **REQ-2 (new-file) + REQ-4 + REQ-5** → cross-flow Phase 1 — empty DB
+  + mocked HEAD (`Last-Modified: Mon, 12 May 2026 04:00:00 GMT`,
+  `ETag: "final-gate-phase1-etag"`) + streamed tiny fixture ZIP →
+  `outcome='succeeded'`, one `import_log` row with `status='succeeded'`,
+  both upstream columns populated (UTC datetime + verbatim ETag), CSV
+  extracted to the timestamped run-dir and `source_file_path` ends in
+  `.csv`. After the cross-flow test the table has 1 succeeded row +
+  1 failed row (Phase 3); after the standalone `force` test the table
+  has 1 seeded row + 1 succeeded row.
+- **REQ-3** → `test_req3_force_bypasses_head_in_final_gate` — pre-seed
+  a row whose upstream cols WOULD have matched; with `force=True`, the
+  fake client sees 0 HEAD calls and ≥1 stream call; outcome is
+  `succeeded`.
+- **REQ-7** → cross-flow Phase 3 — mid-stream `httpx.ReadError` raised
+  from `aiter_bytes`. Outcome `failed`; one new row with `status='failed'`,
+  `error_summary` is single-line (no `\n`), ≤4096 bytes, upstream cols
+  populated because HEAD made it back. The Phase 1 row is verified
+  byte-identical (`status='succeeded'`, `upstream_etag` unchanged) —
+  proves the post-update lookup contract scopes correctly per REQ-5
+  implementer note.
+- **REQ-9** → `test_req9_regitra_pull_cli_registered_with_force_option`
+  — Typer-app introspection via `typer.main.get_command` shows both
+  `ingest` and `regitra-pull` in the Click command registry; the
+  `regitra-pull` command exposes a `force` param defaulting to `False`.
+- **REQ-10** → `test_req10_beat_schedule_has_regitra_entry_at_04_00_utc`
+  — `celery_app.conf.beat_schedule['regitra_auto_ingest']` exists,
+  `task='girena.vehicles.regitra_auto_ingest'`, schedule is a
+  `crontab` with `hour={4}` + `minute={0}` (single values, not
+  wildcards); the task name is registered on `celery_app.tasks`
+  after `loader.import_default_modules()` + explicit
+  `app.modules.vehicles.tasks` import; the wrapper's source contains
+  `auto_ingest_if_new` (no duplicated logic).
+
+Acceptance bullets:
+
+- (a) **Migration applied + new columns present**: confirmed live via
+  the REQ-1 `information_schema.columns` query inside the testcontainer
+  Postgres. Both `upstream_last_modified` (`TIMESTAMPTZ`, nullable) and
+  `upstream_etag` (`VARCHAR`/`TEXT`, nullable) exist on `import_log`.
+- (b) **HEAD-match no-op writes no row**: confirmed in Phase 2 of the
+  cross-flow test. Row count unchanged (`phase1_count == phase2_count`)
+  and the fake client observed 0 stream calls.
+- (c) **HEAD-mismatch path writes one succeeded row with upstream cols
+  populated**: confirmed in Phase 1 — `await _count_import_logs(session)`
+  goes from 0 → 1, the row's `upstream_last_modified` parses to the
+  exact UTC datetime from the mocked header, `upstream_etag` matches
+  byte-for-byte, `source_file_path` points at an existing `.csv` inside
+  the timestamped run-dir.
+- (d) **Failure path writes one failed baseline row**: confirmed in
+  Phase 3 — total count goes 1 → 2, latest row is `status='failed'`
+  with single-line ≤4 KB `error_summary` and both upstream cols
+  populated.
+- (e) **Retention prune deletes only old ISO-8601-named dirs**: not
+  re-exercised here (covered in detail by T03's
+  `test_auto_ingest_retention_prunes_older_than_7_days`); the final-gate
+  test deliberately keeps the prune surface untouched so the cross-flow
+  assertions stay focused on the multi-phase REQ-2/5/7 narrative. The
+  T03 case asserts young (1d) + foreign-name dirs survive while
+  ISO-named 8d-old + 40d-old dirs are pruned, plus the REQ-8
+  third-bullet prune-failure-tolerance case.
+- (f) **Beat schedule contains the new entry at 04:00 UTC**: confirmed
+  by `test_req10_beat_schedule_has_regitra_entry_at_04_00_utc`. The
+  schedule is a real `celery.schedules.crontab` instance with
+  `hour={4}` and `minute={0}` (single-value form, not wildcard); the
+  `task=` string resolves to a registered task on `celery_app.tasks`
+  after autodiscovery materializes the vehicles tasks module.
+- (g) **Worker-VM `/tmp` mount-type deployment follow-up (Risk 4)**:
+  carried over from T03 notes — when the production GCE worker VM
+  comes up, run `mount | grep '/tmp'`; if tmpfs, override
+  `REGITRA_AUTO_INGEST_CACHE_DIR=/var/tmp/regitra-auto-ingest/` via
+  Secret Manager / environment so the ~155 MB ZIP + ~1 GB CSV land
+  on disk-backed storage. No code change in this spec; remains a
+  deployment-time todo. Risk 4 placeholder in this notes file still
+  needs the operator to fill in the actual mount-type finding.
+
+Gate state at T06 close:
+
+- `make check-backend` outcome: **scoped-green except the carry-forward
+  `test_stream_ingest_perf.py::test_index_ddl_constant`** (1 failed,
+  1810 passed, 1 skipped, 2 xfailed, 1 xpassed in ~7m 49s). This is
+  the same pre-existing failure carried forward through T01–T05 and
+  the entire `ev-charging-infrastructure` feature. No T06-introduced
+  regressions. ruff / ruff format / mypy / vulture / deptry all clean.
+- Final-gate test sample row counts after a Phase-1 new-file ingest of
+  the tiny fixture: 1 `import_log` row at `status='succeeded'`,
+  `row_count_in`/`row_count_loaded`/`row_count_skipped` populated by
+  the real `stream_ingest` against the 3-row CSV (the final-gate
+  assertion focuses on the upstream-cols post-update + the source_file_path
+  shape, not the exact row counts — those are covered exhaustively in
+  the `data-ingestion-tp` + `data-ingestion-tp-perf` suites).
+
+ADR-candidate flags (none — the implementation falls inside existing
+ADRs):
+
+- ADR-0008 (Celery + Redis): the new beat entry is additive, no
+  scheduler / broker / backend changes; doesn't need a fresh ADR.
+- ADR-0017 (modular monolith): `auto_ingest.py` + `tasks.py` sit
+  inside the `vehicles` bounded context next to the existing CLI; no
+  cross-context coupling.
+- ADR-0011 (observability): stdlib `logging.getLogger("vehicles.auto_ingest")`
+  is the only observability surface, per spec Pre-resolved decision §9.
+
+Notable for reviewer:
+
+- The final-gate test deliberately uses a **fresh `Settings` instance**
+  (via `_make_settings_with_cache` → `importlib.reload`) rather than
+  importing the module-level singleton, because the cache-dir env-var
+  must be flipped per-test. The `auto_ingest_if_new` orchestrator
+  reads `settings.REGITRA_TP_SOURCE_URL` + `settings.REGITRA_AUTO_INGEST_CACHE_DIR`
+  off the passed-in settings argument, not the module singleton, so
+  the per-test override propagates correctly.
+- Phase 3 simulates a **mid-stream** failure (via `raise_on_iter` on
+  `_FakeStreamResponse.aiter_bytes`) rather than a network-level
+  `httpx.ConnectError` on HEAD, because the spec calls out
+  REQ-7-with-HEAD-response-already-back as a distinct branch (upstream
+  cols must be populated because the HEAD response made it back). The
+  HEAD-network-failure branch is covered by T03's
+  `test_auto_ingest_head_failure_writes_baseline_row`.
+- The two new ImportLog columns surface as `timestamp with time zone`
+  + `character varying` in `information_schema.columns` on Postgres 16
+  / testcontainers. The model declares `String` (no length cap) for
+  the etag column; the live schema rendering it as `character varying`
+  is the expected SQLAlchemy → Postgres mapping for an uncapped
+  `String`. Reviewer can verify the migration produced a TEXT column
+  (vs. a constrained `varchar(N)`) by reading the revision file
+  `940575df7b19` directly.
 
 ---
 
@@ -387,4 +524,44 @@ passes. Required bullets per `tasks.md` T06 Accept:
 
 ### T06 notes
 
-- (empty — final-gate findings go here)
+- Attempt 1 (2026-05-13).
+- TDD-first: wrote `tests/modules/vehicles/test_regitra_final_gate.py`
+  with 5 cases (REQ-1 column shape / cross-REQ Phase 1+2+3 flow / REQ-3
+  force bypass / REQ-9 CLI registration / REQ-10 beat schedule + task
+  registration). All 5 green on first run after the lint cleanup pass
+  (one `RUF059` unused-tuple-unpack + one ruff-format whitespace adjust).
+- Mocking strategy: kept local copies of `_FakeAsyncClient` /
+  `_FakeStreamResponse` / `_client_factory` so the final-gate file is
+  audit-self-contained for the reviewer. The only NEW capability over
+  the `test_auto_ingest.py` helpers is the `raise_on_iter` kwarg on
+  `_FakeStreamResponse.aiter_bytes` — used by Phase 3 to simulate a
+  mid-stream `httpx.ReadError` after the HEAD response has already
+  landed.
+- Cross-flow test asserts the **Phase 1 row is untouched** after the
+  Phase 3 failure write (status/upstream_etag/upstream_last_modified
+  re-fetched + checked) — pins the REQ-5 implementer-note scope guard
+  ("UPDATE is solely on the two new upstream columns") in observable
+  behaviour, not just code-level inspection.
+- REQ-9 assertion uses `typer.main.get_command` to introspect the
+  underlying Click command registry rather than `cli_module.app.registered_commands`
+  — the Typer→Click translation is what actually runs at CLI dispatch
+  time, so this surface is the one operators see at runtime. Confirms
+  both `ingest` and `regitra-pull` are addressable as real subcommands
+  + that `--force` exists as a boolean param with default `False`.
+- REQ-10 assertion force-imports `app.modules.vehicles.tasks` after
+  `celery_app.loader.import_default_modules()` (belt-and-braces against
+  test-isolation drift where the autodiscover hook hasn't fired yet).
+- Notes appendage spans (a) → (g) plus an ADR-candidate sweep (no new
+  ADRs needed) and a reviewer-attention block flagging the per-test
+  fresh `Settings` instance, the Phase-3 mid-stream failure simulation
+  choice, and the `character varying` vs `text` rendering of the new
+  etag column on Postgres 16.
+- Gate carry-forward: same single failure (`test_index_ddl_constant`)
+  as T01–T05 + the entire `ev-charging-infrastructure` feature. Per
+  the orchestrator's standing carry-forward decision, T06 reports
+  scoped-green and leaves the pre-existing failure for a future
+  hygiene task.
+- Reviewer KEPT for this task per the lean-mode reviewer policy in
+  tasks.md (load-bearing integration coverage). T06 stays 🔄
+  in-progress after commit so the reviewer can run before flipping to
+  ✅.

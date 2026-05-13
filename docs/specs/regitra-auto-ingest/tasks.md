@@ -178,7 +178,7 @@
 
 ## T06 — Final gate: cross-REQ integration test + notes append
 
-- **Status**: ⬜ pending
+- **Status**: 🔄 in-progress
 - **Boundary**:
   - `backend/tests/modules/vehicles/test_regitra_final_gate.py` (create — single E2E exercising the full no-change → new-file → failure flow)
   - `docs/specs/regitra-auto-ingest/notes.md` (modify — append `## Final-gate findings` with row counts, retention behaviour, beat-schedule presence, any deployment follow-ups from Risk 4)
